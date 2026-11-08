@@ -16,6 +16,7 @@ under `legacy/`.
 - `classes_demo.apl` - identity, fields, inheritance, override, and output hooks.
 - `raw_memory_demo.apl` - tracked bytes, stable identity, and two-phase release.
 - `windows_window.apl` - default Win32 window creation and message dispatch.
+- `paint_event.apl` - queued `WM_PAINT` notification and `on_paint` override.
 - `windows_font.apl` - RichEdit creation and undo-safe font configuration.
 - `windows_process.apl` - hidden child process with captured output and status.
 - `windows_dialog.apl` - configured native open-file dialog with cancellation.

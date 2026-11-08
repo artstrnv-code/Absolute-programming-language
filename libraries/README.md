@@ -27,7 +27,8 @@ Current modules:
   preserved undo history, scrolling, focus, Unicode range search, menus,
   external icons, accelerators, file dialogs, process capture, fixed-signature
   queued callback endpoints, owned window timers, control state/repaint helpers,
-  client-size queries, minimum-size constraints, and the overridable
+  queued `WM_PAINT` notifications, client-size queries, minimum-size constraints,
+  and the overridable
   `WindowApplication` loop.
 
 `.aplmod` files are generated artifacts. Build them with:

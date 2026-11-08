@@ -50,6 +50,7 @@ AVInt windows.IDCONTINUE = 11
 AVInt windows.WM_DESTROY = 2
 AVInt windows.WM_MOVE = 3
 AVInt windows.WM_SIZE = 5
+AVInt windows.WM_PAINT = 15
 AVInt windows.WM_CLOSE = 16
 AVInt windows.WM_NOTIFY = 78
 AVInt windows.WM_KEYDOWN = 256
@@ -160,6 +161,11 @@ class WindowEvent {
 
   func is_message(message) {
     return self.message == message
+  }
+
+  # This is a repaint notification, not a live BeginPaint context.
+  func is_paint() {
+    return self.message == 15
   }
 
   func is_from(control) {
@@ -346,6 +352,7 @@ class WindowApplication {
   AVInt exit_code = 0
   AVInt _message_destroy = 2
   AVInt _message_size = 5
+  AVInt _message_paint = 15
   AVInt _message_close = 16
   AVInt _message_notify = 78
   AVInt _message_command = 273
@@ -391,6 +398,9 @@ class WindowApplication {
     if event.message == self._message_size {
       return self.on_resize(raw)
     }
+    if event.message == self._message_paint {
+      return self.on_paint(raw)
+    }
     if event.message == self._message_command {
       if (event.source == 0) and (event.code == 0) {
         return self.on_menu(raw)
@@ -419,6 +429,11 @@ class WindowApplication {
   }
 
   func on_resize(raw) {
+    return true
+  }
+
+  # Override to react after Win32 has validated the update region.
+  func on_paint(raw) {
     return true
   }
 

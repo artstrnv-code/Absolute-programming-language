@@ -108,6 +108,7 @@ include >> windows
 class TestWindowApplication {
   class::inheritance "WindowApplication"
   AVBool destroy_handled = false
+  AVBool paint_handled = false
 
   func __init__(window) {
     self.window = window
@@ -116,6 +117,12 @@ class TestWindowApplication {
 
   override func on_destroy(raw) {
     self.destroy_handled = true
+    return true
+  }
+
+  override func on_paint(raw) {
+    WindowEvent event = WindowEvent(raw)
+    self.paint_handled = event.is_paint()
     return true
   }
 }

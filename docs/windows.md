@@ -33,6 +33,15 @@ events have message `WM_TIMER`, carry `timer_id` in `wparam`, and are recognized
 by `WindowEvent.is_timer(timer_id)`. `WindowApplication` routes them to
 `on_timer(raw)`. `windows::kill_timer(window, timer_id)` stops the timer.
 
+`windows::invalidate_window(window, erase)` schedules a native repaint.
+`WM_PAINT` is exposed as `windows.WM_PAINT`, recognized by
+`WindowEvent.is_paint()`, and routed by `WindowApplication` to
+`on_paint(raw)`. This is an asynchronous notification delivered after
+`DefWindowProcW` has validated the update region. It is not a live
+`BeginPaint`/`EndPaint` context and must not be treated as an `HDC`. A future
+renderer can use the notification to present an owned backbuffer without
+letting a temporary native drawing capability escape into APL.
+
 `windows::client_size(window)` returns the current drawable client area as
 `[width, height]`. `windows::set_minimum_size(window, width, height)` installs
 a positive minimum tracking size; passing zero for both dimensions clears it.

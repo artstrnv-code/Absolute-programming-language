@@ -1926,6 +1926,7 @@ mod platform {
     const WM_DESTROY: u32 = 0x0002;
     const WM_MOVE: u32 = 0x0003;
     const WM_SIZE: u32 = 0x0005;
+    const WM_PAINT: u32 = 0x000F;
     const WM_CLOSE: u32 = 0x0010;
     const WM_QUIT: u32 = 0x0012;
     const WM_GETMINMAXINFO: u32 = 0x0024;
@@ -2341,6 +2342,7 @@ mod platform {
             message,
             WM_DESTROY
                 | WM_MOVE
+                | WM_PAINT
                 | WM_SIZE
                 | WM_CLOSE
                 | WM_NOTIFY
@@ -4316,6 +4318,33 @@ mod tests {
         assert_eq!(event.control_id, 401);
         assert_eq!(event.source, 0);
         assert_eq!(event.code, 0);
+        host.destroy_window(window).unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn paint_notifications_keep_the_stable_window_identity() {
+        let mut host = WindowsHost::default();
+        let window = host
+            .create_window("APL paint event test", 320, 200)
+            .unwrap();
+        assert!(host.show_window(window).unwrap());
+        while host.next_event().is_some() {}
+
+        assert!(host.invalidate_window(window, false).unwrap());
+        assert!(host.pump_messages().unwrap());
+        let mut paints = 0;
+        while let Some(event) = host.next_event() {
+            if event.message == 0x000F {
+                assert_eq!(event.window, window);
+                assert_eq!(event.source, 0);
+                paints += 1;
+            }
+        }
+        assert!(paints > 0, "expected WM_PAINT after invalidation");
+
+        assert!(host.pump_messages().unwrap());
+        assert!(!std::iter::from_fn(|| host.next_event()).any(|event| event.message == 0x000F));
         host.destroy_window(window).unwrap();
     }
 
