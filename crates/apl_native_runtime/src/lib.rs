@@ -16,7 +16,8 @@ use apl_windows::WindowsHost;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     env,
-    io::{self, IsTerminal, Read},
+    fs,
+    io::{self, IsTerminal, Read, Write},
     ptr,
     rc::Rc,
     slice,
@@ -186,6 +187,7 @@ impl ValueType {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Data {
+    FromEnd(i64),
     Int(i64),
     Float(f64),
     Bool(bool),
@@ -283,7 +285,12 @@ impl Value {
                 _ => None,
             },
             ValueType::Str => Some(Data::Str(Rc::new(RuntimeString::new(rendered)))),
-            ValueType::Bytes => Some(Data::Bytes(rendered.into_bytes())),
+            // Keep byte buffers as byte buffers.  Rendering first would make
+            // `bytes([already bytes])` encode their debug representation.
+            ValueType::Bytes => match &self.data {
+                Data::Bytes(value) => Some(Data::Bytes(value.clone())),
+                _ => Some(Data::Bytes(rendered.into_bytes())),
+            },
             ValueType::Json => match &self.data {
                 Data::Json(value) => Some(Data::Json(value.clone())),
                 _ => serde_json::from_str::<serde_json::Value>(&rendered)
@@ -297,6 +304,7 @@ impl Value {
 
     fn render(&self) -> String {
         match &self.data {
+            Data::FromEnd(value) => format!("^{value}"),
             Data::Int(value) => value.to_string(),
             Data::Float(value) => value.to_string(),
             Data::Bool(value) => value.to_string(),
@@ -428,9 +436,46 @@ fn native_call_arguments(table: &RawMemoryTable, value: &Value) -> Result<Vec<i6
         .map(|value| {
             if matches!(value.data, Data::List(_)) {
                 let id = native_pointer_id(table, value)?;
-                return table.descriptor(id).map(|descriptor| descriptor.address);
+                return table.live_descriptor(id).map(|descriptor| descriptor.address);
             }
             native_int(value, "call argument")
+        })
+        .collect()
+}
+
+fn native_windows_call_arguments(
+    table: &RawMemoryTable,
+    procedure: i64,
+    value: &Value,
+) -> Result<Vec<i64>, String> {
+    let Data::List(values) = &value.data else {
+        return Err("windows::call arguments must be List".to_owned());
+    };
+    let signature = table.abi_signature(procedure)?;
+    if values.len() != signature.argument_types.len() {
+        return Err(format!(
+            "windows::call expected {} arguments, got {}",
+            signature.argument_types.len(),
+            values.len()
+        ));
+    }
+    values
+        .iter()
+        .zip(signature.argument_types.iter())
+        .map(|(value, abi_type)| {
+            if abi_type == "Ptr" {
+                if matches!(value.data, Data::Int(0)) {
+                    return Ok(0);
+                }
+                if matches!(value.data, Data::List(_)) {
+                    let id = native_pointer_id(table, value)?;
+                    return table.live_descriptor(id).map(|descriptor| descriptor.address);
+                }
+                return Err(
+                    "foreign Ptr argument must be a live pointer/handle descriptor or 0".to_owned(),
+                );
+            }
+            native_int(value, "windows::call argument")
         })
         .collect()
 }
@@ -577,10 +622,11 @@ pub struct NativeContext {
     scopes: Vec<HashMap<String, Value>>,
     input: RuntimeInput,
     stdout: String,
+    streamed_stdout_len: usize,
     termination: Termination,
     loops: HashMap<i64, Vec<LoopState>>,
     picks: HashMap<i64, Vec<PickState>>,
-    call_frames: Vec<usize>,
+    call_frames: Vec<(usize, Protection)>,
     finished: bool,
     interactive_input: bool,
     timer: TimerState,
@@ -601,6 +647,7 @@ impl NativeContext {
             scopes: vec![HashMap::new()],
             input: RuntimeInput::new(input, arguments),
             stdout: String::new(),
+            streamed_stdout_len: 0,
             termination: Termination::Running,
             loops: HashMap::new(),
             picks: HashMap::new(),
@@ -874,6 +921,7 @@ unsafe fn operation(
 fn eval_unary(operator: i64, value: Value) -> Result<Value, String> {
     let protection = value.protection;
     let data = match (operator, value.data) {
+        (2, Data::Int(n)) => Data::FromEnd(n),
         (_, Data::None) => Data::None,
         (0, Data::Int(value)) => Data::Int(
             value
@@ -953,6 +1001,12 @@ fn eval_binary(operator: i64, left: Value, right: Value) -> Result<Value, String
                 .ok()
                 .map(|exponent| Data::Float(base.powi(exponent)))
                 .unwrap_or(Data::None),
+            (Data::Int(base), Data::Float(exponent)) => real_power(base as f64, exponent)
+                .map(Data::Float)
+                .unwrap_or(Data::None),
+            (Data::Float(base), Data::Float(exponent)) => real_power(base, exponent)
+                .map(Data::Float)
+                .unwrap_or(Data::None),
             _ => Data::None,
         },
         13 => match (left.data, right.data) {
@@ -989,42 +1043,51 @@ fn arithmetic(
     }
 }
 
+/// APL keeps Float powers real. A complex result appears as NaN in `powf` and
+/// becomes NONE; infinity remains a Float like it does in other Float ops.
+fn real_power(base: f64, exponent: f64) -> Option<f64> {
+    let result = base.powf(exponent);
+    (!result.is_nan()).then_some(result)
+}
+
 fn resolve_index(length: usize, index: i64) -> Option<usize> {
-    let index = if index < 0 {
-        i64::try_from(length).ok()?.checked_add(index)?
-    } else {
-        index
-    };
     usize::try_from(index).ok().filter(|index| *index < length)
 }
 
-fn replace_list_value(list: &mut Value, index: i64, value: Value) -> bool {
+fn resolve_value_index(length: usize, index: &Value) -> Option<usize> {
+    match index.data {
+        Data::Int(n) => resolve_index(length, n),
+        Data::FromEnd(n) => length.checked_sub(usize::try_from(n).ok()?).filter(|i| *i < length),
+        _ => None,
+    }
+}
+
+fn replace_list_value(list: &mut Value, index: Value, value: Value) -> bool {
     let Data::List(values) = &mut list.data else {
         return false;
     };
-    let Some(index) = resolve_index(values.len(), index) else {
+    let Some(position) = resolve_value_index(values.len(), &index) else {
         return false;
     };
-    Rc::make_mut(values)[index] = value;
+    let protection = value.protection.max(index.protection);
+    Rc::make_mut(values)[position] = value.with_protection(protection);
     list.refresh_list_protection();
     true
 }
 
 fn eval_index(target: Value, index: Value) -> Value {
     let protection = target.protection.max(index.protection);
-    let Data::Int(index) = index.data else {
-        return Value::none(protection);
-    };
     let data = match target.data {
         Data::List(values) => {
-            return resolve_index(values.len(), index)
+            return resolve_value_index(values.len(), &index)
                 .and_then(|index| values.get(index).cloned())
+                .map(|value| value.with_protection(protection))
                 .unwrap_or_else(|| Value::none(protection));
         }
-        Data::Str(value) => resolve_index(value.chars.len(), index)
+        Data::Str(value) => resolve_value_index(value.chars.len(), &index)
             .and_then(|index| value.chars.get(index).copied())
             .map(|value| Data::Str(Rc::new(RuntimeString::new(value.to_string())))),
-        Data::Bytes(value) => resolve_index(value.len(), index)
+        Data::Bytes(value) => resolve_value_index(value.len(), &index)
             .and_then(|index| value.get(index).copied())
             .map(|value| Data::Int(i64::from(value))),
         _ => None,
@@ -1042,7 +1105,8 @@ fn slice_indices(length: usize, start: Option<i64>, end: Option<i64>, step: i64)
         let end = normalize(end.unwrap_or(length)).clamp(0, length);
         while index < end {
             output.push(index as usize);
-            index += step;
+            let Some(next) = index.checked_add(step) else { break; };
+            index = next;
         }
     } else if length > 0 {
         let mut index = start
@@ -1052,7 +1116,8 @@ fn slice_indices(length: usize, start: Option<i64>, end: Option<i64>, step: i64)
         let end = end.map(normalize).unwrap_or(-1).clamp(-1, length - 1);
         while index > end {
             output.push(index as usize);
-            index += step;
+            let Some(next) = index.checked_add(step) else { break; };
+            index = next;
         }
     }
     output
@@ -1064,12 +1129,25 @@ fn eval_slice(target: Value, start: Value, end: Value, step: Value) -> Value {
         .max(start.protection)
         .max(end.protection)
         .max(step.protection);
+    let length = match &target.data {
+        Data::List(values) => values.len(),
+        Data::Str(value) => value.chars.len(),
+        Data::Bytes(value) => value.len(),
+        _ => return Value::none(protection),
+    };
     let optional = |value: Value| match value.data {
-        Data::Int(value) => Some(Some(value)),
+        Data::Int(value) if value >= 0 => Some(Some(value)),
+        Data::FromEnd(0) => Some(Some(length as i64)),
+        Data::FromEnd(value) if value > 0 => Some(Some(-value)),
         Data::None => Some(None),
         _ => None,
     };
-    let (Some(start), Some(end), Some(step)) = (optional(start), optional(end), optional(step))
+    let step = match step.data {
+        Data::None => Some(None),
+        Data::Int(value) => Some(Some(value)),
+        _ => None,
+    };
+    let (Some(start), Some(end), Some(step)) = (optional(start), optional(end), step)
     else {
         return Value::none(protection);
     };
@@ -1131,8 +1209,8 @@ fn read_input(context: &mut NativeContext, protection: Protection) -> Result<(),
         let mut line = String::new();
         if io::stdin()
             .read_line(&mut line)
-            .ok()
-            .is_some_and(|read| read > 0)
+            .map_err(|error| format!("failed to read stdin: {error}"))?
+            > 0
         {
             input = Some(line.trim_end_matches(['\r', '\n']).to_owned());
         }
@@ -1143,6 +1221,24 @@ fn read_input(context: &mut NativeContext, protection: Protection) -> Result<(),
         .with_protection(protection);
     value.direct_input = true;
     context.stack.push(value);
+    Ok(())
+}
+
+fn flush_interactive_output(context: &mut NativeContext) -> Result<(), String> {
+    if !context.interactive_input {
+        return Ok(());
+    }
+
+    let mut stdout = io::stdout();
+    write_pending_stdout(context, &mut stdout)
+        .map_err(|error| format!("failed to write stdout: {error}"))?;
+    Ok(())
+}
+
+fn write_pending_stdout(context: &mut NativeContext, writer: &mut impl Write) -> io::Result<()> {
+    writer.write_all(context.stdout[context.streamed_stdout_len..].as_bytes())?;
+    writer.flush()?;
+    context.streamed_stdout_len = context.stdout.len();
     Ok(())
 }
 
@@ -1331,12 +1427,31 @@ pub unsafe extern "C" fn apl_rt_builtin_windows_call(
     _targets: *const *const AbiRecord,
 ) -> i32 {
     builtin(context, 2, |context, args| {
+        if args[0].protection != Protection::Av || args[1].protection != Protection::Av {
+            return Err("refusing secret foreign-function call".to_owned());
+        }
         let id = native_pointer_id(&context.raw_memory, &args[0])?;
-        let call_args = native_call_arguments(&context.raw_memory, &args[1])?;
-        Ok(Value::new(
-            Data::Int(context.raw_memory.call(id, &call_args)?),
-            Protection::Av,
-        ))
+        let result_type = context.raw_memory.abi_signature(id)?.result_type.clone();
+        let call_args = native_windows_call_arguments(&context.raw_memory, id, &args[1])?;
+        let value = context.raw_memory.call(id, &call_args)?;
+        if result_type == "Ptr" && value != 0 {
+            return Ok(native_descriptor(
+                context.raw_memory.register_runtime_handle(value)?,
+            ));
+        }
+        Ok(Value::new(Data::Int(value), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_windows_retire_handle(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 1, |context, args| {
+        let id = native_pointer_id(&context.raw_memory, &args[0])?;
+        context.raw_memory.release_runtime_handle(id)?;
+        Ok(Value::new(Data::Bool(true), Protection::Av))
     })
 }
 
@@ -2402,6 +2517,107 @@ pub unsafe extern "C" fn apl_rt_builtin_windows_find_text(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_fs_read(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 1, |_, args| {
+        if args[0].protection != Protection::Av {
+            return Err("refusing secret filesystem path".to_owned());
+        }
+        let path = native_str(&args[0], "fs::read path")?;
+        Ok(match fs::read_to_string(path) {
+            Ok(value) => Value::str(value),
+            Err(_) => Value::none(Protection::Av),
+        })
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_fs_read_bytes(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 1, |_, args| {
+        if args[0].protection != Protection::Av {
+            return Err("refusing secret filesystem path".to_owned());
+        }
+        let path = native_str(&args[0], "fs::read_bytes path")?;
+        Ok(match fs::read(path) {
+            Ok(value) => Value::new(Data::Bytes(value), Protection::Av),
+            Err(_) => Value::none(Protection::Av),
+        })
+    })
+}
+
+unsafe fn fs_write_builtin(context: *mut NativeContext, append: bool) -> i32 {
+    builtin(context, 2, |_, args| {
+        if args[0].protection != Protection::Av || args[1].protection != Protection::Av {
+            return Err("refusing secret filesystem write".to_owned());
+        }
+        let path = native_str(&args[0], "fs write path")?;
+        let text = native_str(&args[1], "fs write text")?;
+        let result = if append {
+            use std::io::Write;
+            fs::OpenOptions::new().create(true).append(true).open(path)
+                .and_then(|mut file| file.write_all(text.as_bytes()))
+        } else {
+            fs::write(path, text)
+        };
+        Ok(Value::new(Data::Bool(result.is_ok()), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_fs_write(context: *mut NativeContext, _targets: *const *const AbiRecord) -> i32 {
+    fs_write_builtin(context, false)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_fs_append(context: *mut NativeContext, _targets: *const *const AbiRecord) -> i32 {
+    fs_write_builtin(context, true)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_fs_write_bytes(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 2, |_, args| {
+        if args[0].protection != Protection::Av || args[1].protection != Protection::Av {
+            return Err("refusing secret filesystem write".to_owned());
+        }
+        let path = native_str(&args[0], "fs::write_bytes path")?;
+        let Data::Bytes(value) = &args[1].data else {
+            return Err("fs::write_bytes(path, value) requires Bytes".to_owned());
+        };
+        Ok(Value::new(Data::Bool(fs::write(path, value).is_ok()), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_fs_exists(context: *mut NativeContext, _targets: *const *const AbiRecord) -> i32 {
+    builtin(context, 1, |_, args| {
+        if args[0].protection != Protection::Av {
+            return Err("refusing secret filesystem path".to_owned());
+        }
+        let path = native_str(&args[0], "fs::exists path")?;
+        Ok(Value::new(Data::Bool(fs::metadata(path).is_ok()), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_fs_remove(context: *mut NativeContext, _targets: *const *const AbiRecord) -> i32 {
+    builtin(context, 1, |_, args| {
+        if args[0].protection != Protection::Av {
+            return Err("refusing secret filesystem path".to_owned());
+        }
+        let path = native_str(&args[0], "fs::remove path")?;
+        Ok(Value::new(Data::Bool(fs::remove_file(path).is_ok()), Protection::Av))
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn apl_rt_builtin_timer_start(
     context_ptr: *mut NativeContext,
     _targets: *const *const AbiRecord,
@@ -2578,6 +2794,25 @@ pub unsafe extern "C" fn apl_rt_builtin_raw_write(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_raw_write_le(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 4, |context, args| {
+        let id = native_pointer_id(&context.raw_memory, &args[0])?;
+        let offset = native_int(&args[1], "memory::write_le offset")?;
+        let value = native_int(&args[2], "memory::write_le value")?;
+        let width = match native_int(&args[3], "memory::write_le width")? {
+            1 | 2 | 4 | 8 => native_int(&args[3], "memory::write_le width")? as usize,
+            _ => return Err("memory::write_le width must be 1, 2, 4, or 8".to_owned()),
+        };
+        let encoded = value.to_le_bytes();
+        context.raw_memory.write(id, offset, &encoded[..width])?;
+        Ok(Value::new(Data::Bool(true), Protection::Av))
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn apl_rt_builtin_raw_call(
     context: *mut NativeContext,
     _targets: *const *const AbiRecord,
@@ -2640,6 +2875,36 @@ pub unsafe extern "C" fn apl_rt_builtin_get(
 ) -> i32 {
     builtin(context, 2, |_, args| {
         Ok(eval_index(args[0].clone(), args[1].clone()))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_get_default(context: *mut NativeContext, _targets: *const *const AbiRecord) -> i32 {
+    builtin(context, 3, |_, args| {
+        let protection = args.iter().map(|v| v.protection).max().unwrap_or(Protection::Av);
+        let present = match &args[0].data {
+            Data::List(values) => resolve_value_index(values.len(), &args[1]).is_some(),
+            _ => false,
+        };
+        Ok(if present { eval_index(args[0].clone(), args[1].clone()) } else { args[2].clone() }.with_protection(protection))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_del(context_ptr: *mut NativeContext, targets: *const *const AbiRecord) -> i32 {
+    let name = match target_name(targets, 0) {
+        Ok(Some(name)) => name,
+        _ => return context(context_ptr).map_or(-1, |ctx| ctx.fail("del expects list name")),
+    };
+    builtin(context_ptr, 2, |context, args| {
+        let list = context.mutate_list(&name)?;
+        let protection = list.protection.max(args[1].protection);
+        let Data::List(values) = &mut list.data else { return Err("del requires List".to_owned()); };
+        let index = resolve_value_index(values.len(), &args[1]).ok_or_else(|| "del index out of bounds or invalid".to_owned())?;
+        let value = Rc::make_mut(values).remove(index).with_protection(protection);
+        list.refresh_list_protection();
+        list.protection = list.protection.max(protection);
+        Ok(value)
     })
 }
 
@@ -2711,20 +2976,16 @@ pub unsafe extern "C" fn apl_rt_builtin_pow(
 ) -> i32 {
     builtin(context, 2, |_, args| {
         let protection = args[0].protection.max(args[1].protection);
-        let Data::Int(exponent) = args[1].data else {
-            return Ok(Value::none(protection));
-        };
-        if exponent < 0 {
-            return Ok(Value::none(protection));
-        }
-        let data = match args[0].data {
-            Data::Int(base) => u32::try_from(exponent)
+        let data = match (args[0].data.clone(), args[1].data.clone()) {
+            (Data::Int(base), Data::Int(exponent)) if exponent >= 0 => u32::try_from(exponent)
                 .ok()
                 .and_then(|exponent| base.checked_pow(exponent))
                 .map(Data::Int),
-            Data::Float(base) => i32::try_from(exponent)
+            (Data::Float(base), Data::Int(exponent)) if exponent >= 0 => i32::try_from(exponent)
                 .ok()
                 .map(|exponent| Data::Float(base.powi(exponent))),
+            (Data::Int(base), Data::Float(exponent)) => real_power(base as f64, exponent).map(Data::Float),
+            (Data::Float(base), Data::Float(exponent)) => real_power(base, exponent).map(Data::Float),
             _ => None,
         };
         Ok(data
@@ -2773,15 +3034,14 @@ pub unsafe extern "C" fn apl_rt_builtin_set(
     builtin(context_ptr, 3, |context, mut args| {
         let value = args.pop().unwrap().stored();
         let index = args.pop().unwrap();
-        let Data::Int(index) = index.data else {
-            return Ok(Value::none(Protection::Av));
-        };
         drop(args);
         let list = context.mutate_list(&name)?;
         if !matches!(&list.data, Data::List(_)) {
             return Err(format!("`{name}` is not a list"));
         }
-        replace_list_value(list, index, value);
+        if !replace_list_value(list, index, value) {
+            return Err("set index out of bounds or invalid".to_owned());
+        }
         Ok(Value::none(Protection::Av))
     })
 }
@@ -2943,6 +3203,9 @@ pub unsafe extern "C" fn apl_rt_slice(context: *mut NativeContext) -> i32 {
         let end = context.pop()?;
         let start = context.pop()?;
         let target = context.pop()?;
+        if matches!(step.data, Data::Int(0)) {
+            return Err("zero slice step".to_owned());
+        }
         context.stack.push(eval_slice(target, start, end, step));
         Ok(())
     })
@@ -3136,7 +3399,7 @@ pub unsafe extern "C" fn apl_rt_out(context: *mut NativeContext) -> i32 {
             return Err("refusing to output secret value".to_owned());
         }
         context.stdout.push_str(&value.render());
-        Ok(())
+        flush_interactive_output(context)
     })
 }
 
@@ -3214,11 +3477,14 @@ pub unsafe extern "C" fn apl_rt_error_return(context_ptr: *mut NativeContext) ->
 pub unsafe extern "C" fn apl_rt_return(context: *mut NativeContext, _scope_count: i64) -> i32 {
     operation(context, |context| {
         let call_depth = context.call_frames.len();
-        let depth = context
+        let (depth, argument_protection) = context
             .call_frames
             .pop()
             .ok_or_else(|| "return outside function".to_owned())?;
         context.scopes.truncate(depth);
+        if let Some(result) = context.stack.last_mut() {
+            *result = result.clone().with_protection(argument_protection);
+        }
         context.loops.retain(|_, states| {
             states.retain(|state| state.call_depth < call_depth);
             !states.is_empty()
@@ -3435,7 +3701,12 @@ pub unsafe extern "C" fn apl_rt_function_enter(
         let count = usize::try_from(count).map_err(|_| "invalid parameter count".to_owned())?;
         let values = context.pop_values(count)?;
         let depth = context.scopes.len();
-        context.call_frames.push(depth);
+        let argument_protection = values
+            .iter()
+            .map(|value| value.protection)
+            .max()
+            .unwrap_or(Protection::Av);
+        context.call_frames.push((depth, argument_protection));
         context.scopes.push(HashMap::new());
         for (index, value) in values.into_iter().enumerate() {
             let name =
@@ -3453,7 +3724,7 @@ pub unsafe extern "C" fn apl_rt_finish(context_ptr: *mut NativeContext) -> i32 {
         Err(_) => return 1,
     };
     if !context.finished {
-        print!("{}", context.stdout);
+        print!("{}", &context.stdout[context.streamed_stdout_len..]);
         match &context.termination {
             Termination::Failed { message, .. } => eprintln!("{message}"),
             Termination::Error(message) => eprintln!("Runtime error: {message}"),
@@ -3471,6 +3742,21 @@ pub unsafe extern "C" fn apl_rt_finish(context_ptr: *mut NativeContext) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interactive_output_flushes_only_new_text() {
+        let mut context = NativeContext::new(Vec::new());
+        context.interactive_input = true;
+        context.stdout.push_str("First:\n");
+        let mut output = Vec::new();
+
+        write_pending_stdout(&mut context, &mut output).unwrap();
+        context.stdout.push_str("Second:\n");
+        write_pending_stdout(&mut context, &mut output).unwrap();
+
+        assert_eq!(output, b"First:\nSecond:\n");
+        assert_eq!(context.streamed_stdout_len, context.stdout.len());
+    }
 
     #[test]
     fn timer_accumulates_pauses_and_rejects_invalid_transitions() {
@@ -3530,6 +3816,23 @@ mod tests {
         .unwrap();
         assert!(matches!(none.data, Data::None));
         assert_eq!(none.protection, Protection::Sasv);
+
+        let root = eval_binary(
+            12,
+            Value::new(Data::Int(81), Protection::Av),
+            Value::new(Data::Float(0.5), Protection::Asv),
+        )
+        .unwrap();
+        assert!(matches!(root.data, Data::Float(value) if value == 9.0));
+        assert_eq!(root.protection, Protection::Asv);
+
+        let non_real = eval_binary(
+            12,
+            Value::new(Data::Float(-4.0), Protection::Av),
+            Value::new(Data::Float(0.5), Protection::Av),
+        )
+        .unwrap();
+        assert!(matches!(non_real.data, Data::None));
     }
 
     #[test]
@@ -3561,7 +3864,7 @@ mod tests {
         ]);
         assert!(replace_list_value(
             &mut value,
-            -2,
+            Value::new(Data::FromEnd(2), Protection::Av),
             Value::new(Data::Int(9), Protection::Av)
         ));
 
@@ -3572,7 +3875,7 @@ mod tests {
         assert!(matches!(values[0].data, Data::Int(9)));
         assert!(!replace_list_value(
             &mut Value::list(values.as_ref().clone()),
-            99,
+            Value::new(Data::Int(99), Protection::Av),
             Value::new(Data::Int(5), Protection::Av)
         ));
     }

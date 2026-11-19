@@ -84,7 +84,32 @@ pub struct VTimeDecl {
 pub struct FunctionDecl {
     pub name: String,
     pub params: Vec<String>,
+    pub param_contracts: Vec<FunctionContract>,
+    pub return_contract: FunctionContract,
     pub body: Vec<Statement>,
+}
+
+/// A function contract is intentionally separate from declaration syntax.
+/// `None` for either component denotes the polymorphic `anys VTime` surface:
+/// any value type is accepted and its protection is determined at the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FunctionContract {
+    pub value_type: Option<ValueType>,
+    pub protection: Option<ProtectionLevel>,
+}
+
+impl FunctionContract {
+    pub const fn anys_vtime() -> Self {
+        Self { value_type: None, protection: None }
+    }
+
+    pub const fn anys(value_type: ValueType) -> Self {
+        Self { value_type: Some(value_type), protection: None }
+    }
+
+    pub const fn exact(value_type: ValueType, protection: ProtectionLevel) -> Self {
+        Self { value_type: Some(value_type), protection: Some(protection) }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +288,7 @@ pub enum Expression {
     None,
     Input,
     SecretInput,
+    Unpack(Box<Expression>),
     Variable(String),
     Call {
         name: String,
@@ -295,6 +321,7 @@ pub enum Expression {
 pub enum UnaryOperator {
     Negate,
     Not,
+    FromEnd,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -446,6 +473,11 @@ pub enum CheckError {
         source: ProtectionLevel,
         target: ProtectionLevel,
     },
+    ProtectionMismatch {
+        name: String,
+        expected: ProtectionLevel,
+        actual: ProtectionLevel,
+    },
     InvalidAssignmentTarget(String),
     InvalidOperation(String),
     InvalidLoopLimit(i64),
@@ -535,7 +567,7 @@ pub fn validate_executable_program_with_prelude(
 #[derive(Default)]
 struct Checker {
     symbols: HashMap<String, Symbol>,
-    functions: HashMap<String, usize>,
+    functions: HashMap<String, FunctionSignature>,
     vtime_scopes: Vec<HashMap<String, ProtectionLevel>>,
     vtime_alias_scopes: Vec<HashMap<String, Option<String>>>,
     loop_depth: usize,
@@ -547,6 +579,13 @@ struct Checker {
     namespace_directive_seen: bool,
     require_std_prefix: bool,
     checking_main: bool,
+    return_contract: Option<FunctionContract>,
+}
+
+#[derive(Debug, Clone)]
+struct FunctionSignature {
+    params: Vec<FunctionContract>,
+    return_contract: FunctionContract,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -685,8 +724,15 @@ impl Checker {
                 if self.functions.contains_key(&function.name) {
                     return Err(CheckError::DuplicateFunction(function.name.clone()));
                 }
-                self.functions
-                    .insert(function.name.clone(), function.params.len());
+                if function.params.len() != function.param_contracts.len() {
+                    return Err(CheckError::InvalidOperation(format!(
+                        "function `{}` has malformed parameter contracts", function.name
+                    )));
+                }
+                self.functions.insert(function.name.clone(), FunctionSignature {
+                    params: function.param_contracts.clone(),
+                    return_contract: function.return_contract,
+                });
             }
         }
         Ok(())
@@ -847,6 +893,9 @@ impl Checker {
                 {
                     return Err(CheckError::InvalidMainSignature);
                 }
+                if let Some(contract) = self.return_contract {
+                    self.ensure_contract_accepts("return", info, contract)?;
+                }
                 Ok(())
             }
             Statement::If(if_statement) => self.check_if(if_statement),
@@ -944,7 +993,7 @@ impl Checker {
 
     fn check_function_decl(&mut self, function: &FunctionDecl) -> Result<(), CheckError> {
         let mut seen = HashSet::new();
-        for param in &function.params {
+        for (param, _contract) in function.params.iter().zip(&function.param_contracts) {
             validate_variable_name(param)?;
             if !seen.insert(param.clone()) {
                 return Err(CheckError::DuplicateVariable(param.clone()));
@@ -953,19 +1002,67 @@ impl Checker {
 
         let enclosing_loop_depth = self.loop_depth;
         let enclosing_main = self.checking_main;
+        let enclosing_return_contract = self.return_contract;
         self.loop_depth = 0;
         self.checking_main = function.name == "std::main";
+        self.return_contract = Some(function.return_contract);
         self.function_depth += 1;
         let result = self.with_scope(|checker| {
-            for param in &function.params {
-                checker.declare_vtime(param.clone(), ProtectionLevel::Av);
+            for (param, contract) in function.params.iter().zip(&function.param_contracts) {
+                match contract.value_type {
+                    Some(value_type) if contract.protection.is_some() => checker.symbols.insert(param.clone(), Symbol::Absolute {
+                        kind: match contract.protection.unwrap() {
+                            ProtectionLevel::Av => VariableKind::Av,
+                            ProtectionLevel::Asv => VariableKind::Asv,
+                            ProtectionLevel::Sasv => VariableKind::Sasv,
+                        },
+                        value_type,
+                    }),
+                    _ => {
+                        // `anys` is dynamically contract-checked at the
+                        // invocation boundary. Its concrete taint remains on
+                        // the runtime value and public sinks still reject it.
+                        checker.declare_vtime(param.clone(), contract.protection.unwrap_or(ProtectionLevel::Av));
+                        None
+                    }
+                };
             }
             checker.check_statements(&function.body)
         });
         self.function_depth -= 1;
         self.loop_depth = enclosing_loop_depth;
         self.checking_main = enclosing_main;
+        self.return_contract = enclosing_return_contract;
         result
+    }
+
+    fn ensure_contract_accepts(
+        &self,
+        name: &str,
+        actual: ExpressionInfo,
+        contract: FunctionContract,
+    ) -> Result<(), CheckError> {
+        if let Some(expected) = contract.value_type {
+            if !matches!(actual.value_type, DynamicType::VTime | DynamicType::None)
+                && actual.value_type != DynamicType::Value(expected)
+            {
+                return Err(CheckError::TypeMismatch {
+                    name: name.to_owned(),
+                    expected,
+                    actual: actual.reported_type(),
+                });
+            }
+        }
+        if let Some(expected) = contract.protection {
+            if actual.protection != expected {
+                return Err(CheckError::ProtectionMismatch {
+                    name: name.to_owned(),
+                    expected,
+                    actual: actual.protection,
+                });
+            }
+        }
+        Ok(())
     }
 
     fn check_assignment(&mut self, assignment: &Assignment) -> Result<(), CheckError> {
@@ -1310,6 +1407,7 @@ impl Checker {
                 value_type: DynamicType::SecretInput,
                 protection: ProtectionLevel::Asv,
             }),
+            Expression::Unpack(inner) => self.check_expression(inner),
             Expression::Variable(name) => self.check_variable_reference(name),
             Expression::Call { name, args } => self.check_call(name, args),
             Expression::Index { target, index } => self.check_index(target, index),
@@ -1346,6 +1444,11 @@ impl Checker {
             } => {
                 let inner = self.check_expression(expression)?;
                 match operator {
+                    UnaryOperator::FromEnd
+                        if matches!(inner.value_type, DynamicType::Value(ValueType::Int) | DynamicType::VTime) =>
+                    {
+                        Ok(ExpressionInfo { value_type: DynamicType::VTime, protection: inner.protection })
+                    }
                     UnaryOperator::Negate
                         if matches!(
                             inner.value_type,
@@ -1399,13 +1502,13 @@ impl Checker {
                 return self.check_expression(&args[0]);
             }
             "raw_malloc" | "raw_load" | "raw_mark" | "raw_free" | "raw_where" | "raw_read"
-            | "raw_write" | "raw_call" | "raw_scope_enter" | "raw_scope_exit" => {
+            | "raw_write" | "raw_write_le" | "raw_call" | "raw_scope_enter" | "raw_scope_exit" => {
                 let expected = match name {
                     "raw_malloc" | "raw_mark" | "raw_scope_enter" => 1,
                     "raw_free" | "raw_scope_exit" => 0,
                     "raw_where" | "raw_call" => 2,
                     "raw_read" | "raw_write" => 3,
-                    "raw_load" => 4,
+                    "raw_write_le" | "raw_load" => 4,
                     _ => unreachable!(),
                 };
                 if args.len() != expected {
@@ -1421,7 +1524,7 @@ impl Checker {
                 }
                 let value_type = match name {
                     "raw_malloc" | "raw_load" => DynamicType::Value(ValueType::List),
-                    "raw_mark" | "raw_write" | "raw_scope_enter" => {
+                    "raw_mark" | "raw_write" | "raw_write_le" | "raw_scope_enter" => {
                         DynamicType::Value(ValueType::Bool)
                     }
                     "raw_free" | "raw_call" | "raw_scope_exit" => {
@@ -1444,6 +1547,7 @@ impl Checker {
             | "windows_destroy_callback"
             | "windows_call"
             | "windows_close_library"
+            | "windows_retire_handle"
             | "windows_last_error"
             | "windows_utf16"
             | "windows_message_box"
@@ -1515,6 +1619,7 @@ impl Checker {
                     "windows_wait_event" => 0,
                     "windows_load_library"
                     | "windows_close_library"
+                    | "windows_retire_handle"
                     | "windows_utf16"
                     | "windows_show_window"
                     | "windows_destroy_window"
@@ -1601,6 +1706,7 @@ impl Checker {
                 let value_type = match name {
                     "windows_available"
                     | "windows_close_library"
+                    | "windows_retire_handle"
                     | "windows_show_window"
                     | "windows_destroy_window"
                     | "windows_pump_messages"
@@ -1666,6 +1772,27 @@ impl Checker {
                 };
                 return Ok(ExpressionInfo::value(value_type, ProtectionLevel::Av));
             }
+            "fs_read" | "fs_read_bytes" | "fs_write" | "fs_append" | "fs_write_bytes"
+            | "fs_exists" | "fs_remove" => {
+                let expected = match name {
+                    "fs_read" | "fs_read_bytes" | "fs_exists" | "fs_remove" => 1,
+                    "fs_write" | "fs_append" | "fs_write_bytes" => 2,
+                    _ => unreachable!(),
+                };
+                if args.len() != expected {
+                    return Err(CheckError::WrongArgumentCount { name: name.to_owned(), expected, actual: args.len() });
+                }
+                let path = self.check_expression(&args[0])?;
+                if !matches!(path.value_type, DynamicType::Value(ValueType::Str) | DynamicType::VTime) {
+                    return Err(CheckError::InvalidOperation(format!("{name}(path) requires Str")));
+                }
+                let value_type = match name {
+                    "fs_read" => ValueType::Str,
+                    "fs_read_bytes" => ValueType::Bytes,
+                    _ => ValueType::Bool,
+                };
+                return Ok(ExpressionInfo::value(value_type, ProtectionLevel::Av));
+            }
             "sha1" | "sha256" | "sha512" | "sha3_384" => {
                 if args.len() != 1 {
                     return Err(CheckError::WrongArgumentCount {
@@ -1710,7 +1837,7 @@ impl Checker {
                 ));
             }
             "get" => {
-                if args.len() != 2 {
+                if args.len() != 2 && args.len() != 3 {
                     return Err(CheckError::WrongArgumentCount {
                         name: name.to_owned(),
                         expected: 2,
@@ -1732,8 +1859,21 @@ impl Checker {
                 }
                 return Ok(ExpressionInfo {
                     value_type: DynamicType::VTime,
-                    protection: list.protection,
+                    protection: list.protection.max(index.protection).max(if args.len() == 3 { self.check_expression(&args[2])?.protection } else { ProtectionLevel::Av }),
                 });
+            }
+            "del" => {
+                if args.len() != 2 {
+                    return Err(CheckError::WrongArgumentCount { name: name.to_owned(), expected: 2, actual: args.len() });
+                }
+                let list = self.check_expression(&args[0])?;
+                let index = self.check_expression(&args[1])?;
+                if expression_variable_name(&args[0]).is_none()
+                    || !matches!(list.value_type, DynamicType::Value(ValueType::List) | DynamicType::VTime)
+                    || !matches!(index.value_type, DynamicType::Value(ValueType::Int) | DynamicType::VTime) {
+                    return Err(CheckError::InvalidOperation("del(list, index) requires a named List or VTime target and an index".to_owned()));
+                }
+                return Ok(ExpressionInfo { value_type: DynamicType::VTime, protection: list.protection.max(index.protection) });
             }
             "pop" => {
                 if args.len() != 1 {
@@ -1913,14 +2053,15 @@ impl Checker {
                     DynamicType::Value(ValueType::Int | ValueType::Float) | DynamicType::VTime
                 ) || !matches!(
                     exponent.value_type,
-                    DynamicType::Value(ValueType::Int) | DynamicType::VTime
+                    DynamicType::Value(ValueType::Int | ValueType::Float) | DynamicType::VTime
                 ) {
                     return Err(CheckError::InvalidOperation(
-                        "pow(base, exponent) requires Int/Float and Int".to_owned(),
+                        "pow(base, exponent) requires Int/Float values".to_owned(),
                     ));
                 }
-                let value_type = match base.value_type {
-                    DynamicType::Value(value_type) => DynamicType::Value(value_type),
+                let value_type = match (base.value_type, exponent.value_type) {
+                    (DynamicType::Value(base), DynamicType::Value(ValueType::Int)) => DynamicType::Value(base),
+                    (DynamicType::Value(_), DynamicType::Value(ValueType::Float)) => DynamicType::Value(ValueType::Float),
                     _ => DynamicType::VTime,
                 };
                 return Ok(ExpressionInfo {
@@ -1931,22 +2072,26 @@ impl Checker {
             _ => {}
         }
 
-        let Some(expected) = self.functions.get(name).copied() else {
+        let Some(signature) = self.functions.get(name).cloned() else {
             return Err(CheckError::UnknownFunction(name.to_owned()));
         };
-        if expected != args.len() {
+        if signature.params.len() != args.len() {
             return Err(CheckError::WrongArgumentCount {
                 name: name.to_owned(),
-                expected,
+                expected: signature.params.len(),
                 actual: args.len(),
             });
         }
         let mut protection = ProtectionLevel::Av;
-        for arg in args {
-            protection = protection.max(self.check_expression(arg)?.protection);
+        for (arg, contract) in args.iter().zip(signature.params) {
+            let actual = self.check_expression(arg)?;
+            self.ensure_contract_accepts(name, actual, contract)?;
+            protection = protection.max(actual.protection);
         }
         Ok(ExpressionInfo {
-            value_type: DynamicType::VTime,
+            value_type: signature.return_contract.value_type
+                .map(DynamicType::Value)
+                .unwrap_or(DynamicType::VTime),
             protection,
         })
     }
@@ -2136,15 +2281,17 @@ impl Checker {
                 if matches!(
                     left_info.value_type,
                     DynamicType::Value(ValueType::Int | ValueType::Float)
-                ) && right_info.value_type == DynamicType::Value(ValueType::Int)
+                ) && matches!(right_info.value_type, DynamicType::Value(ValueType::Int | ValueType::Float))
                 {
                     Ok(ExpressionInfo {
-                        value_type: left_info.value_type,
+                        value_type: if right_info.value_type == DynamicType::Value(ValueType::Float) {
+                            DynamicType::Value(ValueType::Float)
+                        } else { left_info.value_type },
                         protection,
                     })
                 } else {
                     Err(CheckError::InvalidOperation(format!(
-                        "power requires Int/Float base and Int exponent, got {left_info} and {right_info}"
+                        "power requires Int/Float base and exponent, got {left_info} and {right_info}"
                     )))
                 }
             }
@@ -2304,7 +2451,7 @@ impl Checker {
                 Some(Symbol::List { .. }) => Some(name.clone()),
                 _ => self.vtime_list_alias(name),
             },
-            Expression::Grouped(inner) => self.expression_list_alias(inner),
+            Expression::Grouped(inner) | Expression::Unpack(inner) => self.expression_list_alias(inner),
             _ => None,
         }
     }
@@ -2362,7 +2509,7 @@ fn conversion_type(name: &str) -> Option<ValueType> {
 fn expression_variable_name(expression: &Expression) -> Option<&str> {
     match expression {
         Expression::Variable(name) => Some(name),
-        Expression::Grouped(inner) => expression_variable_name(inner),
+        Expression::Grouped(inner) | Expression::Unpack(inner) => expression_variable_name(inner),
         _ => None,
     }
 }
@@ -2409,6 +2556,7 @@ fn validate_composition_name(name: &str) -> Result<(), CheckError> {
 }
 
 const STANDARD_EXPORTS: &[&str] = &[
+    "del",
     "pick",
     "add",
     "set",
@@ -2431,6 +2579,13 @@ const STANDARD_EXPORTS: &[&str] = &[
     "timer_stop",
     "timer_elapsed",
     "now_utc",
+    "fs_read",
+    "fs_read_bytes",
+    "fs_write",
+    "fs_append",
+    "fs_write_bytes",
+    "fs_exists",
+    "fs_remove",
     "sha1",
     "sha256",
     "sha512",
@@ -2443,6 +2598,7 @@ const STANDARD_EXPORTS: &[&str] = &[
     "windows_destroy_callback",
     "windows_call",
     "windows_close_library",
+    "windows_retire_handle",
     "windows_last_error",
     "windows_utf16",
     "windows_message_box",
@@ -2525,7 +2681,7 @@ fn integer_literal_value(expression: &Expression) -> Option<i64> {
             operator: UnaryOperator::Negate,
             expression,
         } => integer_literal_value(expression)?.checked_neg(),
-        Expression::Grouped(expression) => integer_literal_value(expression),
+        Expression::Grouped(expression) | Expression::Unpack(expression) => integer_literal_value(expression),
         _ => None,
     }
 }
@@ -2547,7 +2703,7 @@ fn static_number(expression: &Expression) -> Option<StaticNumber> {
             StaticNumber::Int(value) => value.checked_neg().map(StaticNumber::Int),
             StaticNumber::Float(value) => Some(StaticNumber::Float(-value)),
         },
-        Expression::Grouped(expression) => static_number(expression),
+        Expression::Grouped(expression) | Expression::Unpack(expression) => static_number(expression),
         _ => None,
     }
 }
@@ -2794,7 +2950,7 @@ fn validate_expression_prefixes(expression: &Expression, std_open: bool) -> Resu
                 validate_expression_prefixes(bound, std_open)?;
             }
         }
-        Expression::Grouped(inner)
+        Expression::Grouped(inner) | Expression::Unpack(inner)
         | Expression::Unary {
             expression: inner, ..
         } => {
@@ -2856,6 +3012,7 @@ fn is_reserved_word(name: &str) -> bool {
             | "set"
             | "get"
             | "pop"
+            | "del"
             | "int"
             | "float"
             | "bool"
@@ -2956,7 +3113,7 @@ mod tests {
     }
 
     #[test]
-    fn power_requires_an_integer_exponent_and_preserves_protection() {
+    fn power_accepts_float_exponents_and_preserves_protection() {
         let valid = Program::new(vec![
             decl(
                 "base",
@@ -2977,19 +3134,17 @@ mod tests {
         ]);
         assert_eq!(validate_program(&valid), Ok(()));
 
-        let invalid = Program::new(vec![av_decl(
+        let float_exponent = Program::new(vec![decl(
             "result",
-            ValueType::Int,
+            VariableKind::Av,
+            ValueType::Float,
             Expression::Binary {
                 left: Box::new(Expression::Literal(Value::Int(2))),
                 operator: BinaryOperator::Pow,
                 right: Box::new(Expression::Literal(Value::Float(3.0))),
             },
         )]);
-        assert!(matches!(
-            validate_program(&invalid),
-            Err(CheckError::InvalidOperation(message)) if message.contains("Int exponent")
-        ));
+        assert_eq!(validate_program(&float_exponent), Ok(()));
     }
 
     #[test]
@@ -3147,6 +3302,8 @@ mod tests {
             body: vec![Statement::FunctionDecl(FunctionDecl {
                 name: "nested".to_owned(),
                 params: vec![],
+                param_contracts: vec![],
+                return_contract: FunctionContract::anys_vtime(),
                 body: vec![Statement::Break],
             })],
             limit_body: None,
@@ -3211,6 +3368,8 @@ mod tests {
             Statement::FunctionDecl(FunctionDecl {
                 name: "normalize".to_owned(),
                 params: vec!["raw".to_owned()],
+                param_contracts: vec![FunctionContract::anys_vtime()],
+                return_contract: FunctionContract::anys_vtime(),
                 body: vec![Statement::Return(Expression::Variable("raw".to_owned()))],
             }),
             av_decl(
@@ -3236,6 +3395,8 @@ mod tests {
             Statement::FunctionDecl(FunctionDecl {
                 name: "increment".to_owned(),
                 params: vec!["value".to_owned()],
+                param_contracts: vec![FunctionContract::anys_vtime()],
+                return_contract: FunctionContract::anys_vtime(),
                 body: vec![Statement::Return(Expression::Binary {
                     left: Box::new(Expression::Variable("value".to_owned())),
                     operator: BinaryOperator::Add,
@@ -3245,6 +3406,8 @@ mod tests {
             Statement::FunctionDecl(FunctionDecl {
                 name: "apply".to_owned(),
                 params: vec!["increment".to_owned()],
+                param_contracts: vec![FunctionContract::anys_vtime()],
+                return_contract: FunctionContract::anys_vtime(),
                 body: vec![Statement::Return(Expression::Call {
                     name: "increment".to_owned(),
                     args: vec![Expression::Variable("increment".to_owned())],
@@ -3262,6 +3425,8 @@ mod tests {
             Statement::FunctionDecl(FunctionDecl {
                 name: "promote".to_owned(),
                 params: vec!["value".to_owned()],
+                param_contracts: vec![FunctionContract::anys_vtime()],
+                return_contract: FunctionContract::anys_vtime(),
                 body: vec![Statement::SecretUp("value".to_owned())],
             }),
         ]);
@@ -3285,6 +3450,8 @@ mod tests {
             Statement::FunctionDecl(FunctionDecl {
                 name: "inspect".to_owned(),
                 params: vec!["metadata".to_owned()],
+                param_contracts: vec![FunctionContract::anys_vtime()],
+                return_contract: FunctionContract::anys_vtime(),
                 body: vec![Statement::InfoAssignment(InfoAssignment {
                     type_target: "metadata".to_owned(),
                     protection_target: "metadata".to_owned(),
@@ -3302,6 +3469,8 @@ mod tests {
             Statement::FunctionDecl(FunctionDecl {
                 name: "same".to_owned(),
                 params: vec!["value".to_owned()],
+                param_contracts: vec![FunctionContract::anys_vtime()],
+                return_contract: FunctionContract::anys_vtime(),
                 body: vec![Statement::Return(Expression::SelfCheck("value".to_owned()))],
             }),
         ]);
@@ -3678,6 +3847,8 @@ mod tests {
         let prelude = Program::new(vec![Statement::FunctionDecl(FunctionDecl {
             name: "base.helper".to_owned(),
             params: vec!["value".to_owned()],
+            param_contracts: vec![FunctionContract::anys_vtime()],
+            return_contract: FunctionContract::anys_vtime(),
             body: vec![Statement::Return(Expression::Call {
                 name: "len".to_owned(),
                 args: vec![Expression::Variable("value".to_owned())],
@@ -3718,6 +3889,8 @@ mod tests {
             Program::new(vec![Statement::FunctionDecl(FunctionDecl {
                 name: "std::main".to_owned(),
                 params: Vec::new(),
+                param_contracts: Vec::new(),
+                return_contract: FunctionContract::exact(ValueType::Int, ProtectionLevel::Av),
                 body: vec![
                     Statement::VTimeDecl(VTimeDecl {
                         name: "value".to_owned(),

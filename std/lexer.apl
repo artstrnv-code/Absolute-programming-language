@@ -9,11 +9,12 @@ AVStr lexer.TOKEN_FLOAT = "Float"
 AVStr lexer.TOKEN_STR = "Str"
 AVStr lexer.TOKEN_SYM = "Symbol"
 AVStr lexer.TOKEN_NEWLINE = "Newline"
+AVStr lexer.TOKEN_LIST_NEWLINE = "ListNewline"
 AVStr lexer.TOKEN_ERROR = "Error"
 AVStr lexer.TOKEN_EOF = "Eof"
 
 List lexer.KEYWORDS = ["include", "exclude", "using", "namespace", "nc", "if", "else", "while", "match", "case", "default", "pick", "break", "continue",
-    "class", "struct", "override", "func", "return", "ERR", "true", "false", "and", "or", "not",
+    "class", "struct", "override", "func", "DLLfunc", "return", "ERR", "true", "false", "and", "or", "not",
     "out", "input", "secret", "secretup", "info", "stop", "fail", "NONE",
     "VTime", "List", "AV", "ASV", "SASV",
     "AVInt", "AVFloat", "AVBool", "AVStr", "AVBytes", "AVJson",
@@ -21,10 +22,10 @@ List lexer.KEYWORDS = ["include", "exclude", "using", "namespace", "nc", "if", "
     "SASVInt", "SASVFloat", "SASVBool", "SASVStr", "SASVBytes", "SASVJson"]
 
 List lexer.DIGITS = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
-List lexer.SINGLE_SYMBOLS = ["(", ")", "{", "}", "[", "]", ",", ":", "+", "-", "*", "/", "%", "=", "!", ">", "<", "@"]
+List lexer.SINGLE_SYMBOLS = ["(", ")", "{", "}", "[", "]", ",", ":", "+", "-", "*", "/", "%", "=", "!", ">", "<", "@", "^", "$"]
 List lexer.DOUBLE_SYMBOLS = ["==", "!=", ">=", "<=", ">>", "<<", "+=", "-=", "*=", "/=", "%=", "**", "++", "--", ".."]
 
-func lexer.is_space(value) {
+func anys VTime lexer.is_space(anys VTime value) {
   if value == " " {
     return true
   }
@@ -36,7 +37,7 @@ func lexer.is_space(value) {
   return false
 }
 
-func lexer.is_line_end(value) {
+func anys VTime lexer.is_line_end(anys VTime value) {
   if ord(value) == 10 {
     return true
   }
@@ -48,11 +49,11 @@ func lexer.is_line_end(value) {
   return false
 }
 
-func lexer.is_quote(value) {
+func anys VTime lexer.is_quote(anys VTime value) {
   return ord(value) == 34
 }
 
-func lexer.is_single_symbol(value) {
+func anys VTime lexer.is_single_symbol(anys VTime value) {
   pick(lexer.SINGLE_SYMBOLS): symbol {
     if symbol == value {
       return true
@@ -62,7 +63,7 @@ func lexer.is_single_symbol(value) {
   return false
 }
 
-func lexer.is_double_symbol(value) {
+func anys VTime lexer.is_double_symbol(anys VTime value) {
   pick(lexer.DOUBLE_SYMBOLS): symbol {
     if symbol == value {
       return true
@@ -72,19 +73,19 @@ func lexer.is_double_symbol(value) {
   return false
 }
 
-func lexer.make_token(kind, value) {
+func anys VTime lexer.make_token(anys VTime kind, anys VTime value) {
   return [kind, value]
 }
 
-func lexer.token_value(token) {
+func anys VTime lexer.token_value(anys VTime token) {
   return get(token, 1)
 }
 
-func lexer.token_kind(token) {
+func anys VTime lexer.token_kind(anys VTime token) {
   return get(token, 0)
 }
 
-func lexer.position_at(source, offset) {
+func anys VTime lexer.position_at(anys VTime source, anys VTime offset) {
   VTime line = 1
   VTime column = 1
   VTime index = 0
@@ -109,7 +110,7 @@ func lexer.position_at(source, offset) {
   return [line, column]
 }
 
-func lexer.is_keyword(value) {
+func anys VTime lexer.is_keyword(anys VTime value) {
   pick(lexer.KEYWORDS): keyword {
     if keyword == value {
       return true
@@ -119,7 +120,7 @@ func lexer.is_keyword(value) {
   return false
 }
 
-func lexer.is_digit(value) {
+func anys VTime lexer.is_digit(anys VTime value) {
   pick(lexer.DIGITS): digit {
     if digit == value {
       return true
@@ -129,7 +130,7 @@ func lexer.is_digit(value) {
   return false
 }
 
-func lexer.is_int(value) {
+func anys VTime lexer.is_int(anys VTime value) {
   if value == "" {
     return false
   }
@@ -143,7 +144,7 @@ func lexer.is_int(value) {
   return true
 }
 
-func lexer.is_float(value) {
+func anys VTime lexer.is_float(anys VTime value) {
   VTime dot_count = 0
   VTime digit_count = 0
   VTime index = 0
@@ -185,7 +186,7 @@ func lexer.is_float(value) {
   return false
 }
 
-func lexer.token_type(value) {
+func anys VTime lexer.token_type(anys VTime value) {
   if lexer.is_keyword(value) {
     return lexer.TOKEN_KW
   }
@@ -201,13 +202,13 @@ func lexer.token_type(value) {
   return lexer.TOKEN_IDENT
 }
 
-func lexer.tokenize_core(source, include_offsets) {
+func anys VTime lexer.tokenize_core(anys VTime source, anys VTime include_offsets) {
   VTime tokens = []
   VTime offsets = []
   VTime chars = []
   VTime index = 0
   VTime chars_index = 0
-  VTime continuation_depth = 0
+  VTime delimiters = []
 
   while (index < len(source)) (-1) {
     VTime ch = source[index]
@@ -246,7 +247,7 @@ func lexer.tokenize_core(source, include_offsets) {
         }
       }
 
-      if continuation_depth == 0 {
+      if len(delimiters) == 0 {
         VTime add_newline = true
         if len(tokens) > 0 {
           if lexer.token_kind(get(tokens, len(tokens) - 1)) == lexer.TOKEN_NEWLINE {
@@ -255,6 +256,13 @@ func lexer.tokenize_core(source, include_offsets) {
         }
         if add_newline {
           add(tokens, lexer.make_token(lexer.TOKEN_NEWLINE, "\n"))
+          if include_offsets {
+            add(offsets, index)
+          }
+        }
+      } else if get(delimiters, len(delimiters) - 1) {
+        if lexer.token_kind(get(tokens, len(tokens) - 1)) != lexer.TOKEN_LIST_NEWLINE {
+          add(tokens, lexer.make_token(lexer.TOKEN_LIST_NEWLINE, "\n"))
           if include_offsets {
             add(offsets, index)
           }
@@ -400,16 +408,26 @@ func lexer.tokenize_core(source, include_offsets) {
         chars = []
       }
 
+      VTime list_literal = false
+      if ch == "[" {
+        VTime previous = get(tokens, len(tokens) - 1)
+        VTime previous_kind = lexer.token_kind(previous)
+        VTime previous_value = lexer.token_value(previous)
+        list_literal = ((previous_kind != lexer.TOKEN_IDENT) and (previous_kind != lexer.TOKEN_STR)) and ((previous_value != ")") and (previous_value != "]"))
+        if lexer.token_value(get(tokens, len(tokens) - 2)) == "List" {
+          list_literal = true
+        }
+      }
       add(tokens, lexer.make_token(lexer.TOKEN_SYM, ch))
       if include_offsets {
         add(offsets, index)
       }
 
       if (ch == "(") or (ch == "[") {
-        continuation_depth += 1
+        add(delimiters, list_literal)
       } else if (ch == ")") or (ch == "]") {
-        if continuation_depth > 0 {
-          continuation_depth -= 1
+        if len(delimiters) > 0 {
+          VTime ignored = pop(delimiters)
         }
       }
       index += 1
@@ -436,10 +454,10 @@ func lexer.tokenize_core(source, include_offsets) {
   return [tokens, offsets]
 }
 
-func lexer.tokenize_with_offsets(source) {
+func anys VTime lexer.tokenize_with_offsets(anys VTime source) {
   return lexer.tokenize_core(source, true)
 }
 
-func lexer.tokenize(source) {
+func anys VTime lexer.tokenize(anys VTime source) {
   return get(lexer.tokenize_core(source, false), 0)
 }

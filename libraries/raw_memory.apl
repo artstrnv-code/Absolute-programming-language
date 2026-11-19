@@ -1,34 +1,40 @@
 # Capability surface for tracked raw memory. These declarations are recognized
 # as runtime intrinsics only when this module is included.
 
-func memory.malloc(size) {
+func anys VTime memory.malloc(anys VTime size) {
   return NONE
 }
 
-func memory.load(address, size, permissions, abi) {
+func anys VTime memory.load(anys VTime address, anys VTime size, anys VTime permissions, anys VTime abi) {
   return NONE
 }
 
-func memory.mark(pointer) {
+func anys VTime memory.mark(anys VTime pointer) {
   return NONE
 }
 
-func memory.free() {
+func anys VTime memory.free() {
   return NONE
 }
 
-func memory.where(source, selector) {
+func anys VTime memory.where(anys VTime source, anys VTime selector) {
   return NONE
 }
 
-func memory.read(pointer, offset, count) {
+func anys VTime memory.read(anys VTime pointer, anys VTime offset, anys VTime count) {
   return NONE
 }
 
-func memory.write(pointer, offset, value) {
+func anys VTime memory.write(anys VTime pointer, anys VTime offset, anys VTime value) {
   return NONE
 }
 
-func memory.call(pointer, arguments) {
+# Write the low 1, 2, 4, or 8 bytes of an integer in little-endian order.
+# This is the primitive used by system libraries to lay out native structures.
+func anys VTime memory.write_le(anys VTime pointer, anys VTime offset, anys VTime value, anys VTime width) {
+  return NONE
+}
+
+func anys VTime memory.call(anys VTime pointer, anys VTime arguments) {
   return NONE
 }

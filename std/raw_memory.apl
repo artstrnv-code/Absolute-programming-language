@@ -2,15 +2,15 @@
 
 AVInt rawlower.next_id = 0
 
-func rawlower.ok(value) {
+func anys VTime rawlower.ok(anys VTime value) {
   return [true, value]
 }
 
-func rawlower.fail(message, node) {
+func anys VTime rawlower.fail(anys VTime message, anys VTime node) {
   return [false, message, node]
 }
 
-func rawlower.includes(values, requested) {
+func anys VTime rawlower.includes(anys VTime values, anys VTime requested) {
   pick(values): value {
     if value == requested {
       return true
@@ -19,13 +19,13 @@ func rawlower.includes(values, requested) {
   return false
 }
 
-func rawlower.unique(prefix) {
+func anys VTime rawlower.unique(anys VTime prefix) {
   VTime id = rawlower.next_id
   rawlower.next_id += 1
   return join([prefix, str(id)], "")
 }
 
-func rawlower.policy_expr(attributes) {
+func anys VTime rawlower.policy_expr(anys VTime attributes) {
   VTime values = []
   pick(attributes): attribute {
     add(values, [parser.EXPR_STR, attribute])
@@ -33,34 +33,34 @@ func rawlower.policy_expr(attributes) {
   return [parser.EXPR_LIST, values]
 }
 
-func rawlower.call_expr(name, args) {
+func anys VTime rawlower.call_expr(anys VTime name, anys VTime args) {
   return [parser.EXPR_CALL, name, args]
 }
 
-func rawlower.call_statement(name, args) {
+func anys VTime rawlower.call_statement(anys VTime name, anys VTime args) {
   return [parser.NODE_EXPR, rawlower.call_expr(name, args)]
 }
 
-func rawlower.enter_statement(attributes) {
+func anys VTime rawlower.enter_statement(anys VTime attributes) {
   return rawlower.call_statement("raw_scope_enter", [rawlower.policy_expr(attributes)])
 }
 
-func rawlower.exit_statement() {
+func anys VTime rawlower.exit_statement() {
   return rawlower.call_statement("raw_scope_exit", [])
 }
 
-func rawlower.leave_expr(value) {
+func anys VTime rawlower.leave_expr(anys VTime value) {
   return rawlower.call_expr("raw_scope_leave", [value])
 }
 
-func rawlower.append_all(target, values) {
+func anys VTime rawlower.append_all(anys VTime target, anys VTime values) {
   pick(values): value {
     add(target, value)
   }
   return target
 }
 
-func rawlower.with_source(node, original) {
+func anys VTime rawlower.with_source(anys VTime node, anys VTime original) {
   VTime token_index = parser.node_token_index(original)
   if token_index != NONE {
     add(node, parser.SOURCE_AT)
@@ -69,7 +69,7 @@ func rawlower.with_source(node, original) {
   return node
 }
 
-func rawlower.block_has_attribute(statements) {
+func anys VTime rawlower.block_has_attribute(anys VTime statements) {
   pick(statements): statement {
     if rawlower.statement_has_attribute(statement) {
       return true
@@ -78,7 +78,7 @@ func rawlower.block_has_attribute(statements) {
   return false
 }
 
-func rawlower.statement_has_attribute(statement) {
+func anys VTime rawlower.statement_has_attribute(anys VTime statement) {
   VTime kind = parser.node_kind(statement)
   if kind == parser.NODE_ATTRIBUTED {
     return true
@@ -120,7 +120,7 @@ func rawlower.statement_has_attribute(statement) {
   return false
 }
 
-func rawlower.internal_name(name) {
+func anys VTime rawlower.internal_name(anys VTime name) {
   VTime qualified = split(name, "::")
   if len(qualified) > 1 {
     return rawlower.internal_name(get(qualified, len(qualified) - 1))
@@ -146,6 +146,9 @@ func rawlower.internal_name(name) {
   if name == "raw_write" {
     return true
   }
+  if name == "raw_write_le" {
+    return true
+  }
   if name == "raw_call" {
     return true
   }
@@ -161,12 +164,12 @@ func rawlower.internal_name(name) {
   return false
 }
 
-func rawlower.reserved_name(name) {
+func anys VTime rawlower.reserved_name(anys VTime name) {
   VTime parts = split(name, ".")
   return get(parts, 0) == "aplraw"
 }
 
-func rawlower.expr_has_internal(expression) {
+func anys VTime rawlower.expr_has_internal(anys VTime expression) {
   if expression == NONE {
     return false
   }
@@ -217,7 +220,7 @@ func rawlower.expr_has_internal(expression) {
   return false
 }
 
-func rawlower.validate_block(statements, allow_internal) {
+func anys VTime rawlower.validate_block(anys VTime statements, anys VTime allow_internal) {
   pick(statements): statement {
     VTime state = rawlower.validate_statement(statement, allow_internal)
     if get(state, 0) != true {
@@ -227,7 +230,7 @@ func rawlower.validate_block(statements, allow_internal) {
   return rawlower.ok(statements)
 }
 
-func rawlower.validate_expr(expression, allow_internal, node) {
+func anys VTime rawlower.validate_expr(anys VTime expression, anys VTime allow_internal, anys VTime node) {
   if allow_internal {
     return rawlower.ok(node)
   }
@@ -237,7 +240,7 @@ func rawlower.validate_expr(expression, allow_internal, node) {
   return rawlower.ok(node)
 }
 
-func rawlower.validate_statement(statement, allow_internal) {
+func anys VTime rawlower.validate_statement(anys VTime statement, anys VTime allow_internal) {
   VTime kind = parser.node_kind(statement)
   if kind == parser.NODE_ATTRIBUTED {
     return rawlower.validate_statement(get(statement, 2), allow_internal)
@@ -399,7 +402,7 @@ func rawlower.validate_statement(statement, allow_internal) {
   return rawlower.ok(statement)
 }
 
-func rawlower.inject_return_exit(statements) {
+func anys VTime rawlower.inject_return_exit(anys VTime statements) {
   VTime result = []
 
   pick(statements): statement {
@@ -440,7 +443,7 @@ func rawlower.inject_return_exit(statements) {
   return result
 }
 
-func rawlower.is_pointer_constructor(name) {
+func anys VTime rawlower.is_pointer_constructor(anys VTime name) {
   if name == "memory::malloc" {
     return true
   }
@@ -459,7 +462,7 @@ func rawlower.is_pointer_constructor(name) {
   return name == "raw_load"
 }
 
-func rawlower.expr_is_scoped_pointer(expression, pointers) {
+func anys VTime rawlower.expr_is_scoped_pointer(anys VTime expression, anys VTime pointers) {
   if expression == NONE {
     return false
   }
@@ -487,7 +490,7 @@ func rawlower.expr_is_scoped_pointer(expression, pointers) {
   return false
 }
 
-func rawlower.marked_escape(statements, pointers) {
+func anys VTime rawlower.marked_escape(anys VTime statements, anys VTime pointers) {
   pick(statements): statement {
     VTime kind = parser.node_kind(statement)
     if kind == parser.NODE_RETURN {
@@ -565,7 +568,7 @@ func rawlower.marked_escape(statements, pointers) {
   return rawlower.ok(pointers)
 }
 
-func rawlower.lower_ordinary(statement, includes) {
+func anys VTime rawlower.lower_ordinary(anys VTime statement, anys VTime includes) {
   VTime kind = parser.node_kind(statement)
 
   if rawlower.statement_has_attribute(statement) != true {
@@ -648,7 +651,7 @@ func rawlower.lower_ordinary(statement, includes) {
   return rawlower.ok([statement])
 }
 
-func rawlower.lower_attributed(attributes, target, includes) {
+func anys VTime rawlower.lower_attributed(anys VTime attributes, anys VTime target, anys VTime includes) {
   if rawlower.includes(includes, "raw_memory") != true {
     return rawlower.fail("memory attributes require include >> raw_memory", target)
   }
@@ -711,7 +714,7 @@ func rawlower.lower_attributed(attributes, target, includes) {
   return rawlower.fail("memory attributes require a function or while", target)
 }
 
-func rawlower.lower_block(statements, includes) {
+func anys VTime rawlower.lower_block(anys VTime statements, anys VTime includes) {
   VTime result = []
 
   pick(statements): statement {
@@ -730,7 +733,7 @@ func rawlower.lower_block(statements, includes) {
   return rawlower.ok(result)
 }
 
-func rawlower.lower(statements, includes) {
+func anys VTime rawlower.lower(anys VTime statements, anys VTime includes) {
   rawlower.next_id = 0
   VTime validation = rawlower.validate_block(statements, false)
   if get(validation, 0) != true {

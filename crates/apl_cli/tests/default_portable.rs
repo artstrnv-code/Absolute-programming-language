@@ -23,7 +23,7 @@ fn compile_native_builds_and_runs_a_real_host_executable() {
     let package = project.path("native_package");
     fs::write(
         &library_source,
-        "func math.internal(value) {\n  return value + 1\n}\nfunc math.answer() {\n  return math.internal(41)\n}",
+        "func anys VTime math.internal(anys VTime value) {\n  return value + 1\n}\nfunc anys VTime math.answer() {\n  return math.internal(41)\n}",
     )
     .unwrap();
     let emitted = apl()
@@ -42,7 +42,7 @@ fn compile_native_builds_and_runs_a_real_host_executable() {
         r#"include >> math
 exclude "internal" << math
 using namespace std
-func plus(left, right) {
+func anys VTime plus(anys VTime left, anys VTime right) {
   return left + right
 }
 AVInt std::main() {
@@ -191,7 +191,7 @@ fn native_error_return_preserves_message_and_exit_code() {
     let package = project.path("native_error_package");
     fs::write(
         &main,
-        r#"func abort() {
+        r#"func anys VTime abort() {
   return(ERR=["boom"][7])
 }
 AVInt std::main() {
@@ -259,7 +259,7 @@ fn default_check_and_run_use_the_portable_apl_pipeline() {
     let main = project.path("main.apl");
     fs::write(
         &main,
-        "func answer() {\n  return 42\n}\nAVInt std::main() {\n  out answer()\n  return 0\n}",
+        "func anys VTime answer() {\n  return 42\n}\nAVInt std::main() {\n  out answer()\n  return 0\n}",
     )
     .unwrap();
 
@@ -326,7 +326,7 @@ fn build_lib_defaults_to_a_source_adjacent_module_and_links_it() {
     let source = project.path("libraries").join("sample.apl");
     let artifact = source.with_extension("aplmod");
     let main = project.path("main.apl");
-    fs::write(&source, "func sample.answer() {\n  return 42\n}").unwrap();
+    fs::write(&source, "func anys VTime sample.answer() {\n  return 42\n}").unwrap();
     fs::write(
         &main,
         "include >> sample\nAVInt std::main() {\n  out sample::answer()\n  return 0\n}",
@@ -445,7 +445,7 @@ fn portable_match_while_handlers_and_error_return_are_end_to_end() {
 
     fs::write(
         &main,
-        r#"func abort() {
+        r#"func anys VTime abort() {
   return(ERR=["boom"][7])
 }
 AVInt std::main() {
@@ -468,7 +468,7 @@ fn default_run_resolves_named_modules_for_the_apl_compiler() {
     let main = project.path("main.apl");
     fs::write(
         &library_source,
-        "func math.internal(value) {\n  return value + 1\n}\nfunc math.answer() {\n  return math.internal(41)\n}",
+        "func anys VTime math.internal(anys VTime value) {\n  return value + 1\n}\nfunc anys VTime math.answer() {\n  return math.internal(41)\n}",
     )
     .unwrap();
     fs::write(

@@ -1,6 +1,6 @@
 include >> datetime
 
-func utc_milliseconds() {
+func anys VTime utc_milliseconds() {
   VTime current = std::now_utc()
   VTime days = datetime::to_day_number(
     std::get(current, 0),

@@ -2,15 +2,15 @@
 # This module exposes the APL-owned source -> tokens -> AST -> IR -> VM pipeline
 # as one stable namespace for compiled APL programs.
 
-func bootstrap.tokens(source) {
+func anys VTime bootstrap.tokens(anys VTime source) {
   return lexer.tokenize(source)
 }
 
-func bootstrap.ast(source) {
+func anys VTime bootstrap.ast(anys VTime source) {
   return parser.parse_source(source)
 }
 
-func bootstrap.requested_libraries_report(source) {
+func anys VTime bootstrap.requested_libraries_report(anys VTime source) {
   VTime statements = bootstrap.ast(source)
   VTime libraries = []
 
@@ -39,15 +39,15 @@ func bootstrap.requested_libraries_report(source) {
   return [vm.FLOW_OK, libraries]
 }
 
-func bootstrap.requested_libraries(source) {
+func anys VTime bootstrap.requested_libraries(anys VTime source) {
   return get(bootstrap.requested_libraries_report(source), 1)
 }
 
-func bootstrap.ir(source) {
+func anys VTime bootstrap.ir(anys VTime source) {
   return ir.compile_ast(bootstrap.ast(source))
 }
 
-func bootstrap.ir_has_error(program) {
+func anys VTime bootstrap.ir_has_error(anys VTime program) {
   pick(program): instruction {
     if ir.opcode(instruction) == ir.OP_ERROR {
       return true
@@ -57,7 +57,7 @@ func bootstrap.ir_has_error(program) {
   return false
 }
 
-func bootstrap.ir_error(program) {
+func anys VTime bootstrap.ir_error(anys VTime program) {
   pick(program): instruction {
     if ir.opcode(instruction) == ir.OP_ERROR {
       return get(instruction, 1)
@@ -67,7 +67,7 @@ func bootstrap.ir_error(program) {
   return NONE
 }
 
-func bootstrap.check_error(source, checked) {
+func anys VTime bootstrap.check_error(anys VTime source, anys VTime checked) {
   VTime message = get(checked, 1)
 
   if len(message) >= 15 {
@@ -83,7 +83,7 @@ func bootstrap.check_error(source, checked) {
   return message
 }
 
-func bootstrap.located_check_error(source, checked) {
+func anys VTime bootstrap.located_check_error(anys VTime source, anys VTime checked) {
   VTime message = get(checked, 1)
 
   if len(message) >= 15 {
@@ -101,7 +101,7 @@ func bootstrap.located_check_error(source, checked) {
   return bootstrap.check_error(source, located)
 }
 
-func bootstrap.located_check_error_with_symbols(source, checked, symbols) {
+func anys VTime bootstrap.located_check_error_with_symbols(anys VTime source, anys VTime checked, anys VTime symbols) {
   VTime message = get(checked, 1)
 
   if len(message) >= 15 {
@@ -120,7 +120,7 @@ func bootstrap.located_check_error_with_symbols(source, checked, symbols) {
   return bootstrap.check_error(source, located)
 }
 
-func bootstrap.located_check_error_with_libraries(source, checked, symbols, libraries) {
+func anys VTime bootstrap.located_check_error_with_libraries(anys VTime source, anys VTime checked, anys VTime symbols, anys VTime libraries) {
   VTime message = get(checked, 1)
 
   if len(message) >= 15 {
@@ -139,7 +139,7 @@ func bootstrap.located_check_error_with_libraries(source, checked, symbols, libr
   return bootstrap.check_error(source, located)
 }
 
-func bootstrap.compile_with_symbols_report(source) {
+func anys VTime bootstrap.compile_with_symbols_report(anys VTime source) {
   VTime ast = bootstrap.ast(source)
   VTime checked = checker.validate_report(ast)
 
@@ -156,7 +156,7 @@ func bootstrap.compile_with_symbols_report(source) {
   return [vm.FLOW_OK, program, get(checked, 2), get(checked, 3), get(checked, 4)]
 }
 
-func bootstrap.compile_report(source) {
+func anys VTime bootstrap.compile_report(anys VTime source) {
   VTime compiled = bootstrap.compile_with_symbols_report(source)
 
   if get(compiled, 0) != vm.FLOW_OK {
@@ -166,7 +166,7 @@ func bootstrap.compile_report(source) {
   return [vm.FLOW_OK, get(compiled, 1)]
 }
 
-func bootstrap.module_report(source) {
+func anys VTime bootstrap.module_report(anys VTime source) {
   VTime compiled = bootstrap.compile_with_symbols_report(source)
 
   if get(compiled, 0) != vm.FLOW_OK {
@@ -176,11 +176,11 @@ func bootstrap.module_report(source) {
   return artifact.encode_module_with_symbols_report(get(compiled, 1), get(compiled, 2))
 }
 
-func bootstrap.module(source) {
+func anys VTime bootstrap.module(anys VTime source) {
   return get(bootstrap.module_report(source), 1)
 }
 
-func bootstrap.modules_report(sources) {
+func anys VTime bootstrap.modules_report(anys VTime sources) {
   VTime combined = []
   VTime symbols = []
 
@@ -208,19 +208,19 @@ func bootstrap.modules_report(sources) {
   return artifact.encode_module_with_symbols_report(combined, symbols)
 }
 
-func bootstrap.modules(sources) {
+func anys VTime bootstrap.modules(anys VTime sources) {
   return get(bootstrap.modules_report(sources), 1)
 }
 
-func bootstrap.load_module_report(encoded) {
+func anys VTime bootstrap.load_module_report(anys VTime encoded) {
   return artifact.decode_module_report(encoded)
 }
 
-func bootstrap.load_module(encoded) {
+func anys VTime bootstrap.load_module(anys VTime encoded) {
   return get(bootstrap.load_module_report(encoded), 1)
 }
 
-func bootstrap.extend_module_report(encoded_module, source) {
+func anys VTime bootstrap.extend_module_report(anys VTime encoded_module, anys VTime source) {
   VTime module_report = bootstrap.load_module_report(encoded_module)
 
   if get(module_report, 0) != vm.FLOW_OK {
@@ -250,11 +250,11 @@ func bootstrap.extend_module_report(encoded_module, source) {
   return artifact.encode_module_with_symbols_report(combined, get(checked, 2))
 }
 
-func bootstrap.extend_module(encoded_module, source) {
+func anys VTime bootstrap.extend_module(anys VTime encoded_module, anys VTime source) {
   return get(bootstrap.extend_module_report(encoded_module, source), 1)
 }
 
-func bootstrap.library_exclusions(library, exclusions) {
+func anys VTime bootstrap.library_exclusions(anys VTime library, anys VTime exclusions) {
   VTime symbols = []
 
   pick(exclusions): exclusion {
@@ -266,7 +266,7 @@ func bootstrap.library_exclusions(library, exclusions) {
   return symbols
 }
 
-func bootstrap.library_manifest(includes, exclusions) {
+func anys VTime bootstrap.library_manifest(anys VTime includes, anys VTime exclusions) {
   VTime libraries = [["base", bootstrap.library_exclusions("base", exclusions)]]
 
   pick(includes): library {
@@ -278,7 +278,7 @@ func bootstrap.library_manifest(includes, exclusions) {
   return [linker.MANIFEST_MAGIC, libraries]
 }
 
-func bootstrap.encode_loaded_with_composition_report(loaded, includes, exclusions) {
+func anys VTime bootstrap.encode_loaded_with_composition_report(anys VTime loaded, anys VTime includes, anys VTime exclusions) {
   VTime manifested = artifact.with_library_manifest_report(loaded, bootstrap.library_manifest(includes, exclusions))
 
   if get(manifested, 0) != vm.FLOW_OK {
@@ -288,7 +288,7 @@ func bootstrap.encode_loaded_with_composition_report(loaded, includes, exclusion
   return artifact.encode_loaded_report(get(manifested, 1))
 }
 
-func bootstrap.linked_artifact_with_module_report(encoded_module, source) {
+func anys VTime bootstrap.linked_artifact_with_module_report(anys VTime encoded_module, anys VTime source) {
   VTime module_report = bootstrap.load_module_report(encoded_module)
 
   if get(module_report, 0) != vm.FLOW_OK {
@@ -328,11 +328,11 @@ func bootstrap.linked_artifact_with_module_report(encoded_module, source) {
   return bootstrap.encode_loaded_with_composition_report(get(loaded, 1), get(checked, 3), get(checked, 4))
 }
 
-func bootstrap.linked_artifact_with_module(encoded_module, source) {
+func anys VTime bootstrap.linked_artifact_with_module(anys VTime encoded_module, anys VTime source) {
   return get(bootstrap.linked_artifact_with_module_report(encoded_module, source), 1)
 }
 
-func bootstrap.named_library_index(libraries, name) {
+func anys VTime bootstrap.named_library_index(anys VTime libraries, anys VTime name) {
   VTime index = 0
 
   while (index < len(libraries)) (-1) {
@@ -346,7 +346,7 @@ func bootstrap.named_library_index(libraries, name) {
   return NONE
 }
 
-func bootstrap.decode_named_libraries_report(encoded_libraries) {
+func anys VTime bootstrap.decode_named_libraries_report(anys VTime encoded_libraries) {
   VTime libraries = []
   VTime catalog = []
 
@@ -387,7 +387,7 @@ func bootstrap.decode_named_libraries_report(encoded_libraries) {
   return [vm.FLOW_OK, libraries, catalog]
 }
 
-func bootstrap.symbols_for_program_report(program, checked_symbols, local_class_symbols) {
+func anys VTime bootstrap.symbols_for_program_report(anys VTime program, anys VTime checked_symbols, anys VTime local_class_symbols) {
   VTime symbols = []
   pick(artifact.program_symbols(program)): expected {
     VTime found = NONE
@@ -407,7 +407,7 @@ func bootstrap.symbols_for_program_report(program, checked_symbols, local_class_
   return [vm.FLOW_OK, symbols]
 }
 
-func bootstrap.dependent_module_report(encoded_libraries, source) {
+func anys VTime bootstrap.dependent_module_report(anys VTime encoded_libraries, anys VTime source) {
   VTime decoded = bootstrap.decode_named_libraries_report(encoded_libraries)
   if get(decoded, 0) != vm.FLOW_OK {
     return decoded
@@ -432,7 +432,7 @@ func bootstrap.dependent_module_report(encoded_libraries, source) {
   return artifact.encode_module_with_symbols_report(extension, get(symbols_report, 1))
 }
 
-func bootstrap.is_class_dispatch_name(name) {
+func anys VTime bootstrap.is_class_dispatch_name(anys VTime name) {
   VTime prefix = "aplclass.dispatch."
   if len(name) < len(prefix) {
     return false
@@ -440,7 +440,7 @@ func bootstrap.is_class_dispatch_name(name) {
   return name[:len(prefix)] == prefix
 }
 
-func bootstrap.dispatch_names(program) {
+func anys VTime bootstrap.dispatch_names(anys VTime program) {
   VTime names = []
   pick(program): instruction {
     if ir.opcode(instruction) == ir.OP_FUNC {
@@ -453,7 +453,7 @@ func bootstrap.dispatch_names(program) {
   return names
 }
 
-func bootstrap.overlay_class_dispatch(combined, extension) {
+func anys VTime bootstrap.overlay_class_dispatch(anys VTime combined, anys VTime extension) {
   VTime replacements = bootstrap.dispatch_names(extension)
   if len(replacements) == 0 {
     VTime unchanged = combined[:]
@@ -479,7 +479,7 @@ func bootstrap.overlay_class_dispatch(combined, extension) {
   return result
 }
 
-func bootstrap.linked_artifact_from_library_catalog_report(base_program, base_symbols, libraries, catalog, source) {
+func anys VTime bootstrap.linked_artifact_from_library_catalog_report(anys VTime base_program, anys VTime base_symbols, anys VTime libraries, anys VTime catalog, anys VTime source) {
   VTime ast = bootstrap.ast(source)
   VTime checked = checker.validate_report_with_library_symbols(ast, base_symbols, catalog)
 
@@ -517,7 +517,7 @@ func bootstrap.linked_artifact_from_library_catalog_report(base_program, base_sy
   return bootstrap.encode_loaded_with_composition_report(get(loaded, 1), get(checked, 3), get(checked, 4))
 }
 
-func bootstrap.linked_artifact_with_libraries_report(base_source, encoded_libraries, source) {
+func anys VTime bootstrap.linked_artifact_with_libraries_report(anys VTime base_source, anys VTime encoded_libraries, anys VTime source) {
   VTime base = bootstrap.compile_with_symbols_report(base_source)
 
   if get(base, 0) != vm.FLOW_OK {
@@ -533,11 +533,11 @@ func bootstrap.linked_artifact_with_libraries_report(base_source, encoded_librar
   return bootstrap.linked_artifact_from_library_catalog_report(get(base, 1), get(base, 2), get(decoded, 1), get(decoded, 2), source)
 }
 
-func bootstrap.linked_artifact_with_libraries(base_source, encoded_libraries, source) {
+func anys VTime bootstrap.linked_artifact_with_libraries(anys VTime base_source, anys VTime encoded_libraries, anys VTime source) {
   return get(bootstrap.linked_artifact_with_libraries_report(base_source, encoded_libraries, source), 1)
 }
 
-func bootstrap.linked_artifact_with_module_and_libraries_report(encoded_base_module, encoded_libraries, source) {
+func anys VTime bootstrap.linked_artifact_with_module_and_libraries_report(anys VTime encoded_base_module, anys VTime encoded_libraries, anys VTime source) {
   VTime base_report = bootstrap.load_module_report(encoded_base_module)
 
   if get(base_report, 0) != vm.FLOW_OK {
@@ -554,11 +554,11 @@ func bootstrap.linked_artifact_with_module_and_libraries_report(encoded_base_mod
   return bootstrap.linked_artifact_from_library_catalog_report(artifact.module_program(base), artifact.module_symbols(base), get(decoded, 1), get(decoded, 2), source)
 }
 
-func bootstrap.linked_artifact_with_module_and_libraries(encoded_base_module, encoded_libraries, source) {
+func anys VTime bootstrap.linked_artifact_with_module_and_libraries(anys VTime encoded_base_module, anys VTime encoded_libraries, anys VTime source) {
   return get(bootstrap.linked_artifact_with_module_and_libraries_report(encoded_base_module, encoded_libraries, source), 1)
 }
 
-func bootstrap.artifact_report(source) {
+func anys VTime bootstrap.artifact_report(anys VTime source) {
   VTime compiled = bootstrap.compile_report(source)
 
   if get(compiled, 0) != vm.FLOW_OK {
@@ -568,11 +568,11 @@ func bootstrap.artifact_report(source) {
   return [vm.FLOW_OK, join(["APLIR1:", str(get(compiled, 1))], "")]
 }
 
-func bootstrap.artifact(source) {
+func anys VTime bootstrap.artifact(anys VTime source) {
   return get(bootstrap.artifact_report(source), 1)
 }
 
-func bootstrap.artifact_image_report(source) {
+func anys VTime bootstrap.artifact_image_report(anys VTime source) {
   VTime compiled = bootstrap.compile_report(source)
 
   if get(compiled, 0) != vm.FLOW_OK {
@@ -582,11 +582,11 @@ func bootstrap.artifact_image_report(source) {
   return [vm.FLOW_OK, ["APLIR1", get(compiled, 1)]]
 }
 
-func bootstrap.artifact_image(source) {
+func anys VTime bootstrap.artifact_image(anys VTime source) {
   return get(bootstrap.artifact_image_report(source), 1)
 }
 
-func bootstrap.artifact_image_is_valid(image) {
+func anys VTime bootstrap.artifact_image_is_valid(anys VTime image) {
   if len(image) < 2 {
     return false
   }
@@ -594,11 +594,11 @@ func bootstrap.artifact_image_is_valid(image) {
   return get(image, 0) == "APLIR1"
 }
 
-func bootstrap.run_artifact_image(image) {
+func anys VTime bootstrap.run_artifact_image(anys VTime image) {
   return get(bootstrap.run_artifact_image_report(image), 1)
 }
 
-func bootstrap.run_artifact_image_report(image) {
+func anys VTime bootstrap.run_artifact_image_report(anys VTime image) {
   VTime loaded = bootstrap.load_artifact_image_report(image)
 
   if get(loaded, 0) != vm.FLOW_OK {
@@ -608,11 +608,11 @@ func bootstrap.run_artifact_image_report(image) {
   return bootstrap.run_loaded_image_report(get(loaded, 1))
 }
 
-func bootstrap.run_artifact_image_with_input(image, inputs) {
+func anys VTime bootstrap.run_artifact_image_with_input(anys VTime image, anys VTime inputs) {
   return get(bootstrap.run_artifact_image_with_input_report(image, inputs), 1)
 }
 
-func bootstrap.run_artifact_image_with_input_report(image, inputs) {
+func anys VTime bootstrap.run_artifact_image_with_input_report(anys VTime image, anys VTime inputs) {
   VTime loaded = bootstrap.load_artifact_image_report(image)
 
   if get(loaded, 0) != vm.FLOW_OK {
@@ -622,7 +622,7 @@ func bootstrap.run_artifact_image_with_input_report(image, inputs) {
   return bootstrap.run_loaded_image_with_input_report(get(loaded, 1), inputs)
 }
 
-func bootstrap.load_artifact_image_report(image) {
+func anys VTime bootstrap.load_artifact_image_report(anys VTime image) {
   if bootstrap.artifact_image_is_valid(image) != true {
     return [vm.FLOW_FAIL, ["invalid artifact image"]]
   }
@@ -630,11 +630,11 @@ func bootstrap.load_artifact_image_report(image) {
   return vm.load_ir_report(get(image, 1))
 }
 
-func bootstrap.load_artifact_image(image) {
+func anys VTime bootstrap.load_artifact_image(anys VTime image) {
   return get(bootstrap.load_artifact_image_report(image), 1)
 }
 
-func bootstrap.loaded_image_with_composition_report(source) {
+func anys VTime bootstrap.loaded_image_with_composition_report(anys VTime source) {
   VTime compiled = bootstrap.compile_with_symbols_report(source)
 
   if get(compiled, 0) != vm.FLOW_OK {
@@ -650,7 +650,7 @@ func bootstrap.loaded_image_with_composition_report(source) {
   return [vm.FLOW_OK, get(loaded, 1), get(compiled, 3), get(compiled, 4)]
 }
 
-func bootstrap.loaded_image_report(source) {
+func anys VTime bootstrap.loaded_image_report(anys VTime source) {
   VTime loaded = bootstrap.loaded_image_with_composition_report(source)
 
   if get(loaded, 0) != vm.FLOW_OK {
@@ -660,11 +660,11 @@ func bootstrap.loaded_image_report(source) {
   return [vm.FLOW_OK, get(loaded, 1)]
 }
 
-func bootstrap.loaded_image(source) {
+func anys VTime bootstrap.loaded_image(anys VTime source) {
   return get(bootstrap.loaded_image_report(source), 1)
 }
 
-func bootstrap.linked_artifact_report(source) {
+func anys VTime bootstrap.linked_artifact_report(anys VTime source) {
   VTime loaded = bootstrap.loaded_image_with_composition_report(source)
 
   if get(loaded, 0) != vm.FLOW_OK {
@@ -674,19 +674,19 @@ func bootstrap.linked_artifact_report(source) {
   return bootstrap.encode_loaded_with_composition_report(get(loaded, 1), get(loaded, 2), get(loaded, 3))
 }
 
-func bootstrap.linked_artifact(source) {
+func anys VTime bootstrap.linked_artifact(anys VTime source) {
   return get(bootstrap.linked_artifact_report(source), 1)
 }
 
-func bootstrap.load_linked_artifact_report(encoded) {
+func anys VTime bootstrap.load_linked_artifact_report(anys VTime encoded) {
   return artifact.decode_loaded_report(encoded)
 }
 
-func bootstrap.load_linked_artifact(encoded) {
+func anys VTime bootstrap.load_linked_artifact(anys VTime encoded) {
   return get(bootstrap.load_linked_artifact_report(encoded), 1)
 }
 
-func bootstrap.linked_artifact_manifest_report(encoded) {
+func anys VTime bootstrap.linked_artifact_manifest_report(anys VTime encoded) {
   VTime loaded = bootstrap.load_linked_artifact_report(encoded)
 
   if get(loaded, 0) != vm.FLOW_OK {
@@ -696,11 +696,11 @@ func bootstrap.linked_artifact_manifest_report(encoded) {
   return [vm.FLOW_OK, artifact.loaded_library_manifest(get(loaded, 1))]
 }
 
-func bootstrap.linked_artifact_manifest(encoded) {
+func anys VTime bootstrap.linked_artifact_manifest(anys VTime encoded) {
   return get(bootstrap.linked_artifact_manifest_report(encoded), 1)
 }
 
-func bootstrap.run_linked_artifact_report(encoded) {
+func anys VTime bootstrap.run_linked_artifact_report(anys VTime encoded) {
   VTime loaded = bootstrap.load_linked_artifact_report(encoded)
 
   if get(loaded, 0) != vm.FLOW_OK {
@@ -710,11 +710,11 @@ func bootstrap.run_linked_artifact_report(encoded) {
   return bootstrap.run_loaded_image_report(get(loaded, 1))
 }
 
-func bootstrap.run_linked_artifact(encoded) {
+func anys VTime bootstrap.run_linked_artifact(anys VTime encoded) {
   return get(bootstrap.run_linked_artifact_report(encoded), 1)
 }
 
-func bootstrap.run_linked_artifact_with_input_report(encoded, inputs) {
+func anys VTime bootstrap.run_linked_artifact_with_input_report(anys VTime encoded, anys VTime inputs) {
   VTime loaded = bootstrap.load_linked_artifact_report(encoded)
 
   if get(loaded, 0) != vm.FLOW_OK {
@@ -724,35 +724,35 @@ func bootstrap.run_linked_artifact_with_input_report(encoded, inputs) {
   return bootstrap.run_loaded_image_with_input_report(get(loaded, 1), inputs)
 }
 
-func bootstrap.run_linked_artifact_with_input(encoded, inputs) {
+func anys VTime bootstrap.run_linked_artifact_with_input(anys VTime encoded, anys VTime inputs) {
   return get(bootstrap.run_linked_artifact_with_input_report(encoded, inputs), 1)
 }
 
-func bootstrap.run_loaded_image(loaded) {
+func anys VTime bootstrap.run_loaded_image(anys VTime loaded) {
   return get(bootstrap.run_loaded_image_report(loaded), 1)
 }
 
-func bootstrap.run_loaded_image_report(loaded) {
+func anys VTime bootstrap.run_loaded_image_report(anys VTime loaded) {
   return vm.run_loaded_report(loaded)
 }
 
-func bootstrap.run_loaded_image_with_input(loaded, inputs) {
+func anys VTime bootstrap.run_loaded_image_with_input(anys VTime loaded, anys VTime inputs) {
   return get(bootstrap.run_loaded_image_with_input_report(loaded, inputs), 1)
 }
 
-func bootstrap.run_loaded_image_with_input_report(loaded, inputs) {
+func anys VTime bootstrap.run_loaded_image_with_input_report(anys VTime loaded, anys VTime inputs) {
   return vm.run_loaded_with_input_report(loaded, inputs)
 }
 
-func bootstrap.run_loaded_image_with_bound_input_report(loaded, inputs, input_arguments) {
+func anys VTime bootstrap.run_loaded_image_with_bound_input_report(anys VTime loaded, anys VTime inputs, anys VTime input_arguments) {
   return vm.run_loaded_with_bound_input_report(loaded, inputs, input_arguments)
 }
 
-func bootstrap.run(source) {
+func anys VTime bootstrap.run(anys VTime source) {
   return get(bootstrap.run_report(source), 1)
 }
 
-func bootstrap.run_report(source) {
+func anys VTime bootstrap.run_report(anys VTime source) {
   VTime loaded = bootstrap.loaded_image_report(source)
 
   if get(loaded, 0) != vm.FLOW_OK {
@@ -762,11 +762,11 @@ func bootstrap.run_report(source) {
   return bootstrap.run_loaded_image_report(get(loaded, 1))
 }
 
-func bootstrap.run_with_input(source, inputs) {
+func anys VTime bootstrap.run_with_input(anys VTime source, anys VTime inputs) {
   return get(bootstrap.run_with_input_report(source, inputs), 1)
 }
 
-func bootstrap.run_with_input_report(source, inputs) {
+func anys VTime bootstrap.run_with_input_report(anys VTime source, anys VTime inputs) {
   VTime loaded = bootstrap.loaded_image_report(source)
 
   if get(loaded, 0) != vm.FLOW_OK {

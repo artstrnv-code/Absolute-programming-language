@@ -107,9 +107,12 @@ unary - and not
 indexing and slicing
 ```
 
-`**` is right-associative and requires an integer exponent. Arithmetic and
-ordered comparisons require matching numeric types; APL does not silently
-widen Int to Float. Chained comparisons are not syntax.
+`**` is right-associative. An integer exponent preserves the base type; a Float
+exponent returns Float, so `81 ** (1.0 / 2)` evaluates to `9`. APL has no
+complex-number type: a non-real power, such as `(-4.0) ** 0.5`, returns
+`NONE`. Arithmetic and ordered comparisons otherwise require matching
+numeric types; APL does not silently widen Int to Float. Chained comparisons
+are not syntax.
 
 `and` and `or` deliberately have no source-level precedence contract. Logical
 operands containing comparisons or other operations must be grouped with
@@ -134,14 +137,20 @@ Lists may contain mixed values and nested lists:
 ```apl
 List values = [1, "two", [3, 4]]
 VTime first = values[0]
-VTime last = values[-1]
+VTime last = values[^1]
 VTime head = values[:2]
 VTime reversed = values[::-1]
 ```
 
-Indexes and slice bounds are integers. Negative indexes and negative steps are
-implemented; a zero slice step is a runtime error. Indexing and slicing also
-work on strings where the corresponding operation is valid.
+Ordinary indexes start at zero. `^n` explicitly counts from the end, so `^1`
+is the last element. A plain negative index is invalid and returns `NONE`; this
+avoids accidentally treating a counter that crossed below zero as a valid
+lookup. `[^0]` is also missing. The same rule applies to strings and bytes.
+
+Slice bounds accept `^n`: `values[^2:^0]` selects the final two elements, with
+`^0` denoting the end boundary. Bounds outside the sequence are clamped, while
+plain negative bounds return `NONE`. Negative slice steps remain valid, and a
+zero step is a runtime error.
 
 An element literal may explicitly raise its protection:
 
@@ -149,10 +158,13 @@ An element literal may explicitly raise its protection:
 List protected = [1:SASV, "public", "hidden":ASV]
 ```
 
-Use `std::get(list, index)` to read dynamically, `std::add(name, value)` to
-append, `std::set(name, index, value)` to replace, and `std::pop(name)` to
-remove and return the final element. `add` and `set` are statement operations
-and require a named mutable target. List aliases retain protection changes;
+Use `std::get(list, index)` to read dynamically. Its optional third argument
+is an eager fallback used only when the element is missing; an existing `NONE`
+is preserved. `std::add(name, value)` appends, `std::set(name, index, value)`
+replaces, `std::del(name, index)` removes and returns an item while shifting
+later items left, and `std::pop(name)` removes the final element. `set` and
+`del` reject invalid indexes at runtime rather than silently changing nothing.
+All mutations require a named mutable target. List aliases retain protection changes;
 putting a secret value into a public-looking alias cannot make it public.
 
 ## Control Flow
@@ -211,7 +223,7 @@ Functions may terminate the entire program with an explicit message and
 process code:
 
 ```apl
-func abort() {
+func anys VTime abort() {
   return(ERR=["configuration is invalid"][7])
 }
 ```
@@ -226,10 +238,30 @@ handle remains an ordinary returned value. APL deliberately has no
 ## Functions And Standard Calls
 
 ```apl
-func twice(value) {
+func anys Int twice(anys Int value) {
   return value * 2
 }
 ```
+
+Every ordinary function carries an explicit return contract and a contract for
+each parameter. Exact contracts use the normal declaration spelling; `anys`
+accepts every secrecy level for its stated value type (or `VTime` for the
+bootstrap-compatible fully dynamic form):
+
+```apl
+func ASVInt combine(AVInt count, ASVInt key) {
+  return count + key
+}
+
+func anys VTime echo(anys VTime value) {
+  return value
+}
+```
+
+An exact parameter contract is verified when the function is invoked. For an
+`anys` function, the returned value receives the highest secrecy level of the
+actual arguments; this prevents a generic helper from laundering a secret into
+an AV result. `std::main` remains the one special declaration form.
 
 Standard callable functions require `std::` in executable source:
 
@@ -294,6 +326,79 @@ excluded symbol cannot be called directly or imported through `using
 namespace`/`nc`. Reachability linking removes it when no retained library
 function depends on it.
 
+### Filesystem
+
+The `fs` library supplies small, explicit file operations. Text reads return a
+`Str` or `NONE`; byte reads return `Bytes` or `NONE`. Writes return `Bool`, so
+normal OS failures are handled by the caller rather than terminating a program.
+
+```apl
+include >> fs
+
+AVStr path = "notes.txt"
+fs::write(path, "first line\n")     # create or replace
+fs::append(path, "second line\n")   # append
+out fs::read(path)
+
+AVBytes icon = fs::read_bytes("icon.bin")
+fs::write_bytes("copy.bin", icon)
+```
+
+`fs::exists(path)` and `fs::remove(path)` return `Bool`. Paths and file
+contents must be public values; filesystem access is an external boundary.
+
+### Typed DLL Imports (Windows)
+
+Windows source may import a DLL by its simple filename and then declare the
+specific exports it is allowed to call. A `DLLfunc` has no body: the compiler
+lowers it through the tracked Win64 capability boundary rather than exposing an
+arbitrary address call.
+
+```apl
+include >> "kernel32.dll"
+
+DLLfunc U32 kernel32::GetCurrentProcessId()
+DLLfunc Ptr kernel32::GetCurrentProcess()
+DLLfunc Void kernel32::Sleep(U32 milliseconds)
+
+AVInt std::main() {
+  kernel32::Sleep(1)
+  out kernel32::GetCurrentProcessId()
+  out kernel32::GetCurrentProcess()
+  return 0
+}
+```
+
+The namespace must exactly match the DLL stem (`kernel32.dll` ↔ `kernel32`),
+and each imported symbol needs its own declaration. Paths, duplicate DLL
+includes, a body after `DLLfunc`, and an undeclared namespace are rejected.
+This avoids accidentally turning a string or integer into a free-form foreign
+call.
+
+`DLLfunc` accepts legacy public `AVInt`/`AVBool` contracts and exact integer
+ABI declarations: `Int`, `I8`, `U8`, `I16`, `U16`, `I32`, `U32`, `I64`, `U64`,
+`Ptr`, `Size`, `Bool`, and result-only `Void`. These are valid only in a `DLLfunc`
+signature; ordinary APL code still uses `AVInt` and `AVBool`. Integer and
+pointer results become `AVInt`, ABI `Bool` becomes `AVBool`, and a `Void` call
+evaluates to public integer zero if it is used as an expression. `Size` is the
+target's unsigned pointer-width value. Arguments are range-checked before the
+foreign call. ABI `Bool` arguments are normalized directly (`false` to `0`,
+`true` to `1`); this is deliberately separate from `std::int`, which does not
+generally turn Boolean text into an integer.
+
+`Ptr` arguments accept either a tracked raw-memory descriptor, `0` for null,
+or an opaque integer handle previously returned by a Windows API. The current
+bootstrap ABI cannot yet distinguish a handle from a made-up integer, so low-
+level code must never manufacture nonzero numeric pointer values. Direct
+`memory::call` remains capability-only and requires a registered executable
+descriptor.
+
+Float, string, aggregate-by-value, and vector ABI signatures remain rejected:
+the current raw boundary only implements integer/pointer register calling
+conventions. Secret (`ASV`/`SASV`) DLL parameters and returns are also rejected;
+a foreign boundary is public until a later explicit security contract says
+otherwise.
+
 ## Structures
 
 Structures are copied values with typed fields. They require no support
@@ -328,6 +433,38 @@ would be infinite. Direct `out structure` is also rejected; output individual
 fields explicitly. Structure surfaces are exported by `.aplmod`, and values
 returned through an untyped function are checked against the structure tag at
 runtime before entering a typed structure variable.
+
+### Argument Unpacking
+
+A structure may declare one `unpack Arg` map for a call that consumes the
+structure as a named argument bundle. The mapping is compile-time only: it
+does not create reflection, allocate an intermediate list, or make `$` a
+general-purpose spread operator.
+
+```apl
+struct message {
+  List m = []
+  AVStr sep = " "
+  AVStr end = "\n"
+
+  unpack Arg {
+    end = end
+    values = m
+    sep = sep
+  }
+}
+
+message value = message()
+value.m = ["hello", "world"]
+con::print($value)
+```
+
+`$value` is valid only as the sole argument of a call. The compiler resolves
+the target function's parameter names, verifies that the map has exactly one
+entry for every parameter, and lowers the call to typed field reads in the
+target's parameter order. Therefore the order of entries inside `unpack Arg`
+does not matter. A target whose module lacks parameter-name metadata cannot be
+unpacked; rebuild that `.aplmod` with the current APL compiler.
 
 ## Classes
 
@@ -434,6 +571,12 @@ or source value respectively. `mark` revokes access, while parameterless
 permissions, abi)` registers borrowed external memory; it is unloaded but
 never freed by APL.
 
+`memory::write_le(pointer, offset, value, width)` writes the low 1, 2, 4, or
+8 bytes of an integer in little-endian order and returns `Bool`. It is intended
+for foreign structures and binary formats: a Win32 `DWORD` uses width `4`, and
+an x86-64 pointer field uses width `8`. It still requires writable tracked
+memory; a raw numeric address never bypasses the memory table.
+
 `@marked`, `@collector`, and `@flee` may precede a function, main, or `while`.
 They run on scope exit in that fixed order. A marked loop spans all iterations,
 including `continue`, and closes on condition/limit completion, `break`, or a
@@ -450,9 +593,12 @@ The `console` module provides `con::print(values, sep, end)` and
 `con::wait_in(prompt)`. `values` is a list; each item uses the existing `out`
 rendering, with `sep` between items and `end` appended after the list.
 `wait_in` prints its prompt followed by a newline and returns one input line.
-If input is exhausted, it terminates the program with `ERR`, message
-`input reached EOF`, and code `1`. The checker rejects secret values passed to
-either function because they produce public output.
+When `apl run` is attached to a terminal, the native backend shows each prompt
+and output immediately and reads input interactively. For redirected input,
+`wait_in` consumes one line at a time; if input is exhausted, it terminates the
+program with `ERR`, message `input reached EOF`, and code `1`. The checker
+rejects secret values passed to either function because they produce public
+output.
 
 The `console` module also provides `con::lower(value)`, `con::upper(value)`, and
 `con::title(value)`. These preserve spaces; `title` uppercases the first

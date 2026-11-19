@@ -1,6 +1,6 @@
 using namespace std
 
-func fail_from_library() {
+func anys VTime fail_from_library() {
   return(ERR=["boom"][7])
 }
 

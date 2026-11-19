@@ -1,0 +1,5 @@
+format = 1
+name = "fs"
+namespace = "fs"
+description = "Portable filesystem reads, writes, append operations, bytes, and existence checks."
+dependencies = []

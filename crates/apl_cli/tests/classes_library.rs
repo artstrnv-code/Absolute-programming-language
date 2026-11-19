@@ -79,13 +79,13 @@ fn apl() -> Command {
 
 const BASE_MODULE: &str = r#"include >> classes
 class Base {
-  func __init__() {
+  func anys VTime __init__() {
     VTime ready = true
   }
-  func value() {
+  func anys VTime value() {
     return "base"
   }
-  func run() {
+  func anys VTime run() {
     return self.value()
   }
 }
@@ -95,10 +95,10 @@ const EXTERNAL_DERIVED_SOURCE: &str = r#"include >> classes
 include >> model
 class Derived {
   class::inheritance "Base"
-  func __init__() {
+  func anys VTime __init__() {
     VTime ready = true
   }
-  override func value() {
+  override func anys VTime value() {
     return "derived"
   }
 }
@@ -112,22 +112,22 @@ AVInt std::main() {
 const CLASS_SOURCE: &str = r#"include >> classes
 class Message {
   AVStr text = ""
-  func __init__(text) {
+  func anys VTime __init__(anys VTime text) {
     self.text = text
   }
-  func value() {
+  func anys VTime value() {
     return self.text
   }
-  func __out__() {
+  func anys VTime __out__() {
     out self.value()
   }
 }
 class LoudMessage {
   class::inheritance "Message"
-  func __init__(text) {
+  func anys VTime __init__(anys VTime text) {
     self.text = text
   }
-  override func value() {
+  override func anys VTime value() {
     return self.text + "!"
   }
 }

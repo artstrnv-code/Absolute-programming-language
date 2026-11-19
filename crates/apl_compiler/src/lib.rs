@@ -11,6 +11,7 @@ pub const RUNTIME_PRELUDE: &str = include_str!("../../../std/runtime.apl");
 pub const LEXER_PRELUDE: &str = include_str!("../../../std/lexer.apl");
 pub const PARSER_PRELUDE: &str = include_str!("../../../std/parser.apl");
 pub const RAW_MEMORY_PRELUDE: &str = include_str!("../../../std/raw_memory.apl");
+pub const DLL_PRELUDE: &str = include_str!("../../../std/dll.apl");
 pub const STRUCTURES_PRELUDE: &str = include_str!("../../../std/structures.apl");
 pub const CLASSES_PRELUDE: &str = include_str!("../../../std/classes.apl");
 pub const CHECKER_PRELUDE: &str = include_str!("../../../std/checker.apl");
@@ -31,6 +32,8 @@ pub const STANDARD_PRELUDE: &str = concat!(
     include_str!("../../../std/parser.apl"),
     "\n\n",
     include_str!("../../../std/raw_memory.apl"),
+    "\n\n",
+    include_str!("../../../std/dll.apl"),
     "\n\n",
     include_str!("../../../std/structures.apl"),
     "\n\n",
@@ -212,6 +215,10 @@ pub fn compile_standard_module_artifact() -> Result<String, CompileError> {
         RUNTIME_PRELUDE,
         LEXER_PRELUDE,
         PARSER_PRELUDE,
+        RAW_MEMORY_PRELUDE,
+        DLL_PRELUDE,
+        STRUCTURES_PRELUDE,
+        CLASSES_PRELUDE,
         CHECKER_PRELUDE,
         IR_PRELUDE,
         LINKER_PRELUDE,
@@ -1425,7 +1432,7 @@ fn bootstrap_stdout_artifact(
 fn render_bootstrap_compiler_driver(runtime_module: &str) -> String {
     let runtime_module = apl_string_literal(runtime_module);
     format!(
-        r#"func aplcompiler.emit_report(status, payload) {{
+        r#"func anys VTime aplcompiler.emit_report(anys VTime status, anys VTime payload) {{
   out "{BOOTSTRAP_COMPILER_PROTOCOL}"
   out status
   out ":"
@@ -1468,7 +1475,7 @@ VTime aplcompiler.artifact_emitted = aplcompiler.emit_report(vm.FLOW_OK, get(apl
 fn render_native_toolchain_driver(runtime_module: &str) -> String {
     let runtime_module = apl_string_literal(runtime_module);
     format!(
-        r#"func aplnative.emit_report(status, payload) {{
+        r#"func anys VTime aplnative.emit_report(anys VTime status, anys VTime payload) {{
   out "{NATIVE_COMPILER_PROTOCOL}"
   out status
   out ":"
@@ -1867,7 +1874,7 @@ if get(aplhost.compile_report, 0) != vm.FLOW_OK {
 }
 out get(aplhost.compile_report, 1)"#;
 
-const LINKED_RUN_BRIDGE: &str = r#"func aplhost.emit_run_report(status, code, output) {
+const LINKED_RUN_BRIDGE: &str = r#"func anys VTime aplhost.emit_run_report(anys VTime status, anys VTime code, anys VTime output) {
   out "APLRUN2:"
   out status
   out ":"
@@ -1998,7 +2005,7 @@ if get(aplhost.emitted, 0) != vm.FLOW_OK {
 
 out get(aplhost.emitted, 1)"#;
 
-const LIBRARY_DISCOVERY_BRIDGE: &str = r#"func aplhost.emit_library_report(status, values) {
+const LIBRARY_DISCOVERY_BRIDGE: &str = r#"func anys VTime aplhost.emit_library_report(anys VTime status, anys VTime values) {
   out "APLLIB1:"
   out status
   out ":"
@@ -2386,8 +2393,8 @@ mod tests {
 
     #[test]
     fn compose_program_puts_prelude_first() {
-        let combined = compose_program("func apl.ok() {\n  return true\n}", "out apl.ok()");
-        assert!(combined.starts_with("func apl.ok()"));
+        let combined = compose_program("func anys VTime apl.ok() {\n  return true\n}", "out apl.ok()");
+        assert!(combined.starts_with("func anys VTime apl.ok()"));
         assert!(combined.contains("out apl.ok()"));
     }
 
@@ -2637,7 +2644,7 @@ mod tests {
     #[test]
     fn apl_bootstrap_compiles_and_runs_portable_artifact() {
         let artifact = compile_linked_artifact(
-            "func inc(x) {\n  return x + 1\n}\nAVInt value = input\nout inc(value)",
+            "func anys VTime inc(anys VTime x) {\n  return x + 1\n}\nAVInt value = input\nout inc(value)",
         )
         .unwrap();
 
@@ -2676,7 +2683,7 @@ mod tests {
     #[test]
     fn linked_artifact_lowers_to_inspectable_native_ir() {
         let linked = compile_linked_artifact(
-            "func double(value) {\n  return value * 2\n}\nAVInt answer = double(21)\nout answer",
+            "func anys VTime double(anys VTime value) {\n  return value * 2\n}\nAVInt answer = double(21)\nout answer",
         )
         .unwrap();
         let lowered = lower_linked_artifact_to_native_ir(&linked).unwrap();
@@ -2700,7 +2707,7 @@ mod tests {
     #[test]
     fn native_ir_lowers_to_inspectable_platform_abi() {
         let linked = compile_linked_artifact(
-            "func double(value) {\n  return value * 2\n}\nAVInt answer = double(21)\nout answer",
+            "func anys VTime double(anys VTime value) {\n  return value * 2\n}\nAVInt answer = double(21)\nout answer",
         )
         .unwrap();
         let low_ir = lower_linked_artifact_to_native_ir(&linked).unwrap();
@@ -2733,7 +2740,7 @@ mod tests {
     #[test]
     fn native_abi_emits_platform_assembly() {
         let linked = compile_linked_artifact(
-            "func double(value) {\n  return value * 2\n}\nAVInt answer = double(21)\nout answer",
+            "func anys VTime double(anys VTime value) {\n  return value * 2\n}\nAVInt answer = double(21)\nout answer",
         )
         .unwrap();
         let low_ir = lower_linked_artifact_to_native_ir(&linked).unwrap();
@@ -2769,7 +2776,7 @@ mod tests {
             LINUX_X64_TARGET
         };
         let source = r#"using namespace std
-func inc(value) {
+func anys VTime inc(anys VTime value) {
   return value + 1
 }
 AVInt std::main() {
@@ -2931,7 +2938,7 @@ AVInt std::main() {
     #[test]
     fn linked_artifact_preserves_explicit_error_code() {
         let source = r#"using namespace std
-func failer() {
+func anys VTime failer() {
   return(ERR=["boom"][7])
 }
 AVInt std::main() {
@@ -3023,7 +3030,7 @@ out "a\0:b""#,
     #[test]
     fn linked_artifact_accepts_an_explicit_apl_module() {
         let artifact = compile_linked_artifact_with_module(
-            "func module.double(value) {\n  return value * 2\n}",
+            "func anys VTime module.double(anys VTime value) {\n  return value * 2\n}",
             "out module.double(21)",
         )
         .unwrap();
@@ -3035,7 +3042,7 @@ out "a\0:b""#,
     #[test]
     fn precompiled_apl_module_links_without_module_source() {
         let module = compile_module_artifact(
-            "func module.add_one(value) {\n  return value + 1\n}\nfunc module.twice(value) {\n  return module.add_one(module.add_one(value))\n}",
+            "func anys VTime module.add_one(anys VTime value) {\n  return value + 1\n}\nfunc anys VTime module.twice(anys VTime value) {\n  return module.add_one(module.add_one(value))\n}",
         )
         .unwrap();
         assert!(module.starts_with("APLMOD3:"));
@@ -3050,7 +3057,7 @@ out "a\0:b""#,
     #[test]
     fn named_library_include_and_exclude_control_exports() {
         let math = compile_module_artifact(
-            "func math.internal(value) {\n  return value + 1\n}\nfunc math.answer() {\n  return math.internal(41)\n}",
+            "func anys VTime math.internal(anys VTime value) {\n  return value + 1\n}\nfunc anys VTime math.answer() {\n  return math.internal(41)\n}",
         )
         .unwrap();
         let libraries = vec![NamedLibrary {
@@ -3103,7 +3110,7 @@ out "a\0:b""#,
     #[test]
     fn exclude_rejects_ambiguous_public_library_names() {
         let library = compile_module_artifact(
-            "func math.left.hidden() {\n  return 1\n}\nfunc math.right.hidden() {\n  return 2\n}",
+            "func anys VTime math.left.hidden() {\n  return 1\n}\nfunc anys VTime math.right.hidden() {\n  return 2\n}",
         )
         .unwrap();
         let libraries = vec![NamedLibrary {
@@ -3125,9 +3132,9 @@ out "a\0:b""#,
 
     #[test]
     fn nc_accepts_identifier_namespaces_with_multiple_libraries() {
-        let math = compile_module_artifact("func math.sqrt(value) {\n  return value\n}").unwrap();
+        let math = compile_module_artifact("func anys VTime math.sqrt(anys VTime value) {\n  return value\n}").unwrap();
         let random = compile_module_artifact(
-            "func random.integer(seed, minimum, maximum) {\n  return seed\n}",
+            "func anys VTime random.integer(anys VTime seed, anys VTime minimum, anys VTime maximum) {\n  return seed\n}",
         )
         .unwrap();
         let libraries = vec![
@@ -3166,13 +3173,13 @@ AVInt main() {
         let source = r#"include >> classes
 class Machine {
   AVStr color = "unknown"
-  func __init__(color) {
+  func anys VTime __init__(anys VTime color) {
     self.color = color
   }
-  func recolor(color) {
+  func anys VTime recolor(anys VTime color) {
     self.color = color
   }
-  func __out__() {
+  func anys VTime __out__() {
     out self.color
   }
 }
@@ -3205,16 +3212,16 @@ AVInt std::main() {
         let source = r#"include >> classes
 class Operation {
   AVStr name = ""
-  func __init__(name) {
+  func anys VTime __init__(anys VTime name) {
     self.name = name
   }
-  func label() {
+  func anys VTime label() {
     return self.name
   }
-  func removed() {
+  func anys VTime removed() {
     return "base"
   }
-  func __out__() {
+  func anys VTime __out__() {
     out self.label()
   }
 }
@@ -3222,14 +3229,14 @@ class Special {
   class::inheritance "Operation"
   class::exclude "removed" method >> Operation
   AVStr suffix = "!"
-  func __init__(name, suffix) {
+  func anys VTime __init__(anys VTime name, anys VTime suffix) {
     self.name = name
     self.suffix = suffix
   }
-  override func label() {
+  override func anys VTime label() {
     return self.name + self.suffix
   }
-  override func __out__() {
+  override func anys VTime __out__() {
     out self.label()
   }
 }
@@ -3251,17 +3258,17 @@ AVInt std::main() {
 
         let missing_override = r#"include >> classes
 class Base {
-  func __init__() {
+  func anys VTime __init__() {
   }
-  func work() {
+  func anys VTime work() {
     return 1
   }
 }
 class Child {
   class::inheritance "Base"
-  func __init__() {
+  func anys VTime __init__() {
   }
-  func work() {
+  func anys VTime work() {
     return 2
   }
 }
@@ -3284,16 +3291,16 @@ AVInt std::main() {
 
         let excluded_call = r#"include >> classes
 class Base {
-  func __init__() {
+  func anys VTime __init__() {
   }
-  func removed() {
+  func anys VTime removed() {
     return 1
   }
 }
 class Child {
   class::inheritance "Base"
   class::exclude "removed" method >> Base
-  func __init__() {
+  func anys VTime __init__() {
   }
 }
 AVInt std::main() {
@@ -3316,10 +3323,10 @@ AVInt std::main() {
         let source = r#"include >> classes
 class Vault {
   ASVStr token = ""
-  func __init__(token) {
+  func anys VTime __init__(anys VTime token) {
     self.token = token
   }
-  func __out__() {
+  func anys VTime __out__() {
     out self.token
   }
 }
@@ -3333,6 +3340,56 @@ AVInt std::main() {
         let artifact = compile_linked_artifact_with_libraries(source, &libraries).unwrap();
         let output = run_linked_artifact(&artifact, vec![]).unwrap();
         assert_eq!(output.stdout, "DENIED");
+    }
+
+    #[test]
+    fn linked_runtime_keeps_utf16_bytes_intact() {
+        // This deliberately goes through the self-hosted linker and VM.  The
+        // direct Rust runtime covered this already; the bootstrap VM used to
+        // coerce Bytes a second time and encoded their rendered form instead.
+        let source = r#"AVInt std::main() {
+  AVBytes wide = std::windows_utf16("A")
+  out std::len(wide)
+  out ":"
+  out wide[0]
+  out ":"
+  out wide[3]
+  return 0
+}"#;
+
+        let artifact = compile_linked_artifact(source).unwrap();
+        let output = run_linked_artifact(&artifact, vec![]).unwrap();
+        assert_eq!(output.stdout, "4:65:0");
+    }
+
+    #[test]
+    fn linked_raw_memory_writes_little_endian_scalars() {
+        let raw_memory = compile_module_artifact(include_str!("../../../libraries/raw_memory.apl"))
+            .expect("raw-memory module");
+        let libraries = vec![NamedLibrary {
+            name: "raw_memory".to_owned(),
+            artifact: raw_memory,
+        }];
+        let source = r#"include >> raw_memory
+AVInt std::main() {
+  VTime pointer = memory::malloc(4)
+  memory::write_le(pointer, 0, 305419896, 4)
+  AVBytes raw = memory::read(pointer, 0, 4)
+  out raw[0]
+  out ":"
+  out raw[1]
+  out ":"
+  out raw[2]
+  out ":"
+  out raw[3]
+  memory::mark(pointer)
+  memory::free()
+  return 0
+}"#;
+
+        let artifact = compile_linked_artifact_with_libraries(source, &libraries).unwrap();
+        let output = run_linked_artifact(&artifact, vec![]).unwrap();
+        assert_eq!(output.stdout, "120:86:52:18");
     }
 
     #[test]
@@ -3421,13 +3478,13 @@ AVInt std::main() {
         let source = r#"include >> raw_memory
 @marked
 @flee
-func temporary() {
+func anys VTime temporary() {
   VTime pointer = memory::malloc(2)
   memory::write(pointer, 0, std::bytes("OK"))
   return 7
 }
 @collector
-func retained() {
+func anys VTime retained() {
   VTime pointer = memory::malloc(1)
   return pointer
 }
@@ -3450,7 +3507,7 @@ AVInt std::main() {
 
         let leak = r#"include >> raw_memory
 @marked
-func forbidden_escape() {
+func anys VTime forbidden_escape() {
   return memory::malloc(1)
 }
 AVInt std::main() {
@@ -3461,7 +3518,7 @@ AVInt std::main() {
         assert!(format!("{error:?}").contains("cannot escape through return"));
 
         let missing_include = r#"@marked
-func scoped() {
+func anys VTime scoped() {
   return 0
 }
 AVInt std::main() {
@@ -3473,7 +3530,7 @@ AVInt std::main() {
         assert!(format!("{error:?}").contains("include >> raw_memory"));
 
         let reserved_name = r#"include >> raw_memory
-func aplraw.scope.n0() {
+func anys VTime aplraw.scope.n0() {
   return 0
 }
 AVInt std::main() {
@@ -3494,11 +3551,11 @@ AVInt std::main() {
         assert!(format!("{error:?}").contains("std::main must return AVInt"));
 
         let indirect_leak = r#"include >> raw_memory
-func allocate() {
+func anys VTime allocate() {
   return memory::malloc(1)
 }
 @marked
-func forbidden_escape() {
+func anys VTime forbidden_escape() {
   return allocate()
 }
 AVInt std::main() {
@@ -3520,7 +3577,7 @@ AVInt std::main() {
             artifact: raw_memory,
         }];
         let source = r#"include >> raw_memory
-func early() {
+func anys VTime early() {
   @marked
   @flee
   while (true) (1) {
@@ -3588,12 +3645,12 @@ AVInt std::main() {{
     #[test]
     fn precompiled_apl_module_extends_in_stages() {
         let base = compile_module_artifact(
-            "AVInt module.base = 40\nfunc module.add_one(value) {\n  return value + 1\n}",
+            "AVInt module.base = 40\nfunc anys VTime module.add_one(anys VTime value) {\n  return value + 1\n}",
         )
         .unwrap();
         let extended = extend_module_artifact(
             &base,
-            "List module.extra = [1]\nfunc module.total() {\n  return module.add_one(module.base) + get(module.extra, 0)\n}",
+            "List module.extra = [1]\nfunc anys VTime module.total() {\n  return module.add_one(module.base) + get(module.extra, 0)\n}",
         )
         .unwrap();
         assert!(extended.starts_with("APLMOD3:"));
@@ -3740,7 +3797,7 @@ AVInt std::main() {{
 
         let artifact = compile_linked_artifact_with_bootstrap_compiler(
             &compiler,
-            "func double(value) {\n  return value * 2\n}\nout double(21)",
+            "func anys VTime double(anys VTime value) {\n  return value * 2\n}\nout double(21)",
         )
         .unwrap();
         let output = run_linked_artifact(&artifact, vec![]).unwrap();
@@ -3751,7 +3808,7 @@ AVInt std::main() {{
         );
 
         let math = compile_module_artifact(
-            "func math.hidden(value) {\n  return value + 1\n}\nfunc math.answer() {\n  return math.hidden(41)\n}",
+            "func anys VTime math.hidden(anys VTime value) {\n  return value + 1\n}\nfunc anys VTime math.answer() {\n  return math.hidden(41)\n}",
         )
         .unwrap();
         let libraries = vec![NamedLibrary {
@@ -3829,7 +3886,7 @@ AVInt std::main() {{
         let source_path = directory.join("answer.apl");
         fs::create_dir_all(directory.join("libraries")).unwrap();
         let math = compile_module_artifact(
-            "func math.hidden(value) {\n  return value + 1\n}\nfunc math.answer() {\n  return math.hidden(41)\n}",
+            "func anys VTime math.hidden(anys VTime value) {\n  return value + 1\n}\nfunc anys VTime math.answer() {\n  return math.hidden(41)\n}",
         )
         .unwrap();
         fs::write(directory.join("libraries").join("math.aplmod"), math).unwrap();

@@ -3,15 +3,15 @@ include >> classes
 class Message {
   AVStr text = ""
 
-  func __init__(text) {
+  func anys VTime __init__(anys VTime text) {
     self.text = text
   }
 
-  func value() {
+  func anys VTime value() {
     return self.text
   }
 
-  func __out__() {
+  func anys VTime __out__() {
     out self.value()
   }
 }
@@ -19,7 +19,7 @@ class Message {
 class LoudMessage {
   class::inheritance "Message"
 
-  func __init__(text) {
+  func anys VTime __init__(anys VTime text) {
     self.text = text
   }
 

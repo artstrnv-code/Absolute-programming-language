@@ -10,6 +10,7 @@ use apl_raw_memory::{
 use apl_windows::WindowsHost;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    fs,
     rc::Rc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -195,6 +196,8 @@ pub struct CompiledProgram {
 #[derive(Debug, Clone, PartialEq)]
 struct CompiledFunction {
     params: Vec<String>,
+    param_contracts: Vec<apl_core::FunctionContract>,
+    return_contract: apl_core::FunctionContract,
     body: BlockId,
 }
 
@@ -490,6 +493,8 @@ impl StatementCompiler {
         };
         Ok(CompiledFunction {
             params: function.params.clone(),
+            param_contracts: function.param_contracts.clone(),
+            return_contract: function.return_contract,
             body: self.compile_block(&function.body, &body_path)?,
         })
     }
@@ -929,7 +934,7 @@ fn compile_expression_ops(expression: &Expression, ops: &mut Vec<ExpressionOp>) 
             ops.push(ExpressionOp::Binary(*operator));
         }
         Expression::SelfCheck(name) => ops.push(ExpressionOp::SelfCheck(name.clone())),
-        Expression::Grouped(inner) => compile_expression_ops(inner, ops),
+        Expression::Grouped(inner) | Expression::Unpack(inner) => compile_expression_ops(inner, ops),
     }
 }
 
@@ -948,7 +953,7 @@ fn expression_form(expression: &Expression) -> ExpressionForm {
         Expression::Input => ExpressionForm::Input,
         Expression::SecretInput => ExpressionForm::SecretInput,
         Expression::Variable(name) => ExpressionForm::Variable(name.clone()),
-        Expression::Grouped(inner) => expression_form(inner),
+        Expression::Grouped(inner) | Expression::Unpack(inner) => expression_form(inner),
         _ => ExpressionForm::Other,
     }
 }
@@ -1081,6 +1086,7 @@ impl RuntimeString {
 
 #[derive(Debug, Clone, PartialEq)]
 enum RuntimeData {
+    FromEnd(i64),
     Int(i64),
     Float(f64),
     Bool(bool),
@@ -1094,6 +1100,7 @@ enum RuntimeData {
 impl RuntimeData {
     fn type_name(&self) -> &'static str {
         match self {
+            Self::FromEnd(_) => "Index",
             Self::Int(_) => "Int",
             Self::Float(_) => "Float",
             Self::Bool(_) => "Bool",
@@ -1244,11 +1251,55 @@ fn runtime_call_arguments(
             if matches!(value.data, RuntimeData::List(_)) {
                 let id = runtime_pointer_id(table, value)?;
                 return table
-                    .descriptor(id)
+                    .live_descriptor(id)
                     .map(|descriptor| descriptor.address)
                     .map_err(RuntimeError::Message);
             }
             runtime_int(value, "call argument")
+        })
+        .collect()
+}
+
+fn runtime_windows_call_arguments(
+    table: &RawMemoryTable,
+    procedure: i64,
+    value: &RuntimeValue,
+) -> Result<Vec<i64>, RuntimeError> {
+    let RuntimeData::List(values) = &value.data else {
+        return Err(RuntimeError::Message(
+            "windows::call arguments must be List".to_owned(),
+        ));
+    };
+    let signature = table
+        .abi_signature(procedure)
+        .map_err(RuntimeError::Message)?;
+    if values.len() != signature.argument_types.len() {
+        return Err(RuntimeError::Message(format!(
+            "windows::call expected {} arguments, got {}",
+            signature.argument_types.len(),
+            values.len()
+        )));
+    }
+    values
+        .iter()
+        .zip(signature.argument_types.iter())
+        .map(|(value, abi_type)| {
+            if abi_type == "Ptr" {
+                if matches!(value.data, RuntimeData::Int(0)) {
+                    return Ok(0);
+                }
+                if matches!(value.data, RuntimeData::List(_)) {
+                    let id = runtime_pointer_id(table, value)?;
+                    return table
+                        .live_descriptor(id)
+                        .map(|descriptor| descriptor.address)
+                        .map_err(RuntimeError::Message);
+                }
+                return Err(RuntimeError::Message(
+                    "foreign Ptr argument must be a live pointer/handle descriptor or 0".to_owned(),
+                ));
+            }
+            runtime_int(value, "windows::call argument")
         })
         .collect()
 }
@@ -1851,9 +1902,9 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     has_end,
                     has_step,
                 } => {
-                    let step = pop_optional_stack_int(&mut stack, *has_step)?;
-                    let end = pop_optional_stack_int(&mut stack, *has_end)?;
-                    let start = pop_optional_stack_int(&mut stack, *has_start)?;
+                    let step = pop_optional_stack_value(&mut stack, *has_step)?;
+                    let end = pop_optional_stack_value(&mut stack, *has_end)?;
+                    let start = pop_optional_stack_value(&mut stack, *has_start)?;
                     let target = pop_stack_value(&mut stack)?;
                     stack.push(self.eval_slice(target, start, end, step)?);
                 }
@@ -2062,14 +2113,44 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 ))
             }
             "windows_call" => {
+                if args[0].effective_protection() != ProtectionLevel::Av
+                    || args[1].effective_protection() != ProtectionLevel::Av
+                {
+                    return Err(RuntimeError::Message(
+                        "refusing secret foreign-function call".to_owned(),
+                    ));
+                }
                 let id = runtime_pointer_id(&self.raw_memory, &args[0])?;
-                let call_args = runtime_call_arguments(&self.raw_memory, &args[1])?;
+                let result_type = self
+                    .raw_memory
+                    .abi_signature(id)
+                    .map_err(RuntimeError::Message)?
+                    .result_type
+                    .clone();
+                let call_args = runtime_windows_call_arguments(&self.raw_memory, id, &args[1])?;
                 let value = self
                     .raw_memory
                     .call(id, &call_args)
                     .map_err(RuntimeError::Message)?;
+                if result_type == "Ptr" && value != 0 {
+                    let descriptor = self
+                        .raw_memory
+                        .register_runtime_handle(value)
+                        .map_err(RuntimeError::Message)?;
+                    return Ok(runtime_descriptor(descriptor));
+                }
                 Ok(RuntimeValue::new(
                     RuntimeData::Int(value),
+                    ProtectionLevel::Av,
+                ))
+            }
+            "windows_retire_handle" => {
+                let id = runtime_pointer_id(&self.raw_memory, &args[0])?;
+                self.raw_memory
+                    .release_runtime_handle(id)
+                    .map_err(RuntimeError::Message)?;
+                Ok(RuntimeValue::new(
+                    RuntimeData::Bool(true),
                     ProtectionLevel::Av,
                 ))
             }
@@ -2912,6 +2993,65 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     args[0].protection,
                 ))
             }
+            "fs_read" => {
+                if args[0].effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("refusing secret filesystem path".to_owned()));
+                }
+                let path = runtime_str(&args[0], "fs::read path")?;
+                Ok(match fs::read_to_string(path) {
+                    Ok(value) => RuntimeValue::str(value),
+                    Err(_) => RuntimeValue::none(ProtectionLevel::Av),
+                })
+            }
+            "fs_read_bytes" => {
+                if args[0].effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("refusing secret filesystem path".to_owned()));
+                }
+                let path = runtime_str(&args[0], "fs::read_bytes path")?;
+                Ok(match fs::read(path) {
+                    Ok(value) => RuntimeValue::new(RuntimeData::Bytes(value), ProtectionLevel::Av),
+                    Err(_) => RuntimeValue::none(ProtectionLevel::Av),
+                })
+            }
+            "fs_write" | "fs_append" => {
+                if args[0].effective_protection() != ProtectionLevel::Av || args[1].effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("refusing secret filesystem write".to_owned()));
+                }
+                let path = runtime_str(&args[0], "fs write path")?;
+                let text = runtime_str(&args[1], "fs write text")?;
+                let result = if name == "fs_write" {
+                    fs::write(path, text)
+                } else {
+                    use std::io::Write;
+                    fs::OpenOptions::new().create(true).append(true).open(path)
+                        .and_then(|mut file| file.write_all(text.as_bytes()))
+                };
+                Ok(RuntimeValue::new(RuntimeData::Bool(result.is_ok()), ProtectionLevel::Av))
+            }
+            "fs_write_bytes" => {
+                if args[0].effective_protection() != ProtectionLevel::Av || args[1].effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("refusing secret filesystem write".to_owned()));
+                }
+                let path = runtime_str(&args[0], "fs::write_bytes path")?;
+                let RuntimeData::Bytes(value) = &args[1].data else {
+                    return Err(RuntimeError::Message("fs::write_bytes(path, value) requires Bytes".to_owned()));
+                };
+                Ok(RuntimeValue::new(RuntimeData::Bool(fs::write(path, value).is_ok()), ProtectionLevel::Av))
+            }
+            "fs_exists" => {
+                if args[0].effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("refusing secret filesystem path".to_owned()));
+                }
+                let path = runtime_str(&args[0], "fs::exists path")?;
+                Ok(RuntimeValue::new(RuntimeData::Bool(fs::metadata(path).is_ok()), ProtectionLevel::Av))
+            }
+            "fs_remove" => {
+                if args[0].effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("refusing secret filesystem path".to_owned()));
+                }
+                let path = runtime_str(&args[0], "fs::remove path")?;
+                Ok(RuntimeValue::new(RuntimeData::Bool(fs::remove_file(path).is_ok()), ProtectionLevel::Av))
+            }
             "raw_malloc" => {
                 let size = runtime_int(&args[0], "memory::malloc size")?;
                 let descriptor = self
@@ -3001,6 +3141,27 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     ProtectionLevel::Av,
                 ))
             }
+            "raw_write_le" => {
+                let id = runtime_pointer_id(&self.raw_memory, &args[0])?;
+                let offset = runtime_int(&args[1], "memory::write_le offset")?;
+                let value = runtime_int(&args[2], "memory::write_le value")?;
+                let width = match runtime_int(&args[3], "memory::write_le width")? {
+                    1 | 2 | 4 | 8 => runtime_int(&args[3], "memory::write_le width")? as usize,
+                    _ => {
+                        return Err(RuntimeError::Message(
+                            "memory::write_le width must be 1, 2, 4, or 8".to_owned(),
+                        ))
+                    }
+                };
+                let encoded = value.to_le_bytes();
+                self.raw_memory
+                    .write(id, offset, &encoded[..width])
+                    .map_err(RuntimeError::Message)?;
+                Ok(RuntimeValue::new(
+                    RuntimeData::Bool(true),
+                    ProtectionLevel::Av,
+                ))
+            }
             "raw_call" => {
                 let id = runtime_pointer_id(&self.raw_memory, &args[0])?;
                 let call_args = runtime_call_arguments(&self.raw_memory, &args[1])?;
@@ -3044,7 +3205,34 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             "get" => {
                 let target = args[0].clone();
                 let index = args[1].clone();
+                if args.len() == 3 {
+                    let protection = target.effective_protection().max(index.protection).max(args[2].effective_protection());
+                    let present = match &target.data {
+                        RuntimeData::List(values) => resolve_value_index(values.len(), &index).is_some(),
+                        _ => false,
+                    };
+                    return if present {
+                        Ok(self.eval_index(target, index)?.with_protection(protection))
+                    } else { Ok(args[2].clone().with_protection(protection)) };
+                }
                 self.eval_index(target, index)
+            }
+            "del" => {
+                let ExpressionForm::Variable(name) = &arg_forms[0] else {
+                    return Err(RuntimeError::Message("del expects list name".to_owned()));
+                };
+                let list = if let Some(list) = self.vtime_mut(name) { list } else {
+                    self.lists.get_mut(name).ok_or_else(|| RuntimeError::Message(format!("unknown list `{name}`")))?
+                };
+                let protection = list.effective_protection().max(args[1].protection);
+                let RuntimeData::List(values) = &mut list.data else {
+                    return Err(RuntimeError::Message("del requires List".to_owned()));
+                };
+                let index = resolve_value_index(values.len(), &args[1]).ok_or_else(|| RuntimeError::Message("del index out of bounds or invalid".to_owned()))?;
+                let value = Rc::make_mut(values).remove(index).with_protection(protection);
+                list.refresh_list_protection();
+                list.protection = list.protection.max(protection);
+                Ok(value)
             }
             "pop" => {
                 let ExpressionForm::Variable(name) = &arg_forms[0] else {
@@ -3157,33 +3345,31 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 let protection = base
                     .effective_protection()
                     .max(exponent.effective_protection());
-                let RuntimeData::Int(exponent) = exponent.data else {
-                    return Ok(RuntimeValue::none(protection));
-                };
-                if exponent < 0 {
-                    return Ok(RuntimeValue::none(protection));
-                }
-                match base.data {
-                    RuntimeData::Int(base) => {
+                let data = match (base.data, exponent.data) {
+                    (RuntimeData::Int(base), RuntimeData::Int(exponent)) if exponent >= 0 => {
                         let Ok(exponent) = u32::try_from(exponent) else {
                             return Ok(RuntimeValue::none(protection));
                         };
                         let Some(value) = base.checked_pow(exponent) else {
                             return Ok(RuntimeValue::none(protection));
                         };
-                        Ok(RuntimeValue::new(RuntimeData::Int(value), protection))
+                        Some(RuntimeData::Int(value))
                     }
-                    RuntimeData::Float(base) => {
+                    (RuntimeData::Float(base), RuntimeData::Int(exponent)) if exponent >= 0 => {
                         let Ok(exponent) = i32::try_from(exponent) else {
                             return Ok(RuntimeValue::none(protection));
                         };
-                        Ok(RuntimeValue::new(
-                            RuntimeData::Float(base.powi(exponent)),
-                            protection,
-                        ))
+                        Some(RuntimeData::Float(base.powi(exponent)))
                     }
-                    _ => Ok(RuntimeValue::none(protection)),
-                }
+                    (RuntimeData::Int(base), RuntimeData::Float(exponent)) => {
+                        real_power(base as f64, exponent).map(RuntimeData::Float)
+                    }
+                    (RuntimeData::Float(base), RuntimeData::Float(exponent)) => {
+                        real_power(base, exponent).map(RuntimeData::Float)
+                    }
+                    _ => None,
+                };
+                Ok(data.map(|data| RuntimeValue::new(data, protection)).unwrap_or_else(|| RuntimeValue::none(protection)))
             }
             _ => {
                 let Some(function) = self
@@ -3199,6 +3385,35 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     }
                     _ => name.to_owned(),
                 };
+                // User function calls are protection-polymorphic: regardless
+                // of which branch produced the value, their result carries the
+                // strongest protection of the supplied arguments.
+                let call_protection = args
+                    .iter()
+                    .map(RuntimeValue::effective_protection)
+                    .max()
+                    .unwrap_or(ProtectionLevel::Av);
+                for (index, (value, contract)) in args.iter().zip(&function.param_contracts).enumerate() {
+                    if let Some(value_type) = contract.value_type {
+                        if !matches!(value.data, RuntimeData::None) && !value.matches_type(value_type) {
+                            return Err(RuntimeError::Message(format!(
+                                "contract mismatch `{name}` argument {}: expected {}, got {}",
+                                index + 1,
+                                format!("{value_type:?}"),
+                                value.data.type_name()
+                            )));
+                        }
+                    }
+                    if let Some(protection) = contract.protection {
+                        if value.effective_protection() != protection {
+                            return Err(RuntimeError::Message(format!(
+                                "contract protection mismatch `{name}` argument {}: expected {protection}, got {}",
+                                index + 1,
+                                value.effective_protection()
+                            )));
+                        }
+                    }
+                }
                 let debugging = self.debug_hook.is_some();
                 if debugging {
                     self.call_stack.push(error_context.clone());
@@ -3208,8 +3423,18 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                         runtime.declare_vtime(param.clone(), value);
                     }
                     match runtime.exec_active_block(function.body)? {
-                        Flow::Return(value) => Ok(value),
-                        Flow::None | Flow::Stop => Ok(RuntimeValue::none(ProtectionLevel::Av)),
+                        Flow::Return(value) => {
+                            if let Some(value_type) = function.return_contract.value_type {
+                                if !matches!(value.data, RuntimeData::None) && !value.matches_type(value_type) {
+                                    return Err(RuntimeError::Message(format!(
+                                        "contract mismatch `{name}` return: expected {}, got {}",
+                                        format!("{value_type:?}"), value.data.type_name()
+                                    )));
+                                }
+                            }
+                            Ok(value.with_protection(call_protection))
+                        },
+                        Flow::None | Flow::Stop => Ok(RuntimeValue::none(call_protection)),
                         Flow::Break => {
                             Err(RuntimeError::Message("break escaped function".to_owned()))
                         }
@@ -3231,21 +3456,20 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
         target: RuntimeValue,
         index: RuntimeValue,
     ) -> Result<RuntimeValue, RuntimeError> {
-        let RuntimeData::Int(index) = index.data else {
-            return Ok(RuntimeValue::none(target.effective_protection()));
-        };
-        let protection = target.effective_protection();
+        let protection = target.effective_protection().max(index.effective_protection());
         match target.data {
-            RuntimeData::List(values) => Ok(resolve_index(values.as_ref(), index)
+            RuntimeData::List(values) => Ok(resolve_value_index(values.len(), &index)
+                .and_then(|index| values.get(index))
                 .cloned()
+                .map(|value| value.with_protection(protection))
                 .unwrap_or_else(|| RuntimeValue::none(protection))),
             RuntimeData::Str(value) => Ok(value
                 .chars
-                .get(resolve_raw_index(value.chars.len(), index).unwrap_or(usize::MAX))
+                .get(resolve_value_index(value.chars.len(), &index).unwrap_or(usize::MAX))
                 .map(|ch| RuntimeValue::str(ch.to_string()).with_protection(protection))
                 .unwrap_or_else(|| RuntimeValue::none(protection))),
             RuntimeData::Bytes(value) => Ok(value
-                .get(resolve_raw_index(value.len(), index).unwrap_or(usize::MAX))
+                .get(resolve_value_index(value.len(), &index).unwrap_or(usize::MAX))
                 .map(|b| RuntimeValue::new(RuntimeData::Int(*b as i64), protection))
                 .unwrap_or_else(|| RuntimeValue::none(protection))),
             _ => Ok(RuntimeValue::none(protection)),
@@ -3255,12 +3479,32 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
     fn eval_slice(
         &self,
         target: RuntimeValue,
-        start: Option<i64>,
-        end: Option<i64>,
-        step: Option<i64>,
+        start: RuntimeValue,
+        end: RuntimeValue,
+        step: RuntimeValue,
     ) -> Result<RuntimeValue, RuntimeError> {
-        let protection = target.effective_protection();
-        let step = step.unwrap_or(1);
+        let protection = target.effective_protection().max(start.protection).max(end.protection).max(step.protection);
+        let length = match &target.data {
+            RuntimeData::List(values) => values.len(),
+            RuntimeData::Str(value) => value.chars.len(),
+            RuntimeData::Bytes(value) => value.len(),
+            _ => return Ok(RuntimeValue::none(protection)),
+        };
+        let bound = |value: RuntimeValue| match value.data {
+            RuntimeData::None => Some(None),
+            RuntimeData::Int(n) if n >= 0 => Some(Some(n)),
+            RuntimeData::FromEnd(0) => Some(Some(length as i64)),
+            RuntimeData::FromEnd(n) if n > 0 => Some(Some(-n)),
+            _ => None,
+        };
+        let (Some(start), Some(end)) = (bound(start), bound(end)) else {
+            return Ok(RuntimeValue::none(protection));
+        };
+        let step = match step.data {
+            RuntimeData::None => 1,
+            RuntimeData::Int(n) => n,
+            _ => return Ok(RuntimeValue::none(protection)),
+        };
         if step == 0 {
             return Err(RuntimeError::Message("zero slice step".to_owned()));
         }
@@ -3312,6 +3556,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
     ) -> Result<RuntimeValue, RuntimeError> {
         let protection = value.protection;
         match (operator, value.data) {
+            (UnaryOperator::FromEnd, RuntimeData::Int(n)) => Ok(RuntimeValue::new(RuntimeData::FromEnd(n), protection)),
             (_, RuntimeData::None) => Ok(RuntimeValue::none(protection)),
             (UnaryOperator::Negate, RuntimeData::Int(val)) => val
                 .checked_neg()
@@ -3449,6 +3694,12 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                         i32::try_from(exponent)
                             .ok()
                             .map(|exponent| RuntimeData::Float(base.powi(exponent)))
+                    }
+                    (RuntimeData::Int(base), RuntimeData::Float(exponent)) => {
+                        real_power(base as f64, exponent).map(RuntimeData::Float)
+                    }
+                    (RuntimeData::Float(base), RuntimeData::Float(exponent)) => {
+                        real_power(base, exponent).map(RuntimeData::Float)
                     }
                     _ => None,
                 };
@@ -3711,17 +3962,14 @@ fn pop_stack_values(
     Ok(stack.split_off(start))
 }
 
-fn pop_optional_stack_int(
+fn pop_optional_stack_value(
     stack: &mut Vec<RuntimeValue>,
     has_value: bool,
-) -> Result<Option<i64>, RuntimeError> {
+) -> Result<RuntimeValue, RuntimeError> {
     if !has_value {
-        return Ok(None);
+        return Ok(RuntimeValue::none(ProtectionLevel::Av));
     }
-    match pop_stack_value(stack)?.data {
-        RuntimeData::Int(value) => Ok(Some(value)),
-        _ => Ok(None),
-    }
+    pop_stack_value(stack)
 }
 
 fn push_list_value(
@@ -3743,16 +3991,13 @@ fn replace_list_value(
     index: RuntimeValue,
     value: RuntimeValue,
 ) -> Result<(), RuntimeError> {
-    let RuntimeData::Int(index) = index.data else {
-        return Ok(());
-    };
     let RuntimeData::List(values) = &mut list.data else {
         return Err(RuntimeError::Message(format!("`{name}` is not a list")));
     };
-    let Some(index) = resolve_raw_index(values.len(), index) else {
-        return Ok(());
-    };
-    Rc::make_mut(values)[index] = value;
+    let position = resolve_value_index(values.len(), &index)
+        .ok_or_else(|| RuntimeError::Message("set index out of bounds or invalid".to_owned()))?;
+    let protection = index.protection.max(value.effective_protection());
+    Rc::make_mut(values)[position] = value.with_protection(protection);
     list.refresh_list_protection();
     Ok(())
 }
@@ -3866,7 +4111,14 @@ impl RuntimeValue {
                 _ => None,
             },
             ValueType::Str => Some(RuntimeData::Str(Rc::new(RuntimeString::new(self.render())))),
-            ValueType::Bytes => Some(RuntimeData::Bytes(self.render().into_bytes())),
+            // `bytes()` is a conversion, not a serialization operation.  In
+            // particular the bootstrap VM receives real Bytes values from
+            // intrinsics such as `windows_utf16`; rendering those values first
+            // would turn `[65, 0]` into the seven UTF-8 bytes of that text.
+            ValueType::Bytes => match &self.data {
+                RuntimeData::Bytes(value) => Some(RuntimeData::Bytes(value.clone())),
+                _ => Some(RuntimeData::Bytes(self.render().into_bytes())),
+            },
             ValueType::Json => match &self.data {
                 RuntimeData::Json(value) => Some(RuntimeData::Json(value.clone())),
                 _ => {
@@ -3888,6 +4140,7 @@ impl RuntimeValue {
 
     fn render(&self) -> String {
         match &self.data {
+            RuntimeData::FromEnd(value) => format!("^{value}"),
             RuntimeData::Int(value) => value.to_string(),
             RuntimeData::Float(value) => value.to_string(),
             RuntimeData::Bool(value) => value.to_string(),
@@ -3951,18 +4204,25 @@ fn compare_values<T: PartialOrd>(a: T, b: T, operator: BinaryOperator) -> bool {
     }
 }
 
-fn resolve_index<T>(values: &[T], index: i64) -> Option<&T> {
-    let index = resolve_raw_index(values.len(), index)?;
-    values.get(index)
+/// APL has real floating-point power, not complex arithmetic. `powf` reports
+/// a non-real result as NaN, which crosses the language boundary as NONE.
+/// Infinity remains an ordinary Float result, matching APL's other Float ops.
+fn real_power(base: f64, exponent: f64) -> Option<f64> {
+    let result = base.powf(exponent);
+    (!result.is_nan()).then_some(result)
 }
 
 fn resolve_raw_index(len: usize, index: i64) -> Option<usize> {
-    let index = if index < 0 {
-        len.checked_sub(index.unsigned_abs() as usize)
-    } else {
-        usize::try_from(index).ok()
-    }?;
+    let index = usize::try_from(index).ok()?;
     (index < len).then_some(index)
+}
+
+fn resolve_value_index(len: usize, index: &RuntimeValue) -> Option<usize> {
+    match index.data {
+        RuntimeData::Int(n) => resolve_raw_index(len, n),
+        RuntimeData::FromEnd(n) => len.checked_sub(usize::try_from(n).ok()?).filter(|i| *i < len),
+        _ => None,
+    }
 }
 
 fn slice_indices(len: usize, start: Option<i64>, end: Option<i64>, step: i64) -> Vec<usize> {
@@ -3975,7 +4235,8 @@ fn slice_indices(len: usize, start: Option<i64>, end: Option<i64>, step: i64) ->
 
         while index < end {
             indices.push(index as usize);
-            index += step as isize;
+            let Some(next) = index.checked_add(step as isize) else { break; };
+            index = next;
         }
 
         return indices;
@@ -3989,7 +4250,8 @@ fn slice_indices(len: usize, start: Option<i64>, end: Option<i64>, step: i64) ->
         if (0..len as isize).contains(&index) {
             indices.push(index as usize);
         }
-        index += step as isize;
+        let Some(next) = index.checked_add(step as isize) else { break; };
+        index = next;
     }
 
     indices
@@ -4074,7 +4336,7 @@ mod tests {
 
     #[test]
     fn debugger_tracks_source_stack_and_redacts_secrets() {
-        let source = "ASVInt hidden = 73\nfunc touch(value) {\n  VTime local = value\n  return local\n}\nAVInt std::main() {\n  AVInt visible = 4\n  touch(visible)\n  return 0\n}";
+        let source = "ASVInt hidden = 73\nfunc anys VTime touch(anys VTime value) {\n  VTime local = value\n  return local\n}\nAVInt std::main() {\n  AVInt visible = 4\n  touch(visible)\n  return 0\n}";
         let parsed = apl_parser::parse_program_with_locations(source).unwrap();
         validate_program(&parsed.program).unwrap();
         let locations = parsed
@@ -4316,16 +4578,16 @@ mod tests {
     fn rust_and_apl_frontends_agree_on_core_source_acceptance() {
         let cases = [
             ("AVInt value = 1 \nout value", true),
-            ("func halt() { \nstop \n} \nout 1", true),
+            ("func anys VTime halt() { \nstop \n} \nout 1", true),
             ("out 1 \nstop \nout 2", true),
             ("VTime value = [1, 2][0] \nout value", true),
             ("AVStr value = \"line\\nquote=\\\"\" \nout value", true),
             ("out 1 out 2", false),
-            ("func work() { return 1 }", false),
-            ("func work() {\n  return 1\n}\nout work()", true),
+            ("func anys VTime work() { return 1 }", false),
+            ("func anys VTime work() {\n  return 1\n}\nout work()", true),
             ("AVInt value =", false),
             ("AVFloat value = 1.", false),
-            ("func pair(left right) {\n  return left\n}", false),
+            ("func anys VTime pair(anys VTime left right) {\n  return left\n}", false),
             ("List values = [1 2]", false),
             ("out \"bad\\q\"", false),
             ("if true { \nout 1", false),
@@ -4351,10 +4613,10 @@ mod tests {
             ("AVInt value = true", false),
             ("ASVInt hidden = 1 \nout hidden", false),
             ("while true (-2) {\n  break\n}", false),
-            ("func same(value, value) { \nreturn value \n}", false),
+            ("func anys VTime same(anys VTime value, anys VTime value) { \nreturn value \n}", false),
             ("out missing()", false),
             (
-                "func touch(value) { \nreturn value \n} \ntouch(42) \nout 1",
+                "func anys VTime touch(anys VTime value) { \nreturn value \n} \ntouch(42) \nout 1",
                 true,
             ),
             ("include >> base \nout 1", true),
@@ -4451,7 +4713,7 @@ mod tests {
             ),
             (
                 "function",
-                "func double(value) { \nreturn value * 2 \n} \nout double(21)",
+                "func anys VTime double(anys VTime value) { \nreturn value * 2 \n} \nout double(21)",
                 "OK",
                 "42",
             ),
@@ -4578,7 +4840,7 @@ out json("42")"#,
             ),
             (
                 "nested functions",
-                "func add_one(value) { \nreturn value + 1 \n} \nfunc twice(value) { \nreturn add_one(add_one(value)) \n} \nout twice(40)",
+                "func anys VTime add_one(anys VTime value) { \nreturn value + 1 \n} \nfunc anys VTime twice(anys VTime value) { \nreturn add_one(add_one(value)) \n} \nout twice(40)",
                 "OK",
                 "42",
             ),
@@ -4648,7 +4910,7 @@ out level"#,
                 "StrASV",
             ),
             (
-                "func read() { \nreturn input \n} \nout read() \nout input",
+                "func anys VTime read() { \nreturn input \n} \nout read() \nout input",
                 &["A", "B"],
                 "AB",
             ),
@@ -4749,17 +5011,23 @@ out level"#,
             r#"
             AVInt x = pow(2, 3)
             AVFloat y = pow(2.0, 3)
+            AVFloat root = pow(81, 1.0 / 2.0)
+            AVFloat reciprocal = pow(16.0, -0.5)
+            AVFloat non_real = pow(-4.0, 0.5)
             AVInt bad = pow(2, -1)
             ASVInt hidden = 2
             ASVInt hidden_pow = pow(hidden, 2)
             out x
             out y == 8.0
+            out root
+            out reciprocal
+            out non_real
             out bad
             "#,
         )
         .unwrap();
 
-        assert_eq!(output, "8trueNONE");
+        assert_eq!(output, "8true90.25NONENONE");
     }
 
     #[test]
@@ -4769,6 +5037,8 @@ out level"#,
             AVInt nested = 2 ** 3 ** 2
             AVInt signed = -2 ** 2
             AVFloat decimal = 2.0 ** 3
+            AVFloat root = 81 ** (1.0 / 2.0)
+            AVFloat non_real = (-4.0) ** 0.5
             AVInt negative = 2 ** -1
             AVInt overflow = 2 ** 63
             ASVInt hidden = 3
@@ -4779,6 +5049,8 @@ out level"#,
             out nested
             out signed
             out decimal
+            out root
+            out non_real
             out negative
             out overflow
             out type_name
@@ -4787,7 +5059,7 @@ out level"#,
         )
         .unwrap();
 
-        assert_eq!(output, "51248NONENONEIntASV");
+        assert_eq!(output, "512489NONENONENONEIntASV");
     }
 
     #[test]
@@ -4952,7 +5224,7 @@ out "bad-break"
     fn error_return_terminates_the_whole_program_with_its_code() {
         let error = run_source(
             r#"
-            func abort() {
+            func anys VTime abort() {
               return(ERR=["boom"][7])
             }
             abort()
@@ -5033,7 +5305,7 @@ out "bad-break"
             List nums = [1, 2, 3, 4]
             AVInt total = 0
 
-            func inc(value) {
+            func anys VTime inc(anys VTime value) {
               return value + 1
             }
 
@@ -5240,7 +5512,7 @@ out "bad-break"
     fn source_runtime_apl_parser_accepts_bare_stop_at_statement_boundaries() {
         let output = run_source_with_prelude(
             r#"
-            AVStr block_source = "func halt() { \nstop \n} \nout \"before\" \nVTime unused = halt() \nout \"after\""
+            AVStr block_source = "func anys VTime halt() { \nstop \n} \nout \"before\" \nVTime unused = halt() \nout \"after\""
             AVStr statement_source = "out \"before\" \nstop \nout \"after\""
             VTime block_report = bootstrap.run_report(block_source)
             VTime statement_report = bootstrap.run_report(statement_source)
@@ -5390,7 +5662,7 @@ out "bad-break"
     fn source_runtime_uses_apl_vm_function_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr source = "func sum_two(left, right) { \nreturn left + right \n} \nAVInt x = sum_two(20, 22) \nout x"
+            AVStr source = "func anys VTime sum_two(anys VTime left, anys VTime right) { \nreturn left + right \n} \nAVInt x = sum_two(20, 22) \nout x"
             VTime vm_output = vm.run_source(source)
 
             out len(vm_output)
@@ -5406,7 +5678,7 @@ out "bad-break"
     fn source_runtime_apl_vm_scopes_calls_and_blocks() {
         let output = run_source_with_prelude(
             r#"
-            AVStr source = "AVInt counter = 0 \nfunc bump(value) { \nVTime index = value \nif true { \nVTime local = index \nindex += 1 \n} \ncounter += index \nreturn index \n} \nfunc wrap(value) { \nVTime index = 40 \nreturn bump(value) + index \n} \nout wrap(1) \nout counter"
+            AVStr source = "AVInt counter = 0 \nfunc anys VTime bump(anys VTime value) { \nVTime index = value \nif true { \nVTime local = index \nindex += 1 \n} \ncounter += index \nreturn index \n} \nfunc anys VTime wrap(anys VTime value) { \nVTime index = 40 \nreturn bump(value) + index \n} \nout wrap(1) \nout counter"
             VTime vm_output = vm.run_source(source)
 
             out len(vm_output)
@@ -5532,7 +5804,7 @@ out "bad-break"
         let output = run_source_with_prelude(
             r#"
             AVStr duplicate_var = "AVInt x = 1 \nout x \nAVStr x = \"bad\" \nout x"
-            AVStr duplicate_func = "func same() { \nreturn 1 \n} \nfunc same() { \nreturn 2 \n} \nout same()"
+            AVStr duplicate_func = "func anys VTime same() { \nreturn 1 \n} \nfunc anys VTime same() { \nreturn 2 \n} \nout same()"
             VTime var_output = vm.run_source(duplicate_var)
             VTime func_output = vm.run_source(duplicate_func)
 
@@ -5669,9 +5941,9 @@ out "bad-break"
     fn source_runtime_propagates_apl_vm_stop_fail_through_function_calls_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr stop_source = "func halt() { \nstop \"done\" \n} \nout \"before\" \nVTime unused = halt() \nout \"after\""
-            AVStr fail_source = "func reject() { \nfail \"bad\" \n} \nout \"before\" \nVTime unused = reject() \nout \"after\""
-            AVStr nested_source = "func halt() { \nstop \"deep\" \n} \nfunc late() { \nout \"late\" \nreturn 1 \n} \nfunc pair(left, right) { \nreturn left \n} \nout \"before\" \nVTime unused = pair(halt(), late()) \nout \"after\""
+            AVStr stop_source = "func anys VTime halt() { \nstop \"done\" \n} \nout \"before\" \nVTime unused = halt() \nout \"after\""
+            AVStr fail_source = "func anys VTime reject() { \nfail \"bad\" \n} \nout \"before\" \nVTime unused = reject() \nout \"after\""
+            AVStr nested_source = "func anys VTime halt() { \nstop \"deep\" \n} \nfunc anys VTime late() { \nout \"late\" \nreturn 1 \n} \nfunc anys VTime pair(anys VTime left, anys VTime right) { \nreturn left \n} \nout \"before\" \nVTime unused = pair(halt(), late()) \nout \"after\""
             VTime stop_report = vm.run_source_report(stop_source)
             VTime fail_report = vm.run_source_report(fail_source)
             VTime nested_report = vm.run_source_report(nested_source)
@@ -5852,12 +6124,12 @@ out output"#,
             apl_compile_outcomes(&[
                 "AVInt value = 2 ** 8",
                 "AVFloat value = 2.0 ** 8",
+                "AVFloat value = 2 ** 2.0",
                 "AVInt hidden = 2 \nASVInt result = hidden ** 8",
                 "AVInt value = true ** 2",
-                "AVInt value = 2 ** 2.0",
                 "ASVInt hidden = 2 \nAVInt leaked = hidden ** 8",
             ]),
-            vec!["OK", "OK", "OK", "FAIL", "FAIL", "FAIL"]
+            vec!["OK", "OK", "OK", "OK", "FAIL", "FAIL"]
         );
     }
 
@@ -5884,7 +6156,7 @@ out output"#,
         let output = run_source(
             r#"
             AVInt total = 0
-            func add_to_total(value) {
+            func anys VTime add_to_total(anys VTime value) {
               total += value
               return total
             }
@@ -6029,7 +6301,7 @@ out output"#,
     fn source_runtime_runs_compiled_bootstrap_scenario_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr source = "AVStr public = input \nASVStr hidden = secret input \nAVInt age = input \nList values = [age, 2, [3, 4]] \nfunc inc(x) { \nreturn x + 1 \n} \nVTime next = inc(age) \nVTime first = values[0] \nout public \nout next \nout first \nAVStr missing = input \nout missing"
+            AVStr source = "AVStr public = input \nASVStr hidden = secret input \nAVInt age = input \nList values = [age, 2, [3, 4]] \nfunc anys VTime inc(anys VTime x) { \nreturn x + 1 \n} \nVTime next = inc(age) \nVTime first = values[0] \nout public \nout next \nout first \nAVStr missing = input \nout missing"
             VTime vm_output = bootstrap.run_with_input(source, ["hello", "token", "41"])
 
             out len(vm_output)
@@ -6258,9 +6530,9 @@ out output"#,
               join(["List ", quote, "items", quote, " = []"], ""),
               join(["VTime ", quote, "temp", quote, " = 1"], ""),
               join(["func ", quote, "f", quote, "() { return 1 }"], ""),
-              join(["func f(", quote, "x", quote, ") { return 1 }"], ""),
-              "func f(a b) { return a }",
-              "func f(a,) { return a }",
+              join(["func anys VTime f(anys VTime ", anys VTime quote, anys VTime "x", anys VTime quote, anys VTime ") { return 1 }"], ""),
+              "func anys VTime f(anys VTime a b) { return a }",
+              "func anys VTime f(anys VTime a, anys VTime ) { return a }",
               join(["pick([1]): ", quote, "item", quote, " { out 1 }"], ""),
               join(["secretup(", quote, "value", quote, ")"], ""),
               join(["type, ", quote, "level", quote, " = info(source)"], ""),
@@ -6320,7 +6592,7 @@ out output"#,
     fn source_runtime_runs_apl_bootstrap_artifact_images_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr source = "func inc(x) { \nreturn x + 1 \n} \nAVInt x = input \nout inc(x)"
+            AVStr source = "func anys VTime inc(anys VTime x) { \nreturn x + 1 \n} \nAVInt x = input \nout inc(x)"
             VTime image_report = bootstrap.artifact_image_report(source)
             VTime image = get(image_report, 1)
             VTime first_run = bootstrap.run_artifact_image_with_input_report(image, ["4"])
@@ -6347,7 +6619,7 @@ out output"#,
     fn source_runtime_runs_loaded_apl_images_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr source = "func inc(x) { \nreturn add_one(x) \n} \nfunc add_one(x) { \nreturn x + 1 \n} \nAVInt x = input \nout inc(x)"
+            AVStr source = "func anys VTime inc(anys VTime x) { \nreturn add_one(x) \n} \nfunc anys VTime add_one(anys VTime x) { \nreturn x + 1 \n} \nAVInt x = input \nout inc(x)"
             VTime loaded_report = bootstrap.loaded_image_report(source)
             VTime loaded = get(loaded_report, 1)
             VTime entry_call = get(get(get(loaded, 1), 1), 1)
@@ -6390,7 +6662,7 @@ out output"#,
     fn source_runtime_apl_linker_retains_only_reachable_functions_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr source = "func dead(x) { \nreturn x + 100 \n} \nfunc even(x) { \nif x == 0 { \nreturn true \n} \nreturn odd(x - 1) \n} \nfunc unused_middle() { \nreturn dead(1) \n} \nfunc odd(x) { \nif x == 0 { \nreturn false \n} \nreturn even(x - 1) \n} \nfunc recurse(x) { \nif x == 0 { \nreturn 0 \n} \nreturn recurse(x - 1) \n} \nout even(4) \nout recurse(3)"
+            AVStr source = "func anys VTime dead(anys VTime x) { \nreturn x + 100 \n} \nfunc anys VTime even(anys VTime x) { \nif x == 0 { \nreturn true \n} \nreturn odd(x - 1) \n} \nfunc anys VTime unused_middle() { \nreturn dead(1) \n} \nfunc anys VTime odd(anys VTime x) { \nif x == 0 { \nreturn false \n} \nreturn even(x - 1) \n} \nfunc anys VTime recurse(anys VTime x) { \nif x == 0 { \nreturn 0 \n} \nreturn recurse(x - 1) \n} \nout even(4) \nout recurse(3)"
             VTime encoded_report = bootstrap.linked_artifact_report(source)
             VTime encoded = get(encoded_report, 1)
             VTime loaded_report = bootstrap.load_linked_artifact_report(encoded)
@@ -6422,7 +6694,7 @@ out output"#,
     fn source_runtime_lowers_linked_programs_to_linear_native_ir_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr source = "func twice(value) { \nreturn value * 2 \n} \nAVInt x = 1 \nout twice(x + 2)"
+            AVStr source = "func anys VTime twice(anys VTime value) { \nreturn value * 2 \n} \nAVInt x = 1 \nout twice(x + 2)"
             VTime linked = bootstrap.linked_artifact_report(source)
             VTime lowered = native.lower_linked_artifact_report(get(linked, 1))
             VTime encoded = get(lowered, 1)
@@ -6521,7 +6793,7 @@ out output"#,
     fn source_runtime_native_ir_covers_current_value_and_statement_surface_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr source = "func echo(value) { \nreturn value \n} \nAVInt x = input \nAVFloat ratio = 2.5 \nASVStr hidden = secret input \nAVBool same = x =self= \nAVStr type_name = \"\" \nAVStr protection = \"\" \ntype_name, protection = info(x) \nList items = [1:ASV, 2] \nVTime first = items[0] \nVTime part = items[:] \nVTime neg = -x \nx += 1 \nadd(items, 3) \nset(items, 0, 4) \nVTime last = pop(items) \nVTime returned = echo(neg + 2) \nsecretup(x) \nif false { \nfail \"never\" \n} \nout \"ok\" \nstop"
+            AVStr source = "func anys VTime echo(anys VTime value) { \nreturn value \n} \nAVInt x = input \nAVFloat ratio = 2.5 \nASVStr hidden = secret input \nAVBool same = x =self= \nAVStr type_name = \"\" \nAVStr protection = \"\" \ntype_name, protection = info(x) \nList items = [1:ASV, 2] \nVTime first = items[0] \nVTime part = items[:] \nVTime neg = -x \nx += 1 \nadd(items, 3) \nset(items, 0, 4) \nVTime last = pop(items) \nVTime returned = echo(neg + 2) \nsecretup(x) \nif false { \nfail \"never\" \n} \nout \"ok\" \nstop"
             VTime linked = bootstrap.linked_artifact_report(source)
             VTime lowered = native.lower_linked_artifact_report(get(linked, 1))
             VTime image = get(native.decode_image_report(get(lowered, 1)), 1)
@@ -6670,7 +6942,7 @@ out output"#,
     fn source_runtime_lowers_native_ir_to_stable_platform_abi_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr source = "func twice(value) { \nreturn value * 2 \n} \nAVInt x = 1 \nout twice(x + 2)"
+            AVStr source = "func anys VTime twice(anys VTime value) { \nreturn value * 2 \n} \nAVInt x = 1 \nout twice(x + 2)"
             VTime linked = bootstrap.linked_artifact_report(source)
             VTime low = native.lower_linked_artifact_report(get(linked, 1))
             VTime lowered = abi.lower_encoded_report(get(low, 1), abi.TARGET_WINDOWS_X64)
@@ -6717,7 +6989,7 @@ out output"#,
     fn source_runtime_native_abi_covers_complete_low_ir_surface_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr source = "func echo(value) { \nreturn value \n} \nfunc abort() { \nreturn(ERR=[\"never\"][7]) \n} \nAVInt x = input \nAVFloat ratio = 2.5 \nASVStr hidden = secret input \nAVBool same = x =self= \nAVStr type_name = \"\" \nAVStr protection = \"\" \ntype_name, protection = info(x) \nList items = [1:ASV, 2] \nVTime first = items[0] \nVTime part = items[:] \nVTime neg = -x \nx += 1 \nadd(items, 3) \nset(items, 0, 4) \nVTime last = pop(items) \nVTime returned = echo(neg + 2) \necho(x) \nif false { \nfail \"never\" \nabort() \n} \nwhile (x < 3) (4) { \nx += 1 \nif x == 2 { \ncontinue \n} \nbreak \n} \npick(items): item { \nif item == 1 { \ncontinue \n} \nbreak \n} \nsecretup(x) \nout \"ok\" \nstop"
+            AVStr source = "func anys VTime echo(anys VTime value) { \nreturn value \n} \nfunc anys VTime abort() { \nreturn(ERR=[\"never\"][7]) \n} \nAVInt x = input \nAVFloat ratio = 2.5 \nASVStr hidden = secret input \nAVBool same = x =self= \nAVStr type_name = \"\" \nAVStr protection = \"\" \ntype_name, protection = info(x) \nList items = [1:ASV, 2] \nVTime first = items[0] \nVTime part = items[:] \nVTime neg = -x \nx += 1 \nadd(items, 3) \nset(items, 0, 4) \nVTime last = pop(items) \nVTime returned = echo(neg + 2) \necho(x) \nif false { \nfail \"never\" \nabort() \n} \nwhile (x < 3) (4) { \nx += 1 \nif x == 2 { \ncontinue \n} \nbreak \n} \npick(items): item { \nif item == 1 { \ncontinue \n} \nbreak \n} \nsecretup(x) \nout \"ok\" \nstop"
             VTime linked = bootstrap.linked_artifact_report(source)
             VTime low = native.lower_linked_artifact_report(get(linked, 1))
             VTime lowered = abi.lower_encoded_report(get(low, 1), abi.TARGET_LINUX_X64)
@@ -6846,7 +7118,7 @@ out output"#,
     fn source_runtime_emits_windows_and_linux_x64_assembly_prelude() {
         let output = run_source_with_prelude(
             r##"
-            AVStr source = "func increment(value) { \nreturn value + 1 \n} \nAVStr text = \"AЖ🙂\" \nout text \nout increment(41)"
+            AVStr source = "func anys VTime increment(anys VTime value) { \nreturn value + 1 \n} \nAVStr text = \"AЖ🙂\" \nout text \nout increment(41)"
             VTime linked = bootstrap.linked_artifact_report(source)
             VTime low = native.lower_linked_artifact_report(get(linked, 1))
             VTime windows_abi = abi.lower_encoded_report(get(low, 1), abi.TARGET_WINDOWS_X64)
@@ -6888,7 +7160,7 @@ out output"#,
     fn source_runtime_x64_assembly_covers_complete_abi_surface_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr source = "func echo(value) { \nreturn value \n} \nfunc abort() { \nreturn(ERR=[\"never\"][7]) \n} \nAVInt x = input \nAVFloat ratio = 2.5 \nASVStr hidden = secret input \nAVBool same = x =self= \nAVStr type_name = \"\" \nAVStr protection = \"\" \ntype_name, protection = info(x) \nList items = [1:ASV, 2] \nVTime first = items[0] \nVTime part = items[:] \nVTime neg = -x \nx += 1 \nadd(items, 3) \nVTime last = pop(items) \nVTime returned = echo(neg + 2) \necho(x) \nif false { \nfail \"never\" \nabort() \n} \nwhile (x < 3) (4) { \nx += 1 \nif x == 2 { \ncontinue \n} \nbreak \n} \npick(items): item { \nif item == 1 { \ncontinue \n} \nbreak \n} \nsecretup(x) \nout \"ok\" \nstop"
+            AVStr source = "func anys VTime echo(anys VTime value) { \nreturn value \n} \nfunc anys VTime abort() { \nreturn(ERR=[\"never\"][7]) \n} \nAVInt x = input \nAVFloat ratio = 2.5 \nASVStr hidden = secret input \nAVBool same = x =self= \nAVStr type_name = \"\" \nAVStr protection = \"\" \ntype_name, protection = info(x) \nList items = [1:ASV, 2] \nVTime first = items[0] \nVTime part = items[:] \nVTime neg = -x \nx += 1 \nadd(items, 3) \nVTime last = pop(items) \nVTime returned = echo(neg + 2) \necho(x) \nif false { \nfail \"never\" \nabort() \n} \nwhile (x < 3) (4) { \nx += 1 \nif x == 2 { \ncontinue \n} \nbreak \n} \npick(items): item { \nif item == 1 { \ncontinue \n} \nbreak \n} \nsecretup(x) \nout \"ok\" \nstop"
             VTime linked = bootstrap.linked_artifact_report(source)
             VTime low = native.lower_linked_artifact_report(get(linked, 1))
             VTime lowered = abi.lower_encoded_report(get(low, 1), abi.TARGET_WINDOWS_X64)
@@ -6955,7 +7227,7 @@ out output"#,
         let output = run_source_with_prelude(
             r#"
             VTime quote = char(34)
-            AVStr source = "func say() { \nreturn echo(\"a:b,[x]\")[::-1] \n} \nfunc echo(x) { \nreturn x \n} \nout say() \nAVInt x = input \nout echo(x) + 1 \nout 2.5 \nout true \nout NONE"
+            AVStr source = "func anys VTime say() { \nreturn echo(\"a:b,[x]\")[::-1] \n} \nfunc anys VTime echo(anys VTime x) { \nreturn x \n} \nout say() \nAVInt x = input \nout echo(x) + 1 \nout 2.5 \nout true \nout NONE"
 
             VTime encoded_report = bootstrap.linked_artifact_report(source)
             VTime encoded = get(encoded_report, 1)
@@ -7077,7 +7349,7 @@ out output"#,
     fn source_runtime_links_relocatable_apl_modules_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr module_source = "AVInt module.answer = 40 \nList module.values = [2] \nfunc module.add_one(value) { \nreturn value + 1 \n} \nfunc module.total() { \nreturn module.add_one(module.answer) + get(module.values, 0) - 1 \n} \nfunc module.later(value) { \nreturn value + 100 \n}"
+            AVStr module_source = "AVInt module.answer = 40 \nList module.values = [2] \nfunc anys VTime module.add_one(anys VTime value) { \nreturn value + 1 \n} \nfunc anys VTime module.total() { \nreturn module.add_one(module.answer) + get(module.values, 0) - 1 \n} \nfunc anys VTime module.later(anys VTime value) { \nreturn value + 100 \n}"
             VTime module_report = bootstrap.module_report(module_source)
             VTime encoded_module = get(module_report, 1)
             VTime loaded_module = bootstrap.load_module_report(encoded_module)
@@ -7144,8 +7416,8 @@ out output"#,
     fn source_runtime_links_named_libraries_over_precompiled_base_module_prelude() {
         let output = run_source_with_prelude(
             r#"
-            VTime base_report = bootstrap.module_report("func base.one() { \nreturn 1 \n}")
-            VTime math_report = bootstrap.module_report("func math.hidden(value) { \nreturn value + 1 \n} \nfunc math.answer() { \nreturn math.hidden(40) \n}")
+            VTime base_report = bootstrap.module_report("func anys VTime base.one() { \nreturn 1 \n}")
+            VTime math_report = bootstrap.module_report("func anys VTime math.hidden(anys VTime value) { \nreturn value + 1 \n} \nfunc anys VTime math.answer() { \nreturn math.hidden(40) \n}")
             VTime libraries = [["math", get(math_report, 1)]]
             VTime linked = bootstrap.linked_artifact_with_module_and_libraries_report(get(base_report, 1), libraries, "include >> math \nexclude \"hidden\" << math \nout base.one() \nout math.answer()")
             VTime manifest_report = bootstrap.linked_artifact_manifest_report(get(linked, 1))
@@ -7239,11 +7511,11 @@ out output"#,
     fn source_runtime_uses_apl_checker_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr ok_source = "AVInt x = 1 \nList items = [x] \nfunc done() { \nreturn x \n} \nout done()"
+            AVStr ok_source = "AVInt x = 1 \nList items = [x] \nfunc anys VTime done() { \nreturn x \n} \nout done()"
             AVStr duplicate_var = "AVInt x = 1 \nAVStr x = 2 \nout x"
-            AVStr duplicate_func = "func go() { \nreturn 1 \n} \nfunc go() { \nreturn 2 \n} \nout go()"
+            AVStr duplicate_func = "func anys VTime go() { \nreturn 1 \n} \nfunc anys VTime go() { \nreturn 2 \n} \nout go()"
             AVStr nested_duplicate = "AVInt x = 1 \nif true { \nAVInt x = 2 \n} \nout x"
-            AVStr nested_func_duplicate = "func go() { \nreturn 1 \n} \nif true { \nfunc go() { \nreturn 2 \n} \n} \nout go()"
+            AVStr nested_func_duplicate = "func anys VTime go() { \nreturn 1 \n} \nif true { \nfunc anys VTime go() { \nreturn 2 \n} \n} \nout go()"
 
             VTime ok_report = bootstrap.compile_report(ok_source)
             VTime var_report = bootstrap.compile_report(duplicate_var)
@@ -7275,8 +7547,8 @@ out output"#,
     fn source_runtime_apl_checker_scopes_vtime_names() {
         let output = run_source_with_prelude(
             r#"
-            AVStr scoped_source = "func first(value) { \nVTime text = value \nif true { \nVTime local = text \ntext = local \n} \nreturn text \n} \nfunc second(value) { \nVTime text = value \nwhile (false) (-1) { \nVTime local = text \n} \npick([value]): item { \nVTime local = item \n} \nreturn text \n} \nout first(1) \nout second(2)"
-            AVStr leaked_source = "func make() { \nVTime local = 1 \nreturn local \n} \nout local"
+            AVStr scoped_source = "func anys VTime first(anys VTime value) { \nVTime text = value \nif true { \nVTime local = text \ntext = local \n} \nreturn text \n} \nfunc anys VTime second(anys VTime value) { \nVTime text = value \nwhile (false) (-1) { \nVTime local = text \n} \npick([value]): item { \nVTime local = item \n} \nreturn text \n} \nout first(1) \nout second(2)"
+            AVStr leaked_source = "func anys VTime make() { \nVTime local = 1 \nreturn local \n} \nout local"
             VTime scoped_report = bootstrap.compile_report(scoped_source)
             VTime leaked_report = bootstrap.compile_report(leaked_source)
 
@@ -7299,7 +7571,7 @@ out output"#,
             r#"
             AVStr missing_assign = "missing = 1 \nout missing"
             AVStr list_assign = "List items = [] \nitems = 1"
-            AVStr func_assign = "func go() { \nreturn 1 \n} \ngo = 2"
+            AVStr func_assign = "func anys VTime go() { \nreturn 1 \n} \ngo = 2"
             AVStr secret_compound = "ASVInt hidden = 1 \nhidden += 1"
             AVStr string_compound = "AVStr text = \"\" \ntext += 1"
             AVStr vtime_compound = "VTime temp = 1 \ntemp += 1 \nout temp"
@@ -7405,11 +7677,11 @@ out output"#,
     fn source_runtime_checker_validates_function_calls_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr valid_forward = "out go() \nfunc go() { \nreturn 7 \n}"
+            AVStr valid_forward = "out go() \nfunc anys VTime go() { \nreturn 7 \n}"
             AVStr builtin_ok = "out len([1, 2])"
             AVStr missing_func = "out missing()"
             AVStr var_as_func = "AVInt x = 1 \nout x()"
-            AVStr bad_arity = "func go(a) { \nreturn a \n} \nout go()"
+            AVStr bad_arity = "func anys VTime go(anys VTime a) { \nreturn a \n} \nout go()"
             AVStr missing_arg = "out len(missing)"
             AVStr builtin_missing = "out len()"
             AVStr builtin_extra = "out pow(2, 3, 4)"
@@ -7750,17 +8022,17 @@ out output"#,
     fn source_runtime_checker_validates_control_flow_context_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr valid_function = "func choose(value) { \nif true { \nreturn value \n} \nreturn NONE \n} \nVTime result = choose(1)"
-            AVStr valid_loops = "func work() { \nwhile (true) (1) { \ncontinue \n} \npick([1]): item { \nbreak \n} \nreturn NONE \n}"
+            AVStr valid_function = "func anys VTime choose(anys VTime value) { \nif true { \nreturn value \n} \nreturn NONE \n} \nVTime result = choose(1)"
+            AVStr valid_loops = "func anys VTime work() { \nwhile (true) (1) { \ncontinue \n} \npick([1]): item { \nbreak \n} \nreturn NONE \n}"
             AVStr valid_unlimited = "while (true) (-1) { \nbreak \n}"
             AVStr bad_return = "return NONE"
             AVStr bad_nested_return = "if true { \nreturn NONE \n}"
             AVStr bad_break = "break"
             AVStr bad_continue = "continue"
             AVStr bad_nested_break = "if true { \nbreak \n}"
-            AVStr bad_function_break = "func work() { \nbreak \n}"
+            AVStr bad_function_break = "func anys VTime work() { \nbreak \n}"
             AVStr bad_limit = "while (true) (-2) { \nbreak \n}"
-            AVStr bad_nested_function_break = "while (true) (1) { \nfunc nested() { \nbreak \n} \n}"
+            AVStr bad_nested_function_break = "while (true) (1) { \nfunc anys VTime nested() { \nbreak \n} \n}"
 
             List reports = [
               bootstrap.compile_report(valid_function),
@@ -7797,19 +8069,19 @@ out output"#,
     fn source_runtime_checker_validates_names_and_parameter_scopes_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr valid_names = "AVInt alpha.beta_2 = 1 \nfunc echo(value) { \nreturn value \n} \nVTime result = echo(alpha.beta_2)"
-            AVStr valid_shadow = "AVStr value = \"global\" \nfunc increment(value) { \nreturn value + 1 \n} \nfunc apply(increment) { \nreturn increment(increment) \n} \nout apply(1) \nout value"
+            AVStr valid_names = "AVInt alpha.beta_2 = 1 \nfunc anys VTime echo(anys VTime value) { \nreturn value \n} \nVTime result = echo(alpha.beta_2)"
+            AVStr valid_shadow = "AVStr value = \"global\" \nfunc anys VTime increment(anys VTime value) { \nreturn value + 1 \n} \nfunc anys VTime apply(anys VTime increment) { \nreturn increment(increment) \n} \nout apply(1) \nout value"
             AVStr bad_symbol = "AVInt bad?name = 1"
             AVStr bad_leading_dot = "AVInt .hidden = 1"
             AVStr bad_reserved = "AVInt len = 1"
             AVStr bad_function = "func bad?name(value) { return value }"
-            AVStr bad_duplicate_param = "func duplicate(value, value) { \nreturn value \n}"
-            AVStr bad_param = "func identity(bad?name) { return bad?name }"
+            AVStr bad_duplicate_param = "func anys VTime duplicate(anys VTime value, anys VTime value) { \nreturn value \n}"
+            AVStr bad_param = "func anys VTime identity(anys VTime bad?name) { return bad?name }"
             AVStr bad_pick_collision = "AVInt item = 1 \npick([1]): item { \nout item \n}"
             AVStr bad_pick_name = "pick([1]): bad?name { out bad?name }"
-            AVStr bad_shadow_secretup = "AVInt value = 1 \nfunc promote(value) { \nsecretup(value) \n}"
-            AVStr bad_shadow_self = "AVInt value = 1 \nfunc same(value) { \nreturn value =self= \n}"
-            AVStr bad_function_value = "func go() { \nreturn 1 \n} \nout go"
+            AVStr bad_shadow_secretup = "AVInt value = 1 \nfunc anys VTime promote(anys VTime value) { \nsecretup(value) \n}"
+            AVStr bad_shadow_self = "AVInt value = 1 \nfunc anys VTime same(anys VTime value) { \nreturn value =self= \n}"
+            AVStr bad_function_value = "func anys VTime go() { \nreturn 1 \n} \nout go"
 
             VTime valid_names_report = bootstrap.compile_report(valid_names)
             VTime valid_shadow_report = bootstrap.run_report(valid_shadow)
@@ -7875,7 +8147,7 @@ out output"#,
             AVStr bad_secretup_out = "AVInt value = 1 \nsecretup(value) \nout value"
             AVStr bad_secretup_limit = "AVInt value = 1 \nsecretup(value) \nsecretup(value) \nsecretup(value)"
             AVStr bad_add_out = "List items = [1] \nASVInt hidden = 2 \nadd(items, hidden) \nout items"
-            AVStr bad_call_out = "func echo(value) { \nreturn value \n} \nASVInt hidden = 1 \nout echo(hidden)"
+            AVStr bad_call_out = "func anys VTime echo(anys VTime value) { \nreturn value \n} \nASVInt hidden = 1 \nout echo(hidden)"
 
             List reports = [
               bootstrap.compile_report(valid_assignments),
@@ -8027,7 +8299,7 @@ out output"#,
     fn compiled_program_splits_entry_and_functions() {
         let program = checked_program(
             r#"
-            func add_one(value) {
+            func anys VTime add_one(anys VTime value) {
               return value + 1
             }
 
@@ -8051,7 +8323,7 @@ out output"#,
     fn compiled_program_uses_single_linear_code_segment() {
         let program = checked_program(
             r#"
-            func add_one(value) {
+            func anys VTime add_one(anys VTime value) {
               return value + 1
             }
 
@@ -8204,7 +8476,7 @@ out output"#,
     fn runs_compiled_ir_bytes() {
         let program = checked_program(
             r#"
-            func add_one(value) {
+            func anys VTime add_one(anys VTime value) {
               return value + 1
             }
 
@@ -8303,7 +8575,7 @@ out output"#,
     fn stop_inside_function_stops_program() {
         let output = run_source(
             r#"
-            func halt() {
+            func anys VTime halt() {
               stop "done"
             }
 

@@ -63,6 +63,7 @@ pub struct ScopePolicy {
 struct Record {
     id: i64,
     address: usize,
+    opaque_value: Option<i64>,
     size: usize,
     origin: Origin,
     state: State,
@@ -117,6 +118,7 @@ impl RawMemoryTable {
             Record {
                 id,
                 address,
+                opaque_value: None,
                 size,
                 origin: Origin::User,
                 state: State::Live,
@@ -156,6 +158,42 @@ impl RawMemoryTable {
         signature: Option<AbiSignature>,
     ) -> Result<Descriptor, String> {
         self.register(address, size, permissions, signature, Origin::Runtime)
+    }
+
+    /// Registers a non-dereferenceable OS handle. It shares the descriptor
+    /// shape of raw memory so a foreign `Ptr` can only receive a capability,
+    /// but has no read/write/execute permission and may only be retired by
+    /// its runtime owner after the corresponding OS release succeeds.
+    pub fn register_runtime_handle(&mut self, value: i64) -> Result<Descriptor, String> {
+        if value == 0 {
+            return Err("runtime handle cannot be null".to_owned());
+        }
+        if let Some(existing) = self.records.values().find(|record| {
+            record.origin == Origin::Runtime
+                && record.state == State::Live
+                && record.opaque_value == Some(value)
+        }) {
+            return self.descriptor(existing.id);
+        }
+
+        let id = self.take_id()?;
+        self.records.insert(
+            id,
+            Record {
+                id,
+                address: 0,
+                opaque_value: Some(value),
+                size: 0,
+                origin: Origin::Runtime,
+                state: State::Live,
+                readable: false,
+                writable: false,
+                executable: false,
+                signature: None,
+                owned: None,
+            },
+        );
+        self.descriptor(id)
     }
 
     fn register(
@@ -198,6 +236,7 @@ impl RawMemoryTable {
             Record {
                 id,
                 address,
+                opaque_value: None,
                 size,
                 origin,
                 state: State::Live,
@@ -231,6 +270,24 @@ impl RawMemoryTable {
         Ok(())
     }
 
+    pub fn release_runtime_handle(&mut self, id: i64) -> Result<(), String> {
+        let record = self
+            .records
+            .get_mut(&id)
+            .ok_or_else(|| format!("unknown raw-memory identity `{id}`"))?;
+        if record.origin != Origin::Runtime || record.opaque_value.is_none() {
+            return Err(format!("raw-memory identity `{id}` is not an opaque runtime handle"));
+        }
+        if record.state != State::Live {
+            return Err(format!(
+                "raw-memory identity `{id}` is already {}",
+                record.state.name()
+            ));
+        }
+        record.state = State::Unloaded;
+        Ok(())
+    }
+
     pub fn descriptor(&self, id: i64) -> Result<Descriptor, String> {
         let record = self
             .records
@@ -238,10 +295,25 @@ impl RawMemoryTable {
             .ok_or_else(|| format!("unknown raw-memory identity `{id}`"))?;
         Ok(Descriptor {
             id: record.id,
-            address: i64::try_from(record.address)
-                .map_err(|_| "raw-memory address does not fit APL Int".to_owned())?,
+            address: match record.opaque_value {
+                Some(value) => value,
+                None => i64::try_from(record.address)
+                    .map_err(|_| "raw-memory address does not fit APL Int".to_owned())?,
+            },
             origin: record.origin,
         })
+    }
+
+    pub fn live_descriptor(&self, id: i64) -> Result<Descriptor, String> {
+        self.live_record(id)?;
+        self.descriptor(id)
+    }
+
+    pub fn abi_signature(&self, id: i64) -> Result<&AbiSignature, String> {
+        self.live_record(id)?
+            .signature
+            .as_ref()
+            .ok_or_else(|| format!("raw-memory identity `{id}` has no ABI signature"))
     }
 
     pub fn resolve_number(&self, value: i64) -> Result<i64, String> {
@@ -484,13 +556,16 @@ fn validate_signature(signature: &AbiSignature) -> Result<(), String> {
 fn abi_type_is_valid(value_type: &str, result: bool) -> bool {
     matches!(
         value_type,
-        "Int" | "I8" | "U8" | "I16" | "U16" | "I32" | "U32" | "I64" | "U64" | "Ptr" | "Bool"
+        "Int" | "I8" | "U8" | "I16" | "U16" | "I32" | "U32" | "I64" | "U64" | "Ptr" | "Size" | "Bool"
     ) || (result && value_type == "Void")
 }
 
 fn normalize_abi_argument(value: i64, value_type: &str) -> Result<i64, String> {
     let value = match value_type {
         "Int" | "I64" | "U64" | "Ptr" => value,
+        "Size" => usize::try_from(value)
+            .map(|_| value)
+            .map_err(|_| "ABI Size value is out of range".to_owned())?,
         "I8" => i8::try_from(value)
             .map(i64::from)
             .map_err(|_| "ABI I8 value is out of range".to_owned())?,
@@ -517,7 +592,7 @@ fn normalize_abi_argument(value: i64, value_type: &str) -> Result<i64, String> {
 
 fn normalize_abi_result(value: i64, value_type: &str) -> Result<i64, String> {
     let value = match value_type {
-        "Int" | "I64" | "U64" | "Ptr" => value,
+        "Int" | "I64" | "U64" | "Ptr" | "Size" => value,
         "I8" => i64::from(value as i8),
         "U8" => i64::from(value as u8),
         "I16" => i64::from(value as i16),
@@ -1119,6 +1194,49 @@ mod tests {
     }
 
     #[test]
+    fn opaque_runtime_handles_are_capabilities_not_memory() {
+        let mut table = RawMemoryTable::new();
+        let handle = table.register_runtime_handle(-1).unwrap();
+
+        assert_eq!(handle.origin, Origin::Runtime);
+        assert_eq!(handle.address, -1);
+        assert_eq!(table.register_runtime_handle(-1).unwrap().id, handle.id);
+        assert!(table.read(handle.id, 0, 1).is_err());
+        assert!(table.write(handle.id, 0, &[1]).is_err());
+        assert!(table.call(handle.id, &[]).is_err());
+        assert_eq!(
+            table.mark(handle.id).unwrap_err(),
+            "runtime memory can only be marked by its owner"
+        );
+
+        table.release_runtime_handle(handle.id).unwrap();
+        assert_eq!(table.state(handle.id), Ok(State::Unloaded));
+        assert!(table.live_descriptor(handle.id).is_err());
+        assert!(table.release_runtime_handle(handle.id).is_err());
+    }
+
+    #[test]
+    fn runtime_procedures_cannot_be_retired_as_opaque_handles() {
+        let mut table = RawMemoryTable::new();
+        let convention = if cfg!(windows) { "win64" } else { "sysv64" };
+        let procedure = table
+            .register_runtime(
+                add as *const () as usize as i64,
+                1,
+                "rx",
+                Some(AbiSignature {
+                    convention: convention.to_owned(),
+                    argument_types: vec!["Int".to_owned(), "Int".to_owned()],
+                    result_type: "Int".to_owned(),
+                }),
+            )
+            .unwrap();
+
+        assert!(table.release_runtime_handle(procedure.id).is_err());
+        assert_eq!(table.state(procedure.id), Ok(State::Live));
+    }
+
+    #[test]
     fn runtime_capabilities_can_only_be_released_by_their_owner() {
         let mut table = RawMemoryTable::new();
         let convention = if cfg!(windows) { "win64" } else { "sysv64" };
@@ -1206,9 +1324,12 @@ mod tests {
     fn abi_values_validate_arguments_and_truncate_results() {
         assert_eq!(normalize_abi_argument(255, "U8"), Ok(255));
         assert!(normalize_abi_argument(256, "U8").is_err());
+        assert_eq!(normalize_abi_argument(42, "Size"), Ok(42));
+        assert!(normalize_abi_argument(-1, "Size").is_err());
         assert_eq!(normalize_abi_argument(-1, "Bool"), Ok(1));
         assert_eq!(normalize_abi_result(255, "I8"), Ok(-1));
         assert_eq!(normalize_abi_result(-1, "U32"), Ok(4_294_967_295));
+        assert_eq!(normalize_abi_result(42, "Size"), Ok(42));
         assert_eq!(normalize_abi_result(42, "Void"), Ok(0));
     }
 

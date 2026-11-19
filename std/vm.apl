@@ -12,39 +12,39 @@ AVStr vm.KIND_LIST = "LIST_KIND"
 
 # Expression state is [value, env, output, protection kind, flow].
 # A non-OK flow aborts the rest of the containing expression.
-func vm.expr_ok(value, env, output, kind) {
+func anys VTime vm.expr_ok(anys VTime value, anys VTime env, anys VTime output, anys VTime kind) {
   return [value, env, output, kind, vm.FLOW_OK]
 }
 
-func vm.expr_flow(flow, env, output) {
+func anys VTime vm.expr_flow(anys VTime flow, anys VTime env, anys VTime output) {
   return [NONE, env, output, "AV", flow]
 }
 
-func vm.expr_is_ok(state) {
+func anys VTime vm.expr_is_ok(anys VTime state) {
   return get(state, 4) == vm.FLOW_OK
 }
 
-func vm.state_from_expr(state) {
+func anys VTime vm.state_from_expr(anys VTime state) {
   return [get(state, 4), get(state, 1), get(state, 2)]
 }
 
-func vm.new_env() {
+func anys VTime vm.new_env() {
   return vm.new_env_with_input([])
 }
 
-func vm.new_env_with_input(inputs) {
+func anys VTime vm.new_env_with_input(anys VTime inputs) {
   return vm.new_env_with_bound_input(inputs, [])
 }
 
-func vm.new_env_with_bound_input(inputs, input_arguments) {
+func anys VTime vm.new_env_with_bound_input(anys VTime inputs, anys VTime input_arguments) {
   return [[], inputs, 0, 0, 0, input_arguments]
 }
 
-func vm.env_bindings(env) {
+func anys VTime vm.env_bindings(anys VTime env) {
   return get(env, 0)
 }
 
-func vm.env_names(env) {
+func anys VTime vm.env_names(anys VTime env) {
   VTime names = []
 
   pick(vm.env_bindings(env)): binding {
@@ -54,7 +54,7 @@ func vm.env_names(env) {
   return names
 }
 
-func vm.env_values(env) {
+func anys VTime vm.env_values(anys VTime env) {
   VTime values = []
 
   pick(vm.env_bindings(env)): binding {
@@ -64,7 +64,7 @@ func vm.env_values(env) {
   return values
 }
 
-func vm.env_kinds(env) {
+func anys VTime vm.env_kinds(anys VTime env) {
   VTime kinds = []
 
   pick(vm.env_bindings(env)): binding {
@@ -74,7 +74,7 @@ func vm.env_kinds(env) {
   return kinds
 }
 
-func vm.env_types(env) {
+func anys VTime vm.env_types(anys VTime env) {
   VTime types = []
 
   pick(vm.env_bindings(env)): binding {
@@ -84,7 +84,7 @@ func vm.env_types(env) {
   return types
 }
 
-func vm.env_initials(env) {
+func anys VTime vm.env_initials(anys VTime env) {
   VTime initials = []
 
   pick(vm.env_bindings(env)): binding {
@@ -94,23 +94,23 @@ func vm.env_initials(env) {
   return initials
 }
 
-func vm.env_inputs(env) {
+func anys VTime vm.env_inputs(anys VTime env) {
   return get(env, 1)
 }
 
-func vm.env_input_index(env) {
+func anys VTime vm.env_input_index(anys VTime env) {
   return get(env, 2)
 }
 
-func vm.env_stdin_index(env) {
+func anys VTime vm.env_stdin_index(anys VTime env) {
   return get(env, 4)
 }
 
-func vm.env_input_arguments(env) {
+func anys VTime vm.env_input_arguments(anys VTime env) {
   return get(env, 5)
 }
 
-func vm.env_depths(env) {
+func anys VTime vm.env_depths(anys VTime env) {
   VTime depths = []
 
   pick(vm.env_bindings(env)): binding {
@@ -120,15 +120,15 @@ func vm.env_depths(env) {
   return depths
 }
 
-func vm.env_scope_depth(env) {
+func anys VTime vm.env_scope_depth(anys VTime env) {
   return get(env, 3)
 }
 
-func vm.env_with_input_index(env, input_index) {
+func anys VTime vm.env_with_input_index(anys VTime env, anys VTime input_index) {
   return [vm.env_bindings(env), vm.env_inputs(env), input_index, vm.env_scope_depth(env), vm.env_stdin_index(env), vm.env_input_arguments(env)]
 }
 
-func vm.env_read_input(env) {
+func anys VTime vm.env_read_input(anys VTime env) {
   VTime inputs = vm.env_inputs(env)
   VTime input_index = vm.env_input_index(env)
   VTime stdin_index = vm.env_stdin_index(env)
@@ -154,7 +154,7 @@ func vm.env_read_input(env) {
   return [value, next_env, from_argument, slot]
 }
 
-func vm.env_put(env, name, value) {
+func anys VTime vm.env_put(anys VTime env, anys VTime name, anys VTime value) {
   VTime binding = vm.env_binding(env, name)
   VTime depth = vm.env_scope_depth(env)
   VTime kind = "VTime"
@@ -171,7 +171,7 @@ func vm.env_put(env, name, value) {
   return vm.env_bind(env, name, value, kind, value_type, initial, depth)
 }
 
-func vm.env_put_meta(env, name, value, kind, value_type) {
+func anys VTime vm.env_put_meta(anys VTime env, anys VTime name, anys VTime value, anys VTime kind, anys VTime value_type) {
   VTime binding = vm.env_binding(env, name)
   VTime depth = vm.env_scope_depth(env)
   VTime initial = value
@@ -184,11 +184,11 @@ func vm.env_put_meta(env, name, value, kind, value_type) {
   return vm.env_bind(env, name, value, kind, value_type, initial, depth)
 }
 
-func vm.env_declare_meta(env, name, value, kind, value_type) {
+func anys VTime vm.env_declare_meta(anys VTime env, anys VTime name, anys VTime value, anys VTime kind, anys VTime value_type) {
   return vm.env_bind(env, name, value, kind, value_type, value, vm.env_scope_depth(env))
 }
 
-func vm.env_bind(env, name, value, kind, value_type, initial, depth) {
+func anys VTime vm.env_bind(anys VTime env, anys VTime name, anys VTime value, anys VTime kind, anys VTime value_type, anys VTime initial, anys VTime depth) {
   VTime bindings = []
 
   pick(vm.env_bindings(env)): binding {
@@ -201,7 +201,7 @@ func vm.env_bind(env, name, value, kind, value_type, initial, depth) {
   return [bindings, vm.env_inputs(env), vm.env_input_index(env), vm.env_scope_depth(env), vm.env_stdin_index(env), vm.env_input_arguments(env)]
 }
 
-func vm.env_binding_index(env, name) {
+func anys VTime vm.env_binding_index(anys VTime env, anys VTime name) {
   VTime bindings = vm.env_bindings(env)
   VTime index = len(bindings) - 1
 
@@ -216,7 +216,7 @@ func vm.env_binding_index(env, name) {
   return NONE
 }
 
-func vm.env_binding(env, name) {
+func anys VTime vm.env_binding(anys VTime env, anys VTime name) {
   VTime binding_index = vm.env_binding_index(env, name)
 
   if binding_index == NONE {
@@ -226,7 +226,7 @@ func vm.env_binding(env, name) {
   return get(vm.env_bindings(env), binding_index)
 }
 
-func vm.env_get(env, name) {
+func anys VTime vm.env_get(anys VTime env, anys VTime name) {
   VTime binding = vm.env_binding(env, name)
 
   if binding == NONE {
@@ -236,11 +236,11 @@ func vm.env_get(env, name) {
   return get(binding, 1)
 }
 
-func vm.env_has(env, name) {
+func anys VTime vm.env_has(anys VTime env, anys VTime name) {
   return vm.env_binding_index(env, name) != NONE
 }
 
-func vm.env_has_local(env, name) {
+func anys VTime vm.env_has_local(anys VTime env, anys VTime name) {
   VTime scope_depth = vm.env_scope_depth(env)
 
   pick(vm.env_bindings(env)): binding {
@@ -254,7 +254,7 @@ func vm.env_has_local(env, name) {
   return false
 }
 
-func vm.env_kind(env, name) {
+func anys VTime vm.env_kind(anys VTime env, anys VTime name) {
   VTime binding = vm.env_binding(env, name)
 
   if binding == NONE {
@@ -264,7 +264,7 @@ func vm.env_kind(env, name) {
   return get(binding, 2)
 }
 
-func vm.env_type(env, name) {
+func anys VTime vm.env_type(anys VTime env, anys VTime name) {
   VTime binding = vm.env_binding(env, name)
 
   if binding == NONE {
@@ -274,7 +274,7 @@ func vm.env_type(env, name) {
   return get(binding, 3)
 }
 
-func vm.env_initial(env, name) {
+func anys VTime vm.env_initial(anys VTime env, anys VTime name) {
   VTime binding = vm.env_binding(env, name)
 
   if binding == NONE {
@@ -284,7 +284,7 @@ func vm.env_initial(env, name) {
   return get(binding, 4)
 }
 
-func vm.env_initial_or_value(env, name, value) {
+func anys VTime vm.env_initial_or_value(anys VTime env, anys VTime name, anys VTime value) {
   VTime initial = vm.env_initial(env, name)
 
   if initial == NONE {
@@ -294,11 +294,11 @@ func vm.env_initial_or_value(env, name, value) {
   return initial
 }
 
-func vm.env_begin_scope(env) {
+func anys VTime vm.env_begin_scope(anys VTime env) {
   return [vm.env_bindings(env), vm.env_inputs(env), vm.env_input_index(env), vm.env_scope_depth(env) + 1, vm.env_stdin_index(env), vm.env_input_arguments(env)]
 }
 
-func vm.env_end_scope(env) {
+func anys VTime vm.env_end_scope(anys VTime env) {
   VTime scope_depth = vm.env_scope_depth(env)
   VTime bindings = []
 
@@ -311,7 +311,7 @@ func vm.env_end_scope(env) {
   return [bindings, vm.env_inputs(env), vm.env_input_index(env), scope_depth - 1, vm.env_stdin_index(env), vm.env_input_arguments(env)]
 }
 
-func vm.state_end_scope(state) {
+func anys VTime vm.state_end_scope(anys VTime state) {
   VTime flow = get(state, 0)
   VTime env = vm.env_end_scope(get(state, 1))
   VTime output = get(state, 2)
@@ -323,23 +323,26 @@ func vm.state_end_scope(state) {
   return [flow, env, output]
 }
 
-func vm.env_is_public(env, name) {
+func anys VTime vm.env_is_public(anys VTime env, anys VTime name) {
   return vm.kind_is_public(vm.env_kind(env, name))
 }
 
-func vm.is_list_kind(kind) {
+func anys VTime vm.is_list_kind(anys VTime kind) {
   return get(kind, 0) == vm.KIND_LIST
 }
 
-func vm.list_kind(kinds) {
+func anys VTime vm.list_kind(anys VTime kinds) {
+  if kinds == NONE {
+    return "AV"
+  }
   return [vm.KIND_LIST, kinds]
 }
 
-func vm.list_kind_values(kind) {
+func anys VTime vm.list_kind_values(anys VTime kind) {
   return get(kind, 1)
 }
 
-func vm.list_item_kind(kind, index) {
+func anys VTime vm.list_item_kind(anys VTime kind, anys VTime index) {
   if vm.is_list_kind(kind) {
     return get(vm.list_kind_values(kind), index)
   }
@@ -347,7 +350,7 @@ func vm.list_item_kind(kind, index) {
   return kind
 }
 
-func vm.list_kind_after_add(kind, item_kind) {
+func anys VTime vm.list_kind_after_add(anys VTime kind, anys VTime item_kind) {
   if vm.is_list_kind(kind) {
     VTime kinds = vm.list_kind_values(kind)
     add(kinds, item_kind)
@@ -357,7 +360,7 @@ func vm.list_kind_after_add(kind, item_kind) {
   return vm.max_kind(kind, item_kind)
 }
 
-func vm.list_kind_after_set(kind, index, item_kind) {
+func anys VTime vm.list_kind_after_set(anys VTime kind, anys VTime index, anys VTime item_kind) {
   if vm.is_list_kind(kind) {
     VTime kinds = vm.list_kind_values(kind)
     set(kinds, index, item_kind)
@@ -367,7 +370,7 @@ func vm.list_kind_after_set(kind, index, item_kind) {
   return vm.max_kind(kind, item_kind)
 }
 
-func vm.list_kind_after_pop(kind) {
+func anys VTime vm.list_kind_after_pop(anys VTime kind) {
   if vm.is_list_kind(kind) {
     VTime kinds = vm.list_kind_values(kind)
     VTime ignored = pop(kinds)
@@ -377,11 +380,11 @@ func vm.list_kind_after_pop(kind) {
   return kind
 }
 
-func vm.slice_kind_with_bounds(kind, start_kind, end_kind, step_kind) {
+func anys VTime vm.slice_kind_with_bounds(anys VTime kind, anys VTime start_kind, anys VTime end_kind, anys VTime step_kind) {
   return vm.max_kind(vm.max_kind(vm.max_kind(kind, start_kind), end_kind), step_kind)
 }
 
-func vm.slice_kind(kind, start, end, step, start_kind, end_kind, step_kind) {
+func anys VTime vm.slice_kind(anys VTime kind, anys VTime start, anys VTime end, anys VTime step, anys VTime start_kind, anys VTime end_kind, anys VTime step_kind) {
   if vm.is_list_kind(kind) != true {
     return vm.slice_kind_with_bounds(kind, start_kind, end_kind, step_kind)
   }
@@ -427,7 +430,7 @@ func vm.slice_kind(kind, start, end, step, start_kind, end_kind, step_kind) {
   return vm.slice_kind_with_bounds(vm.list_kind(sliced), start_kind, end_kind, step_kind)
 }
 
-func vm.aggregate_kind(kind) {
+func anys VTime vm.aggregate_kind(anys VTime kind) {
   if vm.is_list_kind(kind) {
     VTime kinds = vm.list_kind_values(kind)
     VTime result = "AV"
@@ -444,7 +447,7 @@ func vm.aggregate_kind(kind) {
   return kind
 }
 
-func vm.kind_is_public(kind) {
+func anys VTime vm.kind_is_public(anys VTime kind) {
   VTime plain_kind = vm.aggregate_kind(kind)
 
   if plain_kind == "ASV" {
@@ -458,7 +461,7 @@ func vm.kind_is_public(kind) {
   return true
 }
 
-func vm.kind_rank(kind) {
+func anys VTime vm.kind_rank(anys VTime kind) {
   VTime plain_kind = vm.aggregate_kind(kind)
 
   if plain_kind == "SASV" {
@@ -472,7 +475,7 @@ func vm.kind_rank(kind) {
   return 0
 }
 
-func vm.max_kind(left, right) {
+func anys VTime vm.max_kind(anys VTime left, anys VTime right) {
   if vm.kind_rank(left) >= vm.kind_rank(right) {
     return left
   }
@@ -480,11 +483,11 @@ func vm.max_kind(left, right) {
   return right
 }
 
-func vm.kind_allows(target, source) {
+func anys VTime vm.kind_allows(anys VTime target, anys VTime source) {
   return vm.kind_rank(target) >= vm.kind_rank(source)
 }
 
-func vm.up_kind(kind) {
+func anys VTime vm.up_kind(anys VTime kind) {
   if kind == "AV" {
     return "ASV"
   }
@@ -492,7 +495,7 @@ func vm.up_kind(kind) {
   return "SASV"
 }
 
-func vm.decl_kind(decl_keyword) {
+func anys VTime vm.decl_kind(anys VTime decl_keyword) {
   if decl_keyword[0:4] == "SASV" {
     return "SASV"
   }
@@ -504,7 +507,7 @@ func vm.decl_kind(decl_keyword) {
   return "AV"
 }
 
-func vm.decl_type(decl_keyword) {
+func anys VTime vm.decl_type(anys VTime decl_keyword) {
   if decl_keyword[0:4] == "SASV" {
     return decl_keyword[4:]
   }
@@ -516,7 +519,7 @@ func vm.decl_type(decl_keyword) {
   return decl_keyword[2:]
 }
 
-func vm.env_without(env, name) {
+func anys VTime vm.env_without(anys VTime env, anys VTime name) {
   VTime scope_depth = vm.env_scope_depth(env)
   VTime bindings = []
 
@@ -529,31 +532,31 @@ func vm.env_without(env, name) {
   return [bindings, vm.env_inputs(env), vm.env_input_index(env), scope_depth, vm.env_stdin_index(env), vm.env_input_arguments(env)]
 }
 
-func vm.new_functions() {
+func anys VTime vm.new_functions() {
   return [[], [], [], true]
 }
 
-func vm.func_names(functions) {
+func anys VTime vm.func_names(anys VTime functions) {
   return get(functions, 0)
 }
 
-func vm.func_params(functions) {
+func anys VTime vm.func_params(anys VTime functions) {
   return get(functions, 1)
 }
 
-func vm.func_bodies(functions) {
+func anys VTime vm.func_bodies(anys VTime functions) {
   return get(functions, 2)
 }
 
-func vm.functions_ok(functions) {
+func anys VTime vm.functions_ok(anys VTime functions) {
   return get(functions, 3)
 }
 
-func vm.functions_fail(functions) {
+func anys VTime vm.functions_fail(anys VTime functions) {
   return [vm.func_names(functions), vm.func_params(functions), vm.func_bodies(functions), false]
 }
 
-func vm.func_put(functions, name, params, body) {
+func anys VTime vm.func_put(anys VTime functions, anys VTime name, anys VTime params, anys VTime body) {
   VTime names = vm.func_names(functions)
   VTime params_list = vm.func_params(functions)
   VTime bodies = vm.func_bodies(functions)
@@ -563,7 +566,7 @@ func vm.func_put(functions, name, params, body) {
   return [names, params_list, bodies, vm.functions_ok(functions)]
 }
 
-func vm.func_index(functions, name) {
+func anys VTime vm.func_index(anys VTime functions, anys VTime name) {
   VTime names = vm.func_names(functions)
   VTime index = len(names) - 1
 
@@ -578,11 +581,11 @@ func vm.func_index(functions, name) {
   return NONE
 }
 
-func vm.func_has(functions, name) {
+func anys VTime vm.func_has(anys VTime functions, anys VTime name) {
   return vm.func_index(functions, name) != NONE
 }
 
-func vm.collect_functions(program) {
+func anys VTime vm.collect_functions(anys VTime program) {
   VTime functions = vm.new_functions()
 
   pick(program): instruction {
@@ -598,7 +601,7 @@ func vm.collect_functions(program) {
   return functions
 }
 
-func vm.collect_entry(program) {
+func anys VTime vm.collect_entry(anys VTime program) {
   VTime entry = []
 
   pick(program): instruction {
@@ -610,7 +613,7 @@ func vm.collect_entry(program) {
   return entry
 }
 
-func vm.eval_expr(expression, env, output, functions) {
+func anys VTime vm.eval_expr(anys VTime expression, anys VTime env, anys VTime output, anys VTime functions) {
   VTime opcode = ir.expr_opcode(expression)
 
   if opcode == ir.EXPR_UNARY {
@@ -724,7 +727,7 @@ func vm.eval_expr(expression, env, output, functions) {
   return vm.expr_ok(NONE, env, output, "AV")
 }
 
-func vm.eval_slice_expr(expression, env, output, functions) {
+func anys VTime vm.eval_slice_expr(anys VTime expression, anys VTime env, anys VTime output, anys VTime functions) {
   VTime target_state = vm.eval_expr(get(expression, 1), env, output, functions)
   env = get(target_state, 1)
   output = get(target_state, 2)
@@ -799,7 +802,10 @@ func vm.eval_slice_expr(expression, env, output, functions) {
   return vm.expr_ok(target[start:end:step], env, output, vm.slice_kind(get(target_state, 3), start, end, step, get(start_state, 3), get(end_state, 3), get(step_state, 3)))
 }
 
-func vm.is_builtin_call(name) {
+func anys VTime vm.is_builtin_call(anys VTime name) {
+  if name == "del" {
+    return true
+  }
   if contains(name, "raw_") {
     return verifier.builtin_arity(name) >= 0
   }
@@ -816,6 +822,12 @@ func vm.is_builtin_call(name) {
     return true
   }
   if name == "now_utc" {
+    return true
+  }
+  if ((((name == "fs_read") or (name == "fs_read_bytes")) or (name == "fs_write")) or (name == "fs_append")) {
+    return true
+  }
+  if (((name == "fs_write_bytes") or (name == "fs_exists")) or (name == "fs_remove")) {
     return true
   }
 
@@ -903,7 +915,7 @@ func vm.is_builtin_call(name) {
   if ((name == "windows_create_callback") or (name == "windows_next_callback")) or (name == "windows_destroy_callback") {
     return true
   }
-  if (((name == "windows_close_library") or (name == "windows_last_error")) or (name == "windows_utf16")) or (name == "windows_message_box") {
+  if ((((name == "windows_close_library") or (name == "windows_retire_handle")) or (name == "windows_last_error")) or (name == "windows_utf16")) or (name == "windows_message_box") {
     return true
   }
   if (((name == "windows_create_window") or (name == "windows_show_window")) or (name == "windows_destroy_window")) or (name == "windows_run_message_loop") {
@@ -974,7 +986,7 @@ func vm.is_builtin_call(name) {
   return false
 }
 
-func vm.eval_arg_values(arg_exprs, env, output, functions) {
+func anys VTime vm.eval_arg_values(anys VTime arg_exprs, anys VTime env, anys VTime output, anys VTime functions) {
   VTime args = []
   VTime kinds = []
 
@@ -994,7 +1006,7 @@ func vm.eval_arg_values(arg_exprs, env, output, functions) {
   return [args, env, output, kinds, vm.FLOW_OK]
 }
 
-func vm.call_builtin(name, arg_exprs, env, output, functions) {
+func anys VTime vm.call_builtin(anys VTime name, anys VTime arg_exprs, anys VTime env, anys VTime output, anys VTime functions) {
   if name == "raw_free" {
     return vm.expr_ok(raw_free(), env, output, "AV")
   }
@@ -1040,6 +1052,9 @@ func vm.call_builtin(name, arg_exprs, env, output, functions) {
     }
     if name == "raw_write" {
       return vm.expr_ok(raw_write(get(args, 0), get(args, 1), get(args, 2)), env, output, "AV")
+    }
+    if name == "raw_write_le" {
+      return vm.expr_ok(raw_write_le(get(args, 0), get(args, 1), get(args, 2), get(args, 3)), env, output, "AV")
     }
     if name == "raw_call" {
       return vm.expr_ok(raw_call(get(args, 0), get(args, 1)), env, output, "AV")
@@ -1133,6 +1148,21 @@ func vm.call_builtin(name, arg_exprs, env, output, functions) {
     return vm.expr_ok(NONE, env, output, "AV")
   }
 
+  if name == "del" {
+    VTime list_expr = get(arg_exprs, 0)
+    VTime del_name = ir.expr_value(list_expr)
+    VTime index_state = vm.eval_expr(get(arg_exprs, 1), env, output, functions)
+    if vm.expr_is_ok(index_state) != true {
+      return index_state
+    }
+    env = get(index_state, 1)
+    output = get(index_state, 2)
+    VTime target = vm.env_get(env, del_name)
+    VTime kind = vm.max_kind(vm.env_kind(env, del_name), get(index_state, 3))
+    VTime removed = del(target, get(index_state, 0))
+    return vm.expr_ok(removed, vm.env_put_meta(env, del_name, target, kind, vm.env_type(env, del_name)), output, kind)
+  }
+
   VTime args_state = vm.eval_arg_values(arg_exprs, env, output, functions)
   env = get(args_state, 1)
   output = get(args_state, 2)
@@ -1159,6 +1189,10 @@ func vm.call_builtin(name, arg_exprs, env, output, functions) {
   }
 
   if name == "get" {
+    if len(args) == 3 {
+      VTime protection = vm.max_kind(vm.max_kind(get(get(args_state, 3), 0), get(get(args_state, 3), 1)), get(get(args_state, 3), 2))
+      return vm.expr_ok(get(get(args, 0), get(args, 1), get(args, 2)), env, output, protection)
+    }
     return vm.expr_ok(get(get(args, 0), get(args, 1)), env, output, vm.max_kind(vm.list_item_kind(get(get(args_state, 3), 0), get(args, 1)), get(get(args_state, 3), 1)))
   }
 
@@ -1190,20 +1224,7 @@ func vm.call_builtin(name, arg_exprs, env, output, functions) {
     VTime base = get(args, 0)
     VTime exponent = get(args, 1)
     VTime kind = vm.max_kind(get(get(args_state, 3), 0), get(get(args_state, 3), 1))
-
-    if exponent < 0 {
-      return vm.expr_ok(NONE, env, output, kind)
-    }
-
-    VTime result = 1
-    VTime index = 0
-
-    while (index < exponent) (-1) {
-      result *= base
-      index += 1
-    }
-
-    return vm.expr_ok(result, env, output, kind)
+    return vm.expr_ok(std::pow(base, exponent), env, output, kind)
   }
 
   if name == "int" {
@@ -1238,6 +1259,27 @@ func vm.call_builtin(name, arg_exprs, env, output, functions) {
     }
     return vm.expr_ok(std::sha3_384(get(args, 0)), env, output, get(get(args_state, 3), 0))
   }
+  if name == "fs_read" {
+    return vm.expr_ok(std::fs_read(get(args, 0)), env, output, "AV")
+  }
+  if name == "fs_read_bytes" {
+    return vm.expr_ok(std::fs_read_bytes(get(args, 0)), env, output, "AV")
+  }
+  if name == "fs_write" {
+    return vm.expr_ok(std::fs_write(get(args, 0), get(args, 1)), env, output, "AV")
+  }
+  if name == "fs_append" {
+    return vm.expr_ok(std::fs_append(get(args, 0), get(args, 1)), env, output, "AV")
+  }
+  if name == "fs_write_bytes" {
+    return vm.expr_ok(std::fs_write_bytes(get(args, 0), get(args, 1)), env, output, "AV")
+  }
+  if name == "fs_exists" {
+    return vm.expr_ok(std::fs_exists(get(args, 0)), env, output, "AV")
+  }
+  if name == "fs_remove" {
+    return vm.expr_ok(std::fs_remove(get(args, 0)), env, output, "AV")
+  }
   if name == "windows_available" {
     return vm.expr_ok(std::windows_available(), env, output, "AV")
   }
@@ -1261,6 +1303,9 @@ func vm.call_builtin(name, arg_exprs, env, output, functions) {
   }
   if name == "windows_close_library" {
     return vm.expr_ok(std::windows_close_library(get(args, 0)), env, output, "AV")
+  }
+  if name == "windows_retire_handle" {
+    return vm.expr_ok(std::windows_retire_handle(get(args, 0)), env, output, "AV")
   }
   if name == "windows_last_error" {
     return vm.expr_ok(std::windows_last_error(), env, output, "AV")
@@ -1456,7 +1501,7 @@ func vm.call_builtin(name, arg_exprs, env, output, functions) {
   return vm.expr_ok(NONE, env, output, "AV")
 }
 
-func vm.eval_unary(op, value_expr, env, output, functions) {
+func anys VTime vm.eval_unary(anys VTime op, anys VTime value_expr, anys VTime env, anys VTime output, anys VTime functions) {
   VTime value_state = vm.eval_expr(value_expr, env, output, functions)
   env = get(value_state, 1)
   output = get(value_state, 2)
@@ -1475,10 +1520,14 @@ func vm.eval_unary(op, value_expr, env, output, functions) {
     return vm.expr_ok(not value, env, output, get(value_state, 3))
   }
 
+  if op == "^" {
+    return vm.expr_ok(^value, env, output, get(value_state, 3))
+  }
+
   return vm.expr_ok(NONE, env, output, "AV")
 }
 
-func vm.eval_binary(op, left_expr, right_expr, env, output, functions) {
+func anys VTime vm.eval_binary(anys VTime op, anys VTime left_expr, anys VTime right_expr, anys VTime env, anys VTime output, anys VTime functions) {
   VTime left_state = vm.eval_expr(left_expr, env, output, functions)
   env = get(left_state, 1)
   output = get(left_state, 2)
@@ -1557,7 +1606,7 @@ func vm.eval_binary(op, left_expr, right_expr, env, output, functions) {
   return vm.expr_ok(NONE, env, output, "AV")
 }
 
-func vm.call_func(name, arg_exprs, env, output, functions) {
+func anys VTime vm.call_func(anys VTime name, anys VTime arg_exprs, anys VTime env, anys VTime output, anys VTime functions) {
   VTime function_index = vm.func_index(functions, name)
 
   if function_index == NONE {
@@ -1567,7 +1616,7 @@ func vm.call_func(name, arg_exprs, env, output, functions) {
   return vm.call_func_slot(function_index, arg_exprs, env, output, functions)
 }
 
-func vm.call_func_slot(function_index, arg_exprs, env, output, functions) {
+func anys VTime vm.call_func_slot(anys VTime function_index, anys VTime arg_exprs, anys VTime env, anys VTime output, anys VTime functions) {
   if function_index < 0 {
     return vm.expr_ok(NONE, env, output, "AV")
   }
@@ -1588,6 +1637,11 @@ func vm.call_func_slot(function_index, arg_exprs, env, output, functions) {
 
   VTime args = get(args_state, 0)
   VTime arg_kinds = get(args_state, 3)
+  VTime call_kind = "AV"
+  pick(arg_kinds): arg_kind {
+    call_kind = vm.max_kind(call_kind, arg_kind)
+  }
+
 
   VTime call_env = vm.env_begin_scope(env)
   VTime index = 0
@@ -1602,17 +1656,17 @@ func vm.call_func_slot(function_index, arg_exprs, env, output, functions) {
   output = get(state, 2)
 
   if get(state, 0) == vm.FLOW_RETURN {
-    return vm.expr_ok(get(state, 3), caller_env, output, get(state, 4))
+    return vm.expr_ok(get(state, 3), caller_env, output, call_kind)
   }
 
   if get(state, 0) != vm.FLOW_OK {
     return vm.expr_flow(get(state, 0), caller_env, output)
   }
 
-  return vm.expr_ok(NONE, caller_env, output, "AV")
+  return vm.expr_ok(NONE, caller_env, output, call_kind)
 }
 
-func vm.apply_assign(current, op, value) {
+func anys VTime vm.apply_assign(anys VTime current, anys VTime op, anys VTime value) {
   if op == "=" {
     return value
   }
@@ -1640,11 +1694,11 @@ func vm.apply_assign(current, op, value) {
   return NONE
 }
 
-func vm.is_compound_assign(op) {
+func anys VTime vm.is_compound_assign(anys VTime op) {
   return op != "="
 }
 
-func vm.type_allows_compound(value_type) {
+func anys VTime vm.type_allows_compound(anys VTime value_type) {
   if value_type == "Int" {
     return true
   }
@@ -1656,7 +1710,7 @@ func vm.type_allows_compound(value_type) {
   return false
 }
 
-func vm.target_allows_assignment(env, name, op) {
+func anys VTime vm.target_allows_assignment(anys VTime env, anys VTime name, anys VTime op) {
   VTime value_type = vm.env_type(env, name)
 
   if value_type == "List" {
@@ -1678,7 +1732,7 @@ func vm.target_allows_assignment(env, name, op) {
   return true
 }
 
-func vm.target_allows_list_mutation(env, name) {
+func anys VTime vm.target_allows_list_mutation(anys VTime env, anys VTime name) {
   if vm.env_has(env, name) != true {
     return false
   }
@@ -1694,7 +1748,7 @@ func vm.target_allows_list_mutation(env, name) {
   return false
 }
 
-func vm.is_av_str_target(env, name) {
+func anys VTime vm.is_av_str_target(anys VTime env, anys VTime name) {
   if vm.env_has(env, name) != true {
     return false
   }
@@ -1706,7 +1760,7 @@ func vm.is_av_str_target(env, name) {
   return vm.env_type(env, name) == "Str"
 }
 
-func vm.coerce_value(value, value_type) {
+func anys VTime vm.coerce_value(anys VTime value, anys VTime value_type) {
   if value == NONE {
     return NONE
   }
@@ -1738,11 +1792,11 @@ func vm.coerce_value(value, value_type) {
   return value
 }
 
-func vm.coerce_state(value_state, value_type) {
+func anys VTime vm.coerce_state(anys VTime value_state, anys VTime value_type) {
   return [vm.coerce_value(get(value_state, 0), value_type), get(value_state, 1), get(value_state, 2), get(value_state, 3), get(value_state, 4)]
 }
 
-func vm.render_output(value) {
+func anys VTime vm.render_output(anys VTime value) {
   if value == NONE {
     return "NONE"
   }
@@ -1750,7 +1804,7 @@ func vm.render_output(value) {
   return str(value)
 }
 
-func vm.add_public_reason(output, value_state, fallback) {
+func anys VTime vm.add_public_reason(anys VTime output, anys VTime value_state, anys VTime fallback) {
   VTime next_output = get(value_state, 2)
 
   if vm.kind_is_public(get(value_state, 3)) != true {
@@ -1772,7 +1826,7 @@ func vm.add_public_reason(output, value_state, fallback) {
   return next_output
 }
 
-func vm.exec_instruction(instruction, env, output, functions) {
+func anys VTime vm.exec_instruction(anys VTime instruction, anys VTime env, anys VTime output, anys VTime functions) {
   VTime opcode = ir.opcode(instruction)
 
   if opcode == ir.OP_DECL {
@@ -2201,7 +2255,7 @@ func vm.exec_instruction(instruction, env, output, functions) {
   return [vm.FLOW_FAIL, env, output]
 }
 
-func vm.run_ir_state(program, env, output, functions) {
+func anys VTime vm.run_ir_state(anys VTime program, anys VTime env, anys VTime output, anys VTime functions) {
   pick(program): instruction {
     VTime state = vm.exec_instruction(instruction, env, output, functions)
     env = get(state, 1)
@@ -2215,7 +2269,7 @@ func vm.run_ir_state(program, env, output, functions) {
   return [vm.FLOW_OK, env, output]
 }
 
-func vm.load_ir_report(program) {
+func anys VTime vm.load_ir_report(anys VTime program) {
   VTime functions = vm.collect_functions(program)
 
   if vm.functions_ok(functions) != true {
@@ -2225,7 +2279,7 @@ func vm.load_ir_report(program) {
   return [vm.FLOW_OK, linker.link_image(vm.collect_entry(program), functions)]
 }
 
-func vm.load_module_ir_report(program) {
+func anys VTime vm.load_module_ir_report(anys VTime program) {
   VTime functions = vm.collect_functions(program)
 
   if vm.functions_ok(functions) != true {
@@ -2235,23 +2289,23 @@ func vm.load_module_ir_report(program) {
   return [vm.FLOW_OK, linker.link_complete_image(vm.collect_entry(program), functions)]
 }
 
-func vm.loaded_image_is_valid(loaded) {
+func anys VTime vm.loaded_image_is_valid(anys VTime loaded) {
   return verifier.loaded_image_is_valid(loaded)
 }
 
-func vm.loaded_program(loaded) {
+func anys VTime vm.loaded_program(anys VTime loaded) {
   return get(loaded, 1)
 }
 
-func vm.loaded_functions(loaded) {
+func anys VTime vm.loaded_functions(anys VTime loaded) {
   return get(loaded, 2)
 }
 
-func vm.run_loaded(loaded) {
+func anys VTime vm.run_loaded(anys VTime loaded) {
   return get(vm.run_loaded_report(loaded), 1)
 }
 
-func vm.run_loaded_report(loaded) {
+func anys VTime vm.run_loaded_report(anys VTime loaded) {
   if vm.loaded_image_is_valid(loaded) != true {
     return [vm.FLOW_FAIL, ["invalid loaded image"]]
   }
@@ -2266,11 +2320,11 @@ func vm.run_loaded_report(loaded) {
   return [get(state, 0), get(state, 2)]
 }
 
-func vm.run_loaded_with_input(loaded, inputs) {
+func anys VTime vm.run_loaded_with_input(anys VTime loaded, anys VTime inputs) {
   return get(vm.run_loaded_with_input_report(loaded, inputs), 1)
 }
 
-func vm.run_loaded_with_input_report(loaded, inputs) {
+func anys VTime vm.run_loaded_with_input_report(anys VTime loaded, anys VTime inputs) {
   if vm.loaded_image_is_valid(loaded) != true {
     return [vm.FLOW_FAIL, ["invalid loaded image"]]
   }
@@ -2285,7 +2339,7 @@ func vm.run_loaded_with_input_report(loaded, inputs) {
   return [get(state, 0), get(state, 2)]
 }
 
-func vm.run_loaded_with_bound_input_report(loaded, inputs, input_arguments) {
+func anys VTime vm.run_loaded_with_bound_input_report(anys VTime loaded, anys VTime inputs, anys VTime input_arguments) {
   if vm.loaded_image_is_valid(loaded) != true {
     return [vm.FLOW_FAIL, ["invalid loaded image"]]
   }
@@ -2300,7 +2354,7 @@ func vm.run_loaded_with_bound_input_report(loaded, inputs, input_arguments) {
   return [get(state, 0), get(state, 2)]
 }
 
-func vm.run_ir(program) {
+func anys VTime vm.run_ir(anys VTime program) {
   VTime loaded = vm.load_ir_report(program)
 
   if get(loaded, 0) != vm.FLOW_OK {
@@ -2310,7 +2364,7 @@ func vm.run_ir(program) {
   return vm.run_loaded(get(loaded, 1))
 }
 
-func vm.run_ir_report(program) {
+func anys VTime vm.run_ir_report(anys VTime program) {
   VTime loaded = vm.load_ir_report(program)
 
   if get(loaded, 0) != vm.FLOW_OK {
@@ -2320,7 +2374,7 @@ func vm.run_ir_report(program) {
   return vm.run_loaded_report(get(loaded, 1))
 }
 
-func vm.run_ir_with_input(program, inputs) {
+func anys VTime vm.run_ir_with_input(anys VTime program, anys VTime inputs) {
   VTime loaded = vm.load_ir_report(program)
 
   if get(loaded, 0) != vm.FLOW_OK {
@@ -2330,7 +2384,7 @@ func vm.run_ir_with_input(program, inputs) {
   return vm.run_loaded_with_input(get(loaded, 1), inputs)
 }
 
-func vm.run_ir_with_input_report(program, inputs) {
+func anys VTime vm.run_ir_with_input_report(anys VTime program, anys VTime inputs) {
   VTime loaded = vm.load_ir_report(program)
 
   if get(loaded, 0) != vm.FLOW_OK {
@@ -2340,18 +2394,18 @@ func vm.run_ir_with_input_report(program, inputs) {
   return vm.run_loaded_with_input_report(get(loaded, 1), inputs)
 }
 
-func vm.run_source(source) {
+func anys VTime vm.run_source(anys VTime source) {
   return vm.run_ir(ir.compile_source(source))
 }
 
-func vm.run_source_report(source) {
+func anys VTime vm.run_source_report(anys VTime source) {
   return vm.run_ir_report(ir.compile_source(source))
 }
 
-func vm.run_source_with_input(source, inputs) {
+func anys VTime vm.run_source_with_input(anys VTime source, anys VTime inputs) {
   return vm.run_ir_with_input(ir.compile_source(source), inputs)
 }
 
-func vm.run_source_with_input_report(source, inputs) {
+func anys VTime vm.run_source_with_input_report(anys VTime source, anys VTime inputs) {
   return vm.run_ir_with_input_report(ir.compile_source(source), inputs)
 }

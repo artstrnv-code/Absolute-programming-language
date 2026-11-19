@@ -4,21 +4,30 @@
 
 AVStr checker.STATUS_OK = "OK"
 AVStr checker.STATUS_FAIL = "FAIL"
-List checker.STANDARD_EXPORTS = ["pick", "add", "set", "get", "pop", "int", "float", "bool", "str", "bytes", "json", "split", "join", "len", "contains", "ord", "char", "pow", "timer_start", "timer_stop", "timer_elapsed", "now_utc", "sha1", "sha256", "sha512", "sha3_384", "windows_available", "windows_load_library", "windows_get_procedure", "windows_call", "windows_close_library", "windows_last_error", "windows_utf16", "windows_message_box", "windows_create_window", "windows_show_window", "windows_destroy_window", "windows_run_message_loop", "windows_pump_messages", "windows_next_event", "windows_create_control", "windows_set_window_text", "windows_window_text", "windows_move_window", "windows_selection", "windows_set_selection", "windows_replace_selection", "windows_line_count", "windows_set_text_color", "windows_find_text", "windows_set_background_color", "windows_set_text_bold", "windows_can_undo", "windows_undo", "windows_can_redo", "windows_clear_history", "windows_event_mask", "windows_set_event_mask", "windows_first_visible_line", "windows_scroll_lines", "windows_focus", "windows_set_text_font", "windows_run_process", "windows_open_file_dialog", "windows_save_file_dialog", "windows_create_menu", "windows_append_menu_item", "windows_append_submenu", "windows_append_menu_separator", "windows_set_menu", "windows_set_menu_item_enabled", "windows_set_menu_item_checked", "windows_destroy_menu", "windows_wait_event", "windows_load_icon", "windows_set_window_icon", "windows_destroy_icon", "windows_set_deferred_close", "windows_create_accelerators", "windows_set_accelerators", "windows_destroy_accelerators", "windows_start_process", "windows_poll_process", "windows_wait_process", "windows_terminate_process", "windows_load_resource_icon", "windows_create_callback", "windows_next_callback", "windows_destroy_callback", "windows_set_timer", "windows_kill_timer", "windows_enable_window", "windows_invalidate_window", "windows_client_size", "windows_set_minimum_size"]
+List checker.STANDARD_EXPORTS = ["pick", "add", "set", "get", "pop", "int", "float", "bool", "str", "bytes", "json", "split", "join", "len", "contains", "ord", "char", "pow", "timer_start", "timer_stop", "timer_elapsed", "now_utc", "sha1", "sha256", "sha512", "sha3_384", "windows_available", "windows_load_library", "windows_get_procedure", "windows_call", "windows_close_library", "windows_last_error", "windows_utf16", "windows_message_box", "windows_create_window", "windows_show_window", "windows_destroy_window", "windows_run_message_loop", "windows_pump_messages", "windows_next_event", "windows_create_control", "windows_set_window_text", "windows_window_text", "windows_move_window", "windows_selection", "windows_set_selection", "windows_replace_selection", "windows_line_count", "windows_set_text_color", "windows_find_text", "windows_set_background_color", "windows_set_text_bold", "windows_can_undo", "windows_undo", "windows_can_redo", "windows_clear_history", "windows_event_mask", "windows_set_event_mask", "windows_first_visible_line", "windows_scroll_lines", "windows_focus", "windows_set_text_font", "windows_run_process", "windows_open_file_dialog", "windows_save_file_dialog", "windows_create_menu", "windows_append_menu_item", "windows_append_submenu", "windows_append_menu_separator", "windows_set_menu", "windows_set_menu_item_enabled", "windows_set_menu_item_checked", "windows_destroy_menu", "windows_wait_event", "windows_load_icon", "windows_set_window_icon", "windows_destroy_icon", "windows_set_deferred_close", "windows_create_accelerators", "windows_set_accelerators", "windows_destroy_accelerators", "windows_start_process", "windows_poll_process", "windows_wait_process", "windows_terminate_process", "windows_load_resource_icon", "windows_create_callback", "windows_next_callback", "windows_destroy_callback", "windows_set_timer", "windows_kill_timer", "windows_enable_window", "windows_invalidate_window", "windows_client_size", "windows_set_minimum_size", "del"]
 
-func checker.entry_name(entry) {
+add(checker.STANDARD_EXPORTS, "fs_read")
+add(checker.STANDARD_EXPORTS, "fs_read_bytes")
+add(checker.STANDARD_EXPORTS, "fs_write")
+add(checker.STANDARD_EXPORTS, "fs_append")
+add(checker.STANDARD_EXPORTS, "fs_write_bytes")
+add(checker.STANDARD_EXPORTS, "fs_exists")
+add(checker.STANDARD_EXPORTS, "fs_remove")
+add(checker.STANDARD_EXPORTS, "windows_retire_handle")
+
+func anys VTime checker.entry_name(anys VTime entry) {
   return get(entry, 0)
 }
 
-func checker.entry_role(entry) {
+func anys VTime checker.entry_role(anys VTime entry) {
   return get(entry, 1)
 }
 
-func checker.entry_type(entry) {
+func anys VTime checker.entry_type(anys VTime entry) {
   return get(entry, 2)
 }
 
-func checker.decl_protection(typ) {
+func anys VTime checker.decl_protection(anys VTime typ) {
   if contains(typ, "SASV") {
     return "SASV"
   }
@@ -30,7 +39,7 @@ func checker.decl_protection(typ) {
   return "AV"
 }
 
-func checker.entry_protection(entry) {
+func anys VTime checker.entry_protection(anys VTime entry) {
   if len(entry) >= 4 {
     return get(entry, 3)
   }
@@ -42,7 +51,7 @@ func checker.entry_protection(entry) {
   return "AV"
 }
 
-func checker.entry_list_alias(entry) {
+func anys VTime checker.entry_list_alias(anys VTime entry) {
   if len(entry) >= 5 {
     return get(entry, 4)
   }
@@ -50,7 +59,51 @@ func checker.entry_list_alias(entry) {
   return NONE
 }
 
-func checker.protection_rank(protection) {
+# A function keeps its ABI-visible arity in slot 2.  The optional contract in
+# slot 5 lets older module symbol lists remain generic `anys VTime` functions.
+func anys VTime checker.entry_func_contract(anys VTime entry) {
+  if (checker.entry_role(entry) == "Func") and (len(entry) >= 6) {
+    return get(entry, 5)
+  }
+
+  VTime generic_params = []
+  VTime index = 0
+  while (index < checker.entry_type(entry)) (-1) {
+    add(generic_params, ["VTime", "anys"])
+    index += 1
+  }
+  return [["VTime", "anys"], generic_params]
+}
+
+func anys VTime checker.entry_func_params(anys VTime entry) {
+  if ((checker.entry_role(entry) == "Func") and (len(entry) >= 7)) {
+    return get(entry, 6)
+  }
+
+  return NONE
+}
+
+func anys VTime checker.contract_type(anys VTime contract) {
+  return get(contract, 0)
+}
+
+func anys VTime checker.contract_protection(anys VTime contract) {
+  return get(contract, 1)
+}
+
+func anys VTime checker.contract_decl_type(anys VTime contract) {
+  VTime value_type = checker.contract_type(contract)
+  VTime protection = checker.contract_protection(contract)
+  if value_type == "VTime" {
+    return "VTime"
+  }
+  if protection == "anys" {
+    return join(["SASV", value_type], "")
+  }
+  return join([protection, value_type], "")
+}
+
+func anys VTime checker.protection_rank(anys VTime protection) {
   if protection == "SASV" {
     return 2
   }
@@ -62,7 +115,7 @@ func checker.protection_rank(protection) {
   return 0
 }
 
-func checker.max_protection(left, right) {
+func anys VTime checker.max_protection(anys VTime left, anys VTime right) {
   if checker.protection_rank(left) >= checker.protection_rank(right) {
     return left
   }
@@ -70,7 +123,7 @@ func checker.max_protection(left, right) {
   return right
 }
 
-func checker.name_exists(names, name) {
+func anys VTime checker.name_exists(anys VTime names, anys VTime name) {
   pick(names): existing {
     if checker.entry_role(existing) != "Excluded" {
       if checker.entry_name(existing) == name {
@@ -82,7 +135,7 @@ func checker.name_exists(names, name) {
   return false
 }
 
-func checker.find_name(names, name) {
+func anys VTime checker.find_name(anys VTime names, anys VTime name) {
   VTime index = len(names) - 1
 
   while (index >= 0) (-1) {
@@ -100,7 +153,7 @@ func checker.find_name(names, name) {
   return NONE
 }
 
-func checker.find_function(names, name) {
+func anys VTime checker.find_function(anys VTime names, anys VTime name) {
   pick(names): existing {
     if checker.entry_name(existing) == name {
       if checker.entry_role(existing) == "Func" {
@@ -112,7 +165,7 @@ func checker.find_function(names, name) {
   return NONE
 }
 
-func checker.value_exists(values, value) {
+func anys VTime checker.value_exists(anys VTime values, anys VTime value) {
   pick(values): existing {
     if existing == value {
       return true
@@ -122,7 +175,7 @@ func checker.value_exists(values, value) {
   return false
 }
 
-func checker.is_ascii_letter(ch) {
+func anys VTime checker.is_ascii_letter(anys VTime ch) {
   VTime code = ord(ch)
 
   if (code >= 65) and (code <= 90) {
@@ -132,7 +185,7 @@ func checker.is_ascii_letter(ch) {
   return (code >= 97) and (code <= 122)
 }
 
-func checker.name_part_is_valid(part) {
+func anys VTime checker.name_part_is_valid(anys VTime part) {
   if len(part) == 0 {
     return false
   }
@@ -164,7 +217,7 @@ func checker.name_part_is_valid(part) {
   return true
 }
 
-func checker.name_is_valid(name) {
+func anys VTime checker.name_is_valid(anys VTime name) {
   if len(name) == 0 {
     return false
   }
@@ -200,7 +253,7 @@ func checker.name_is_valid(name) {
   return true
 }
 
-func checker.composition_name_is_valid(name) {
+func anys VTime checker.composition_name_is_valid(anys VTime name) {
   if len(name) == 0 {
     return false
   }
@@ -226,7 +279,7 @@ func checker.composition_name_is_valid(name) {
   return true
 }
 
-func checker.exclusion_exists(exclusions, library, symbol) {
+func anys VTime checker.exclusion_exists(anys VTime exclusions, anys VTime library, anys VTime symbol) {
   pick(exclusions): exclusion {
     if (get(exclusion, 0) == library) and (get(exclusion, 1) == symbol) {
       return true
@@ -236,7 +289,7 @@ func checker.exclusion_exists(exclusions, library, symbol) {
   return false
 }
 
-func checker.library_entry(libraries, name) {
+func anys VTime checker.library_entry(anys VTime libraries, anys VTime name) {
   pick(libraries): library {
     if get(library, 0) == name {
       return library
@@ -246,7 +299,7 @@ func checker.library_entry(libraries, name) {
   return NONE
 }
 
-func checker.library_has_symbol(library, name) {
+func anys VTime checker.library_has_symbol(anys VTime library, anys VTime name) {
   pick(get(library, 1)): symbol {
     if get(symbol, 0) == name {
       return true
@@ -256,7 +309,7 @@ func checker.library_has_symbol(library, name) {
   return false
 }
 
-func checker.library_symbols_for_exclusion(library, requested) {
+func anys VTime checker.library_symbols_for_exclusion(anys VTime library, anys VTime requested) {
   VTime matches = []
 
   pick(get(library, 1)): symbol {
@@ -272,7 +325,7 @@ func checker.library_symbols_for_exclusion(library, requested) {
   return matches
 }
 
-func checker.collect_composition_with_libraries(statements, libraries) {
+func anys VTime checker.collect_composition_with_libraries(anys VTime statements, anys VTime libraries) {
   VTime includes = []
   VTime exclusions = []
   VTime namespaces = []
@@ -400,11 +453,11 @@ func checker.collect_composition_with_libraries(statements, libraries) {
   return [checker.STATUS_OK, checked_statements, includes, exclusions, namespaces]
 }
 
-func checker.collect_composition(statements) {
+func anys VTime checker.collect_composition(anys VTime statements) {
   return checker.collect_composition_with_libraries(statements, [])
 }
 
-func checker.validate_name(names, name) {
+func anys VTime checker.validate_name(anys VTime names, anys VTime name) {
   if name == "std::main" {
     return checker.ok(names)
   }
@@ -416,7 +469,7 @@ func checker.validate_name(names, name) {
   return checker.fail(names, join(["invalid name `", name, "`"], ""))
 }
 
-func checker.is_main_implementation(name) {
+func anys VTime checker.is_main_implementation(anys VTime name) {
   if name == "std::main" {
     return true
   }
@@ -427,7 +480,7 @@ func checker.is_main_implementation(name) {
   return (get(parts, 0) == "aplraw") and (get(parts, 1) == "main")
 }
 
-func checker.add_name(names, name, role, typ) {
+func anys VTime checker.add_name(anys VTime names, anys VTime name, anys VTime role, anys VTime typ) {
   VTime protection = "AV"
 
   if role == "Absolute" {
@@ -438,12 +491,12 @@ func checker.add_name(names, name, role, typ) {
   return names
 }
 
-func checker.add_name_with_protection(names, name, role, typ, protection) {
+func anys VTime checker.add_name_with_protection(anys VTime names, anys VTime name, anys VTime role, anys VTime typ, anys VTime protection) {
   add(names, [name, role, typ, protection, NONE])
   return names
 }
 
-func checker.update_name_protection(names, name, protection) {
+func anys VTime checker.update_name_protection(anys VTime names, anys VTime name, anys VTime protection) {
   VTime updated = []
   VTime target_index = -1
   VTime index = 0
@@ -471,7 +524,7 @@ func checker.update_name_protection(names, name, protection) {
   return updated
 }
 
-func checker.update_name_list_alias(names, name, alias) {
+func anys VTime checker.update_name_list_alias(anys VTime names, anys VTime name, anys VTime alias) {
   VTime updated = []
 
   pick(names): entry {
@@ -485,7 +538,7 @@ func checker.update_name_list_alias(names, name, alias) {
   return updated
 }
 
-func checker.expr_list_alias(expression, names) {
+func anys VTime checker.expr_list_alias(anys VTime expression, anys VTime names) {
   VTime kind = parser.expr_kind(expression)
 
   if kind != parser.EXPR_VAR {
@@ -508,7 +561,7 @@ func checker.expr_list_alias(expression, names) {
   return NONE
 }
 
-func checker.raise_list_alias_protection(names, list_name, protection) {
+func anys VTime checker.raise_list_alias_protection(anys VTime names, anys VTime list_name, anys VTime protection) {
   VTime updated = []
 
   pick(names): entry {
@@ -530,7 +583,7 @@ func checker.raise_list_alias_protection(names, list_name, protection) {
   return updated
 }
 
-func checker.declared_name(node) {
+func anys VTime checker.declared_name(anys VTime node) {
   VTime kind = parser.node_kind(node)
 
   if kind == parser.NODE_DECL {
@@ -552,7 +605,7 @@ func checker.declared_name(node) {
   return NONE
 }
 
-func checker.declared_role(node) {
+func anys VTime checker.declared_role(anys VTime node) {
   VTime kind = parser.node_kind(node)
 
   if kind == parser.NODE_DECL {
@@ -574,7 +627,7 @@ func checker.declared_role(node) {
   return NONE
 }
 
-func checker.declared_type(node) {
+func anys VTime checker.declared_type(anys VTime node) {
   VTime kind = parser.node_kind(node)
 
   if kind == parser.NODE_DECL {
@@ -596,7 +649,7 @@ func checker.declared_type(node) {
   return NONE
 }
 
-func checker.declared_protection(node, names) {
+func anys VTime checker.declared_protection(anys VTime node, anys VTime names) {
   VTime kind = parser.node_kind(node)
 
   if kind == parser.NODE_DECL {
@@ -614,11 +667,11 @@ func checker.declared_protection(node, names) {
   return "AV"
 }
 
-func checker.fail(names, message) {
+func anys VTime checker.fail(anys VTime names, anys VTime message) {
   return [checker.STATUS_FAIL, names, message]
 }
 
-func checker.attach_failure(state, node) {
+func anys VTime checker.attach_failure(anys VTime state, anys VTime node) {
   if get(state, 0) == checker.STATUS_FAIL {
     if len(state) < 4 {
       VTime token_index = parser.node_token_index(node)
@@ -632,11 +685,11 @@ func checker.attach_failure(state, node) {
   return state
 }
 
-func checker.fail_at_node(names, message, node) {
+func anys VTime checker.fail_at_node(anys VTime names, anys VTime message, anys VTime node) {
   return checker.attach_failure(checker.fail(names, message), node)
 }
 
-func checker.failure_report(state) {
+func anys VTime checker.failure_report(anys VTime state) {
   if len(state) >= 4 {
     if get(state, 3) == NONE {
       return [get(state, 0), get(state, 2)]
@@ -648,11 +701,11 @@ func checker.failure_report(state) {
   return [get(state, 0), get(state, 2)]
 }
 
-func checker.ok(names) {
+func anys VTime checker.ok(anys VTime names) {
   return [checker.STATUS_OK, names, NONE]
 }
 
-func checker.merge_global_names(names, scoped_names) {
+func anys VTime checker.merge_global_names(anys VTime names, anys VTime scoped_names) {
   VTime merged = []
   VTime index = 0
 
@@ -681,7 +734,7 @@ func checker.merge_global_names(names, scoped_names) {
   return merged
 }
 
-func checker.merge_existing_names(names, scoped_names) {
+func anys VTime checker.merge_existing_names(anys VTime names, anys VTime scoped_names) {
   VTime merged = []
   VTime index = 0
 
@@ -697,7 +750,7 @@ func checker.merge_existing_names(names, scoped_names) {
   return merged
 }
 
-func checker.validate_decl_name(node, names, allow_predeclared_func) {
+func anys VTime checker.validate_decl_name(anys VTime node, anys VTime names, anys VTime allow_predeclared_func) {
   VTime name = checker.declared_name(node)
   VTime kind = parser.node_kind(node)
 
@@ -729,7 +782,7 @@ func checker.validate_decl_name(node, names, allow_predeclared_func) {
   return checker.ok(names)
 }
 
-func checker.validate_decl_collision(node, names, allow_predeclared_func) {
+func anys VTime checker.validate_decl_collision(anys VTime node, anys VTime names, anys VTime allow_predeclared_func) {
   VTime name = checker.declared_name(node)
   VTime kind = parser.node_kind(node)
 
@@ -760,7 +813,7 @@ func checker.validate_decl_collision(node, names, allow_predeclared_func) {
   return checker.ok(names)
 }
 
-func checker.require_name(names, name, message) {
+func anys VTime checker.require_name(anys VTime names, anys VTime name, anys VTime message) {
   if checker.name_exists(names, name) {
     return checker.ok(names)
   }
@@ -768,7 +821,7 @@ func checker.require_name(names, name, message) {
   return checker.fail(names, join([message, " `", name, "`"], ""))
 }
 
-func checker.type_is_public_numeric(typ) {
+func anys VTime checker.type_is_public_numeric(anys VTime typ) {
   if typ == "AVInt" {
     return true
   }
@@ -780,7 +833,10 @@ func checker.type_is_public_numeric(typ) {
   return false
 }
 
-func checker.builtin_arity(name) {
+func anys VTime checker.builtin_arity(anys VTime name) {
+  if name == "del" {
+    return 2
+  }
   if (name == "memory.malloc") or (name == "raw_malloc") {
     return 1
   }
@@ -801,6 +857,9 @@ func checker.builtin_arity(name) {
   }
   if (name == "memory.write") or (name == "raw_write") {
     return 3
+  }
+  if (name == "memory.write_le") or (name == "raw_write_le") {
+    return 4
   }
   if (name == "memory.call") or (name == "raw_call") {
     return 2
@@ -827,13 +886,19 @@ func checker.builtin_arity(name) {
   if name == "now_utc" {
     return 0
   }
+  if (((name == "fs_read") or (name == "fs_read_bytes")) or (name == "fs_exists")) or (name == "fs_remove") {
+    return 1
+  }
+  if ((name == "fs_write") or (name == "fs_append")) or (name == "fs_write_bytes") {
+    return 2
+  }
   if (((name == "sha1") or (name == "sha256")) or (name == "sha512")) or (name == "sha3_384") {
     return 1
   }
   if ((((name == "windows_available") or (name == "windows_last_error")) or (name == "windows_run_message_loop")) or (name == "windows_pump_messages")) or (name == "windows_next_event") {
     return 0
   }
-  if ((((name == "windows_load_library") or (name == "windows_close_library")) or (name == "windows_utf16")) or (name == "windows_show_window")) or (name == "windows_destroy_window") {
+  if (((((name == "windows_load_library") or (name == "windows_close_library")) or (name == "windows_retire_handle")) or (name == "windows_utf16")) or (name == "windows_show_window")) or (name == "windows_destroy_window") {
     return 1
   }
   if name == "windows_call" {
@@ -1019,19 +1084,19 @@ func checker.builtin_arity(name) {
   return -1
 }
 
-func checker.is_builtin_call(name) {
+func anys VTime checker.is_builtin_call(anys VTime name) {
   return checker.builtin_arity(name) >= 0
 }
 
-func checker.is_memory_builtin(name) {
+func anys VTime checker.is_memory_builtin(anys VTime name) {
   return (contains(name, "memory.")) and (checker.builtin_arity(name) >= 0)
 }
 
-func checker.is_raw_memory_runtime(name) {
+func anys VTime checker.is_raw_memory_runtime(anys VTime name) {
   return (contains(name, "raw_")) and (checker.builtin_arity(name) >= 0)
 }
 
-func checker.memory_runtime_name(name) {
+func anys VTime checker.memory_runtime_name(anys VTime name) {
   if name == "memory.malloc" {
     return "raw_malloc"
   }
@@ -1053,6 +1118,9 @@ func checker.memory_runtime_name(name) {
   if name == "memory.write" {
     return "raw_write"
   }
+  if name == "memory.write_le" {
+    return "raw_write_le"
+  }
   if name == "memory.call" {
     return "raw_call"
   }
@@ -1065,11 +1133,11 @@ func checker.memory_runtime_name(name) {
   return name
 }
 
-func checker.base_export_is_known(name) {
+func anys VTime checker.base_export_is_known(anys VTime name) {
   return checker.value_exists(checker.STANDARD_EXPORTS, name)
 }
 
-func checker.base_symbol_is_excluded(names, symbol) {
+func anys VTime checker.base_symbol_is_excluded(anys VTime names, anys VTime symbol) {
   pick(names): entry {
     if checker.entry_role(entry) == "Excluded" {
       if (checker.entry_type(entry) == "base") or (checker.entry_type(entry) == "std") {
@@ -1083,7 +1151,7 @@ func checker.base_symbol_is_excluded(names, symbol) {
   return false
 }
 
-func checker.base_excluded_library(names, symbol) {
+func anys VTime checker.base_excluded_library(anys VTime names, anys VTime symbol) {
   pick(names): entry {
     if checker.entry_role(entry) == "Excluded" {
       if (checker.entry_type(entry) == "base") or (checker.entry_type(entry) == "std") {
@@ -1097,7 +1165,7 @@ func checker.base_excluded_library(names, symbol) {
   return NONE
 }
 
-func checker.excluded_library_for_symbol(names, symbol) {
+func anys VTime checker.excluded_library_for_symbol(anys VTime names, anys VTime symbol) {
   pick(names): entry {
     if checker.entry_role(entry) == "Excluded" {
       if checker.entry_name(entry) == symbol {
@@ -1109,7 +1177,7 @@ func checker.excluded_library_for_symbol(names, symbol) {
   return NONE
 }
 
-func checker.require_base_symbol(names, symbol) {
+func anys VTime checker.require_base_symbol(anys VTime names, anys VTime symbol) {
   VTime library = checker.base_excluded_library(names, symbol)
 
   if library != NONE {
@@ -1119,7 +1187,7 @@ func checker.require_base_symbol(names, symbol) {
   return checker.ok(names)
 }
 
-func checker.namespace_is_open(names, namespace_name) {
+func anys VTime checker.namespace_is_open(anys VTime names, anys VTime namespace_name) {
   pick(names): entry {
     if checker.entry_role(entry) == "Namespace" {
       if checker.entry_name(entry) == namespace_name {
@@ -1131,11 +1199,11 @@ func checker.namespace_is_open(names, namespace_name) {
   return false
 }
 
-func checker.strict_std_enabled(names) {
+func anys VTime checker.strict_std_enabled(anys VTime names) {
   return checker.find_name(names, "@strict_std") != NONE
 }
 
-func checker.canonical_qualified_call(name) {
+func anys VTime checker.canonical_qualified_call(anys VTime name) {
   if name == "std::main" {
     return name
   }
@@ -1153,7 +1221,7 @@ func checker.canonical_qualified_call(name) {
   return join([get(parts, 0), ".", get(parts, 1)], "")
 }
 
-func checker.resolve_call_name(names, name) {
+func anys VTime checker.resolve_call_name(anys VTime names, anys VTime name) {
   if contains(name, "::") {
     return [checker.STATUS_OK, checker.canonical_qualified_call(name)]
   }
@@ -1203,7 +1271,7 @@ func checker.resolve_call_name(names, name) {
   return [checker.STATUS_OK, name]
 }
 
-func checker.decl_value_type(typ) {
+func anys VTime checker.decl_value_type(anys VTime typ) {
   if contains(typ, "Float") {
     return "Float"
   }
@@ -1231,7 +1299,7 @@ func checker.decl_value_type(typ) {
   return "VTime"
 }
 
-func checker.entry_value_type(entry) {
+func anys VTime checker.entry_value_type(anys VTime entry) {
   VTime role = checker.entry_role(entry)
 
   if role == "Absolute" {
@@ -1242,17 +1310,21 @@ func checker.entry_value_type(entry) {
     return "List"
   }
 
+  if role == "Func" {
+    return checker.contract_type(get(checker.entry_func_contract(entry), 0))
+  }
+
   return "VTime"
 }
 
-func checker.call_result_type(name, args, names) {
+func anys VTime checker.call_result_type(anys VTime name, anys VTime args, anys VTime names) {
   name = checker.canonical_qualified_call(name)
   VTime runtime_name = checker.memory_runtime_name(name)
 
   if (runtime_name == "raw_malloc") or (runtime_name == "raw_load") {
     return "List"
   }
-  if (runtime_name == "raw_mark") or (runtime_name == "raw_write") {
+  if ((runtime_name == "raw_mark") or (runtime_name == "raw_write")) or (runtime_name == "raw_write_le") {
     return "Bool"
   }
   if runtime_name == "raw_scope_enter" {
@@ -1285,10 +1357,19 @@ func checker.call_result_type(name, args, names) {
   if name == "now_utc" {
     return "List"
   }
+  if name == "fs_read" {
+    return "Str"
+  }
+  if name == "fs_read_bytes" {
+    return "Bytes"
+  }
+  if (((((name == "fs_write") or (name == "fs_append")) or (name == "fs_write_bytes")) or (name == "fs_exists")) or (name == "fs_remove")) {
+    return "Bool"
+  }
   if (((name == "sha1") or (name == "sha256")) or (name == "sha512")) or (name == "sha3_384") {
     return "Bytes"
   }
-  if (((((((name == "windows_available") or (name == "windows_close_library")) or (name == "windows_show_window")) or (name == "windows_destroy_window")) or (name == "windows_pump_messages")) or ((name == "windows_set_window_text") or (name == "windows_move_window"))) or ((name == "windows_set_selection") or (name == "windows_replace_selection"))) or (name == "windows_set_text_color") {
+  if ((((((((name == "windows_available") or (name == "windows_close_library")) or (name == "windows_retire_handle")) or (name == "windows_show_window")) or (name == "windows_destroy_window")) or (name == "windows_pump_messages")) or ((name == "windows_set_window_text") or (name == "windows_move_window"))) or ((name == "windows_set_selection") or (name == "windows_replace_selection"))) or (name == "windows_set_text_color") {
     return "Bool"
   }
   if ((((((name == "windows_get_procedure") or (name == "windows_create_callback")) or (name == "windows_selection")) or (name == "windows_run_process")) or (name == "windows_poll_process")) or (name == "windows_wait_process")) or (name == "windows_terminate_process") {
@@ -1412,10 +1493,15 @@ func checker.call_result_type(name, args, names) {
     }
   }
 
+  VTime function_entry = checker.find_function(names, name)
+  if function_entry != NONE {
+    return checker.contract_type(get(checker.entry_func_contract(function_entry), 0))
+  }
+
   return "VTime"
 }
 
-func checker.expr_type(expression, names) {
+func anys VTime checker.expr_type(anys VTime expression, anys VTime names) {
   VTime kind = parser.expr_kind(expression)
 
   if kind == parser.EXPR_INT {
@@ -1491,6 +1577,9 @@ func checker.expr_type(expression, names) {
   }
 
   if kind == parser.EXPR_UNARY {
+    if get(expression, 1) == "^" {
+      return "VTime"
+    }
     if get(expression, 1) == "not" {
       return "Bool"
     }
@@ -1547,6 +1636,12 @@ func checker.expr_type(expression, names) {
         }
       }
 
+      if right_type == "Float" {
+        if (left_type == "Int") or (left_type == "Float") {
+          return "Float"
+        }
+      }
+
       return "VTime"
     }
 
@@ -1570,7 +1665,7 @@ func checker.expr_type(expression, names) {
   return "VTime"
 }
 
-func checker.expr_int_literal(expression) {
+func anys VTime checker.expr_int_literal(anys VTime expression) {
   VTime kind = parser.expr_kind(expression)
 
   if kind == parser.EXPR_INT {
@@ -1587,7 +1682,7 @@ func checker.expr_int_literal(expression) {
   return NONE
 }
 
-func checker.match_number(expression) {
+func anys VTime checker.match_number(anys VTime expression) {
   VTime kind = parser.expr_kind(expression)
 
   if kind == parser.EXPR_INT {
@@ -1601,7 +1696,7 @@ func checker.match_number(expression) {
   return []
 }
 
-func checker.match_number_in_range(value, start, end) {
+func anys VTime checker.match_number_in_range(anys VTime value, anys VTime start, anys VTime end) {
   if len(value) == 0 {
     return false
   }
@@ -1620,7 +1715,7 @@ func checker.match_number_in_range(value, start, end) {
   return (get(start, 1) <= get(value, 1)) and (get(value, 1) <= get(end, 1))
 }
 
-func checker.match_range_is_empty(pattern) {
+func anys VTime checker.match_range_is_empty(anys VTime pattern) {
   VTime start = checker.match_number(get(pattern, 1))
   VTime end = checker.match_number(get(pattern, 2))
 
@@ -1636,7 +1731,7 @@ func checker.match_range_is_empty(pattern) {
   return get(start, 1) > get(end, 1)
 }
 
-func checker.match_patterns_overlap(left, right) {
+func anys VTime checker.match_patterns_overlap(anys VTime left, anys VTime right) {
   if left == right {
     return true
   }
@@ -1689,7 +1784,7 @@ func checker.match_patterns_overlap(left, right) {
   return false
 }
 
-func checker.max_expr_protection(expressions, names) {
+func anys VTime checker.max_expr_protection(anys VTime expressions, anys VTime names) {
   VTime protection = "AV"
 
   pick(expressions): expression {
@@ -1699,7 +1794,7 @@ func checker.max_expr_protection(expressions, names) {
   return protection
 }
 
-func checker.call_result_protection(name, args, names) {
+func anys VTime checker.call_result_protection(anys VTime name, anys VTime args, anys VTime names) {
   name = checker.canonical_qualified_call(name)
 
   if name == "add" {
@@ -1707,7 +1802,7 @@ func checker.call_result_protection(name, args, names) {
   }
 
   if name == "get" {
-    return checker.expr_protection(get(args, 0), names)
+    return checker.max_expr_protection(args, names)
   }
 
   if name == "pop" {
@@ -1750,10 +1845,14 @@ func checker.call_result_protection(name, args, names) {
     return checker.expr_protection(get(args, 0), names)
   }
 
+  if checker.find_function(names, name) != NONE {
+    return checker.max_expr_protection(args, names)
+  }
+
   return checker.max_expr_protection(args, names)
 }
 
-func checker.expr_protection(expression, names) {
+func anys VTime checker.expr_protection(anys VTime expression, anys VTime names) {
   VTime kind = parser.expr_kind(expression)
 
   if kind == parser.EXPR_SECRET_INPUT {
@@ -1818,11 +1917,11 @@ func checker.expr_protection(expression, names) {
   return "AV"
 }
 
-func checker.protection_downgrade(names, name, source, target) {
+func anys VTime checker.protection_downgrade(anys VTime names, anys VTime name, anys VTime source, anys VTime target) {
   return checker.fail(names, join(["protection downgrade `", name, "`: source ", source, ", target ", target], ""))
 }
 
-func checker.validate_tag_protection(expression, names) {
+func anys VTime checker.validate_tag_protection(anys VTime expression, anys VTime names) {
   VTime source = checker.expr_protection(get(expression, 1), names)
   VTime target = get(expression, 2)
 
@@ -1833,7 +1932,7 @@ func checker.validate_tag_protection(expression, names) {
   return checker.protection_downgrade(names, "list element", source, target)
 }
 
-func checker.validate_decl_protection(node, names) {
+func anys VTime checker.validate_decl_protection(anys VTime node, anys VTime names) {
   VTime name = get(node, 2)
   VTime expression = get(node, 3)
   VTime kind = parser.expr_kind(expression)
@@ -1864,7 +1963,7 @@ func checker.validate_decl_protection(node, names) {
   return checker.ok(names)
 }
 
-func checker.validate_assignment_protection(node, names) {
+func anys VTime checker.validate_assignment_protection(anys VTime node, anys VTime names) {
   VTime name = get(node, 1)
   VTime op = get(node, 2)
   VTime entry = checker.find_name(names, name)
@@ -1892,7 +1991,7 @@ func checker.validate_assignment_protection(node, names) {
   return checker.ok(names)
 }
 
-func checker.validate_public_expression(expression, names, channel) {
+func anys VTime checker.validate_public_expression(anys VTime expression, anys VTime names, anys VTime channel) {
   if expression == NONE {
     return checker.ok(names)
   }
@@ -1904,7 +2003,7 @@ func checker.validate_public_expression(expression, names, channel) {
   return checker.fail(names, join(["secret expression denied `", channel, "`"], ""))
 }
 
-func checker.validate_public_expressions(expressions, names, channel) {
+func anys VTime checker.validate_public_expressions(anys VTime expressions, anys VTime names, anys VTime channel) {
   pick(expressions): expression {
     VTime state = checker.validate_public_expression(expression, names, channel)
     if get(state, 0) != checker.STATUS_OK {
@@ -1914,7 +2013,11 @@ func checker.validate_public_expressions(expressions, names, channel) {
   return checker.ok(names)
 }
 
-func checker.type_allows(actual, expected) {
+func anys VTime checker.type_allows(anys VTime actual, anys VTime expected) {
+  if expected == "VTime" {
+    return true
+  }
+
   if actual == "VTime" {
     return true
   }
@@ -1922,7 +2025,7 @@ func checker.type_allows(actual, expected) {
   return actual == expected
 }
 
-func checker.type_is_dynamic(actual) {
+func anys VTime checker.type_is_dynamic(anys VTime actual) {
   if actual == "VTime" {
     return true
   }
@@ -1938,7 +2041,7 @@ func checker.type_is_dynamic(actual) {
   return actual == "SecretInput"
 }
 
-func checker.type_is_assignable(actual, expected) {
+func anys VTime checker.type_is_assignable(anys VTime actual, anys VTime expected) {
   if checker.type_is_dynamic(actual) {
     return true
   }
@@ -1946,11 +2049,11 @@ func checker.type_is_assignable(actual, expected) {
   return actual == expected
 }
 
-func checker.type_mismatch(names, name, expected, actual) {
+func anys VTime checker.type_mismatch(anys VTime names, anys VTime name, anys VTime expected, anys VTime actual) {
   return checker.fail(names, join(["type mismatch `", name, "`: expected ", expected, ", got ", actual], ""))
 }
 
-func checker.validate_decl_type(node, names) {
+func anys VTime checker.validate_decl_type(anys VTime node, anys VTime names) {
   VTime name = get(node, 2)
   VTime expected = checker.decl_value_type(get(node, 1))
   VTime actual = checker.expr_type(get(node, 3), names)
@@ -1962,7 +2065,7 @@ func checker.validate_decl_type(node, names) {
   return checker.type_mismatch(names, name, expected, actual)
 }
 
-func checker.validate_assignment_type(node, names) {
+func anys VTime checker.validate_assignment_type(anys VTime node, anys VTime names) {
   VTime name = get(node, 1)
   VTime entry = checker.find_name(names, name)
 
@@ -1980,7 +2083,7 @@ func checker.validate_assignment_type(node, names) {
   return checker.type_mismatch(names, name, expected, actual)
 }
 
-func checker.type_is_pickable(actual) {
+func anys VTime checker.type_is_pickable(anys VTime actual) {
   if actual == "VTime" {
     return true
   }
@@ -1996,7 +2099,7 @@ func checker.type_is_pickable(actual) {
   return actual == "List"
 }
 
-func checker.type_is_numeric(actual) {
+func anys VTime checker.type_is_numeric(anys VTime actual) {
   if actual == "VTime" {
     return true
   }
@@ -2008,7 +2111,7 @@ func checker.type_is_numeric(actual) {
   return actual == "Float"
 }
 
-func checker.binary_is_arithmetic(op) {
+func anys VTime checker.binary_is_arithmetic(anys VTime op) {
   if op == "+" {
     return true
   }
@@ -2028,11 +2131,11 @@ func checker.binary_is_arithmetic(op) {
   return op == "%"
 }
 
-func checker.binary_is_power(op) {
+func anys VTime checker.binary_is_power(anys VTime op) {
   return op == "**"
 }
 
-func checker.binary_is_equality(op) {
+func anys VTime checker.binary_is_equality(anys VTime op) {
   if op == "==" {
     return true
   }
@@ -2040,7 +2143,7 @@ func checker.binary_is_equality(op) {
   return op == "!="
 }
 
-func checker.binary_is_ordered(op) {
+func anys VTime checker.binary_is_ordered(anys VTime op) {
   if op == ">" {
     return true
   }
@@ -2056,7 +2159,7 @@ func checker.binary_is_ordered(op) {
   return op == "<="
 }
 
-func checker.binary_is_logical(op) {
+func anys VTime checker.binary_is_logical(anys VTime op) {
   if op == "and" {
     return true
   }
@@ -2064,9 +2167,15 @@ func checker.binary_is_logical(op) {
   return op == "or"
 }
 
-func checker.validate_unary_operand_types(expression, names) {
+func anys VTime checker.validate_unary_operand_types(anys VTime expression, anys VTime names) {
   VTime op = get(expression, 1)
   VTime actual = checker.expr_type(get(expression, 2), names)
+
+  if op == "^" {
+    if checker.type_allows(actual, "Int") {
+      return checker.ok(names)
+    }
+  }
 
   if op == "-" {
     if checker.type_is_numeric(actual) {
@@ -2083,7 +2192,7 @@ func checker.validate_unary_operand_types(expression, names) {
   return checker.fail(names, join(["invalid unary operation for ", actual], ""))
 }
 
-func checker.validate_binary_operand_types(expression, names) {
+func anys VTime checker.validate_binary_operand_types(anys VTime expression, anys VTime names) {
   VTime op = get(expression, 1)
   VTime left = checker.expr_type(get(expression, 2), names)
   VTime right = checker.expr_type(get(expression, 3), names)
@@ -2111,7 +2220,7 @@ func checker.validate_binary_operand_types(expression, names) {
   }
 
   if checker.binary_is_power(op) {
-    if right == "Int" {
+    if (right == "Int") or (right == "Float") {
       if left == "Int" {
         return checker.ok(names)
       }
@@ -2121,7 +2230,7 @@ func checker.validate_binary_operand_types(expression, names) {
       }
     }
 
-    return checker.fail(names, join(["power requires Int/Float base and Int exponent, got ", left, " and ", right], ""))
+    return checker.fail(names, join(["power requires Int/Float base and exponent, got ", left, " and ", right], ""))
   }
 
   if checker.binary_is_equality(op) {
@@ -2167,7 +2276,7 @@ func checker.validate_binary_operand_types(expression, names) {
   return checker.fail(names, join(["unknown binary operator `", op, "`"], ""))
 }
 
-func checker.validate_index_operand_types(expression, names) {
+func anys VTime checker.validate_index_operand_types(anys VTime expression, anys VTime names) {
   VTime target = checker.expr_type(get(expression, 1), names)
 
   if checker.type_is_pickable(target) != true {
@@ -2183,7 +2292,7 @@ func checker.validate_index_operand_types(expression, names) {
   return checker.ok(names)
 }
 
-func checker.validate_slice_target_type(expression, names) {
+func anys VTime checker.validate_slice_target_type(anys VTime expression, anys VTime names) {
   VTime target = checker.expr_type(get(expression, 1), names)
 
   if checker.type_is_pickable(target) {
@@ -2193,7 +2302,7 @@ func checker.validate_slice_target_type(expression, names) {
   return checker.fail(names, join(["slice requires Str, Bytes, List, or VTime, got ", target], ""))
 }
 
-func checker.validate_slice_bound_type(bound, names) {
+func anys VTime checker.validate_slice_bound_type(anys VTime bound, anys VTime names) {
   VTime actual = checker.expr_type(bound, names)
 
   if checker.type_allows(actual, "Int") {
@@ -2203,7 +2312,7 @@ func checker.validate_slice_bound_type(bound, names) {
   return checker.fail(names, join(["slice bounds must be Int or VTime, got ", actual], ""))
 }
 
-func checker.validate_condition_type(expression, names) {
+func anys VTime checker.validate_condition_type(anys VTime expression, anys VTime names) {
   VTime actual = checker.expr_type(expression, names)
 
   if checker.type_allows(actual, "Bool") {
@@ -2213,7 +2322,7 @@ func checker.validate_condition_type(expression, names) {
   return checker.type_mismatch(names, "condition", "Bool", actual)
 }
 
-func checker.validate_pick_type(expression, names) {
+func anys VTime checker.validate_pick_type(anys VTime expression, anys VTime names) {
   VTime actual = checker.expr_type(expression, names)
 
   if checker.type_is_pickable(actual) {
@@ -2223,7 +2332,7 @@ func checker.validate_pick_type(expression, names) {
   return checker.fail(names, join(["pick requires Str, Bytes, List, or VTime, got ", actual], ""))
 }
 
-func checker.validate_named_list_target(expression, names, operation) {
+func anys VTime checker.validate_named_list_target(anys VTime expression, anys VTime names, anys VTime operation) {
   if parser.expr_kind(expression) != parser.EXPR_VAR {
     return checker.fail(names, join([operation, " requires a named List or VTime target"], ""))
   }
@@ -2245,7 +2354,7 @@ func checker.validate_named_list_target(expression, names, operation) {
   return checker.fail(names, join([operation, " requires a named List or VTime target"], ""))
 }
 
-func checker.validate_builtin_argument_types(expression, names) {
+func anys VTime checker.validate_builtin_argument_types(anys VTime expression, anys VTime names) {
   VTime name = checker.canonical_qualified_call(get(expression, 1))
   name = checker.memory_runtime_name(name)
 
@@ -2302,6 +2411,12 @@ func checker.validate_builtin_argument_types(expression, names) {
     }
     return checker.fail(names, "memory::write(pointer, offset, value) requires Int offset and Bytes")
   }
+  if name == "raw_write_le" {
+    if ((checker.type_allows(checker.expr_type(get(args, 1), names), "Int")) and (checker.type_allows(checker.expr_type(get(args, 2), names), "Int"))) and (checker.type_allows(checker.expr_type(get(args, 3), names), "Int")) {
+      return checker.validate_public_expressions(args, names, "memory::write_le")
+    }
+    return checker.fail(names, "memory::write_le(pointer, offset, value, width) requires Int offset, value, and width")
+  }
   if name == "raw_call" {
     if checker.type_allows(checker.expr_type(get(args, 1), names), "List") {
       return checker.validate_public_expressions(args, names, "memory::call")
@@ -2344,6 +2459,24 @@ func checker.validate_builtin_argument_types(expression, names) {
   }
   if name == "now_utc" {
     return checker.ok(names)
+  }
+  if (((name == "fs_read") or (name == "fs_read_bytes")) or (name == "fs_exists")) or (name == "fs_remove") {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Str") {
+      return checker.validate_public_expression(get(args, 0), names, "fs path")
+    }
+    return checker.fail(names, join([name, "(path) requires Str"], ""))
+  }
+  if ((name == "fs_write") or (name == "fs_append")) {
+    if (checker.type_allows(checker.expr_type(get(args, 0), names), "Str")) and (checker.type_allows(checker.expr_type(get(args, 1), names), "Str")) {
+      return checker.validate_public_expressions(args, names, name)
+    }
+    return checker.fail(names, join([name, "(path, text) requires Str and Str"], ""))
+  }
+  if name == "fs_write_bytes" {
+    if (checker.type_allows(checker.expr_type(get(args, 0), names), "Str")) and (checker.type_allows(checker.expr_type(get(args, 1), names), "Bytes")) {
+      return checker.validate_public_expressions(args, names, name)
+    }
+    return checker.fail(names, "fs_write_bytes(path, value) requires Str and Bytes")
   }
   if (((name == "sha1") or (name == "sha256")) or (name == "sha512")) or (name == "sha3_384") {
     if checker.type_allows(checker.expr_type(get(args, 0), names), "Bytes") {
@@ -2388,6 +2521,9 @@ func checker.validate_builtin_argument_types(expression, names) {
       return checker.validate_public_expression(get(args, 0), names, "windows::close_library")
     }
     return checker.fail(names, "windows::close_library(library) requires Int")
+  }
+  if name == "windows_retire_handle" {
+    return checker.validate_public_expression(get(args, 0), names, "windows::retire_handle")
   }
   if name == "windows_utf16" {
     if checker.type_allows(checker.expr_type(get(args, 0), names), "Str") {
@@ -2779,6 +2915,13 @@ func checker.validate_builtin_argument_types(expression, names) {
 
   VTime second_type = checker.expr_type(get(args, 1), names)
 
+  if name == "del" {
+    if (checker.type_allows(first_type, "List")) and (checker.type_allows(second_type, "Int")) {
+      return checker.validate_named_list_target(get(args, 0), names, "del(list, index)")
+    }
+    return checker.fail(names, "del(list, index) requires List and Int")
+  }
+
   if name == "set" {
     if (checker.type_allows(first_type, "List")) and (checker.type_allows(second_type, "Int")) {
       return checker.validate_named_list_target(get(args, 0), names, "set(list, index, value)")
@@ -2820,19 +2963,38 @@ func checker.validate_builtin_argument_types(expression, names) {
   }
 
   if name == "pow" {
-    if (checker.type_is_numeric(first_type)) and (checker.type_allows(second_type, "Int")) {
+    if (checker.type_is_numeric(first_type)) and (checker.type_is_numeric(second_type)) {
       return checker.ok(names)
     }
 
-    return checker.fail(names, "pow(base, exponent) requires Int/Float and Int")
+    return checker.fail(names, "pow(base, exponent) requires Int/Float values")
   }
 
   return checker.ok(names)
 }
 
-func checker.validate_call_target(expression, names) {
+func anys VTime checker.validate_call_target(anys VTime expression, anys VTime names) {
   VTime name = get(expression, 1)
   VTime args = get(expression, 2)
+
+  if name == "__apl_unpack_target_without_signature" {
+    return checker.fail(names, "unpack Arg target has no parameter-name signature; rebuild its module")
+  }
+  if name == "__apl_unpack_argument_names_do_not_match" {
+    return checker.fail(names, "unpack Arg names must exactly match the target parameters")
+  }
+  if name == "__apl_unpack_missing_argument" {
+    return checker.fail(names, "unpack Arg is missing a target parameter")
+  }
+  if name == "__apl_unpack_must_be_the_only_argument" {
+    return checker.fail(names, "$value must be the only argument of an unpacked call")
+  }
+  if name == "__apl_unpack_must_be_a_call_argument" {
+    return checker.fail(names, "$value is valid only as the sole argument of a call")
+  }
+  if name == "__apl_unpack_invalid_value" {
+    return checker.fail(names, "$ expects a struct with unpack Arg")
+  }
   VTime resolved = checker.resolve_call_name(names, name)
 
   if get(resolved, 0) != checker.STATUS_OK {
@@ -2855,7 +3017,7 @@ func checker.validate_call_target(expression, names) {
         return checker.fail(names, "raw-memory operations require include >> raw_memory")
       }
     }
-    if len(args) != builtin_arity {
+    if (len(args) != builtin_arity) and (((name == "get") and (len(args) == 3)) == false) {
       return checker.fail(names, join(["wrong argument count `", name, "`"], ""))
     }
 
@@ -2882,6 +3044,37 @@ func checker.validate_call_target(expression, names) {
     return checker.fail(names, join(["wrong argument count `", name, "`"], ""))
   }
 
+  VTime function_contract = checker.entry_func_contract(entry)
+  VTime parameter_contracts = get(function_contract, 1)
+  VTime index = 0
+  while (index < len(args)) (-1) {
+    VTime parameter_contract = get(parameter_contracts, index)
+    VTime expected_type = checker.contract_type(parameter_contract)
+    VTime expected_protection = checker.contract_protection(parameter_contract)
+    VTime actual_type = checker.expr_type(get(args, index), names)
+    VTime actual_protection = checker.expr_protection(get(args, index), names)
+    if checker.type_allows(actual_type, expected_type) != true {
+      return checker.type_mismatch(names, join([name, " argument ", str(index + 1)], ""), expected_type, actual_type)
+    }
+    if (expected_protection != "anys") and (actual_protection != expected_protection) {
+      return checker.fail(names, join(["protection mismatch `", name, "` argument ", str(index + 1), ": expected ", expected_protection, ", got ", actual_protection], ""))
+    }
+    index += 1
+  }
+
+  # Module artifacts from older toolchains may not retain exact parameter
+  # contracts.  Filesystem effects remain a hard public boundary regardless.
+  if (((name == "fs.write") or (name == "fs.append")) or (name == "fs.write_bytes")) {
+    if checker.max_expr_protection(args, names) != "AV" {
+      return checker.fail(names, join(["secret expression denied `", name, "`"], ""))
+    }
+  }
+  if (((name == "fs.read") or (name == "fs.read_bytes")) or ((name == "fs.exists") or (name == "fs.remove"))) {
+    if checker.max_expr_protection(args, names) != "AV" {
+      return checker.fail(names, join(["secret expression denied `", name, "`"], ""))
+    }
+  }
+
   if name == "con.print" {
     if checker.max_expr_protection(args, names) != "AV" {
       return checker.fail(names, "secret expression denied `con::print`")
@@ -2897,7 +3090,7 @@ func checker.validate_call_target(expression, names) {
   return checker.ok(names)
 }
 
-func checker.validate_assignment_target(node, names) {
+func anys VTime checker.validate_assignment_target(anys VTime node, anys VTime names) {
   VTime name = get(node, 1)
   VTime op = get(node, 2)
   VTime entry = checker.find_name(names, name)
@@ -2937,7 +3130,7 @@ func checker.validate_assignment_target(node, names) {
   return checker.fail(names, join(["invalid compound assignment target `", name, "`"], ""))
 }
 
-func checker.validate_secretup_target(node, names) {
+func anys VTime checker.validate_secretup_target(anys VTime node, anys VTime names) {
   VTime name = get(node, 1)
   VTime entry = checker.find_name(names, name)
 
@@ -2962,7 +3155,7 @@ func checker.validate_secretup_target(node, names) {
   return checker.ok(checker.update_name_protection(names, name, "ASV"))
 }
 
-func checker.validate_info_target(names, name) {
+func anys VTime checker.validate_info_target(anys VTime names, anys VTime name) {
   VTime entry = checker.find_name(names, name)
 
   if entry == NONE {
@@ -2980,7 +3173,7 @@ func checker.validate_info_target(names, name) {
   return checker.ok(names)
 }
 
-func checker.validate_info_assignment(node, names) {
+func anys VTime checker.validate_info_assignment(anys VTime node, anys VTime names) {
   VTime type_state = checker.validate_info_target(names, get(node, 1))
 
   if get(type_state, 0) != checker.STATUS_OK {
@@ -3007,7 +3200,7 @@ func checker.validate_info_assignment(node, names) {
   return checker.ok(names)
 }
 
-func checker.apply_mutating_call_protection(expression, names) {
+func anys VTime checker.apply_mutating_call_protection(anys VTime expression, anys VTime names) {
   if parser.expr_kind(expression) != parser.EXPR_CALL {
     return checker.ok(names)
   }
@@ -3053,7 +3246,7 @@ func checker.apply_mutating_call_protection(expression, names) {
   return checker.ok(checker.update_name_protection(names, name, protection))
 }
 
-func checker.validate_expr(expression, names) {
+func anys VTime checker.validate_expr(anys VTime expression, anys VTime names) {
   VTime kind = parser.expr_kind(expression)
 
   if kind == parser.EXPR_ERROR {
@@ -3271,7 +3464,7 @@ func checker.validate_expr(expression, names) {
   return checker.ok(names)
 }
 
-func checker.validate_optional_expr(expression, names) {
+func anys VTime checker.validate_optional_expr(anys VTime expression, anys VTime names) {
   if expression == NONE {
     return checker.ok(names)
   }
@@ -3279,7 +3472,7 @@ func checker.validate_optional_expr(expression, names) {
   return checker.validate_expr(expression, names)
 }
 
-func checker.validate_main_return_types(statements, names) {
+func anys VTime checker.validate_main_return_types(anys VTime statements, anys VTime names) {
   pick(statements): statement {
     VTime kind = parser.node_kind(statement)
 
@@ -3353,7 +3546,69 @@ func checker.validate_main_return_types(statements, names) {
   return checker.ok(names)
 }
 
-func checker.validate_statement(node, names, allow_predeclared_func, in_function, loop_depth) {
+func anys VTime checker.validate_function_return_types(anys VTime statements, anys VTime names, anys VTime contract) {
+  pick(statements): statement {
+    VTime kind = parser.node_kind(statement)
+    if kind == parser.NODE_RETURN {
+      VTime expression = get(statement, 1)
+      VTime expected_type = checker.contract_type(contract)
+      VTime expected_protection = checker.contract_protection(contract)
+      VTime actual_type = checker.expr_type(expression, names)
+      VTime actual_protection = checker.expr_protection(expression, names)
+      if checker.type_allows(actual_type, expected_type) != true {
+        return checker.type_mismatch(names, "function return", expected_type, actual_type)
+      }
+      if (expected_protection != "anys") and (actual_protection != expected_protection) {
+        return checker.fail(names, join(["return protection mismatch: expected ", expected_protection, ", got ", actual_protection], ""))
+      }
+    }
+    if kind == parser.NODE_IF {
+      VTime body_state = checker.validate_function_return_types(get(statement, 2), names, contract)
+      if get(body_state, 0) != checker.STATUS_OK {
+        return body_state
+      }
+      VTime else_state = checker.validate_function_return_types(get(statement, 3), names, contract)
+      if get(else_state, 0) != checker.STATUS_OK {
+        return else_state
+      }
+    }
+    if kind == parser.NODE_WHILE {
+      VTime body_state = checker.validate_function_return_types(get(statement, 3), names, contract)
+      if get(body_state, 0) != checker.STATUS_OK {
+        return body_state
+      }
+      VTime limit_state = checker.validate_function_return_types(get(statement, 4), names, contract)
+      if get(limit_state, 0) != checker.STATUS_OK {
+        return limit_state
+      }
+      VTime else_state = checker.validate_function_return_types(get(statement, 5), names, contract)
+      if get(else_state, 0) != checker.STATUS_OK {
+        return else_state
+      }
+    }
+    if kind == parser.NODE_MATCH {
+      pick(get(statement, 2)): case_entry {
+        VTime case_state = checker.validate_function_return_types(get(case_entry, 1), names, contract)
+        if get(case_state, 0) != checker.STATUS_OK {
+          return case_state
+        }
+      }
+      VTime default_state = checker.validate_function_return_types(get(statement, 3), names, contract)
+      if get(default_state, 0) != checker.STATUS_OK {
+        return default_state
+      }
+    }
+    if kind == parser.NODE_PICK {
+      VTime pick_state = checker.validate_function_return_types(get(statement, 3), names, contract)
+      if get(pick_state, 0) != checker.STATUS_OK {
+        return pick_state
+      }
+    }
+  }
+  return checker.ok(names)
+}
+
+func anys VTime checker.validate_statement(anys VTime node, anys VTime names, anys VTime allow_predeclared_func, anys VTime in_function, anys VTime loop_depth) {
   VTime kind = parser.node_kind(node)
 
   if kind == parser.NODE_ERROR {
@@ -3570,6 +3825,9 @@ func checker.validate_statement(node, names, allow_predeclared_func, in_function
   if kind == parser.NODE_FUNC {
     VTime local_names = names[:]
     VTime params = []
+    VTime return_contract = parser.func_return_contract(node)
+    VTime parameter_contracts = parser.func_param_contracts(node)
+    VTime parameter_index = 0
 
     pick(get(node, 2)): param {
       VTime param_state = checker.validate_name(names, param)
@@ -3583,7 +3841,12 @@ func checker.validate_statement(node, names, allow_predeclared_func, in_function
       }
 
       add(params, param)
-      local_names = checker.add_name(local_names, param, "VTime", "VTime")
+      VTime parameter_contract = get(parameter_contracts, parameter_index)
+      local_names = checker.add_name_with_protection(local_names, param, "Absolute", checker.contract_decl_type(parameter_contract), checker.contract_protection(parameter_contract))
+      if checker.contract_protection(parameter_contract) == "anys" {
+        local_names = checker.update_name_protection(local_names, param, "AV")
+      }
+      parameter_index += 1
     }
 
     VTime body_state = checker.validate_block(get(node, 3), local_names, false, true, 0)
@@ -3595,6 +3858,11 @@ func checker.validate_statement(node, names, allow_predeclared_func, in_function
     if checker.is_main_implementation(get(node, 1)) {
       VTime return_state = checker.validate_main_return_types(get(node, 3), get(body_state, 1))
 
+      if get(return_state, 0) != checker.STATUS_OK {
+        return return_state
+      }
+    } else {
+      VTime return_state = checker.validate_function_return_types(get(node, 3), get(body_state, 1), return_contract)
       if get(return_state, 0) != checker.STATUS_OK {
         return return_state
       }
@@ -3782,7 +4050,7 @@ func checker.validate_statement(node, names, allow_predeclared_func, in_function
   return checker.ok(names)
 }
 
-func checker.validate_block(statements, names, allow_predeclared_func, in_function, loop_depth) {
+func anys VTime checker.validate_block(anys VTime statements, anys VTime names, anys VTime allow_predeclared_func, anys VTime in_function, anys VTime loop_depth) {
   pick(statements): statement {
     VTime state = checker.validate_statement(statement, names, allow_predeclared_func, in_function, loop_depth)
     names = get(state, 1)
@@ -3795,7 +4063,7 @@ func checker.validate_block(statements, names, allow_predeclared_func, in_functi
   return checker.ok(names)
 }
 
-func checker.collect_function_names(statements, names) {
+func anys VTime checker.collect_function_names(anys VTime statements, anys VTime names) {
   pick(statements): statement {
     if parser.node_kind(statement) == parser.NODE_FUNC {
       VTime name = get(statement, 1)
@@ -3809,14 +4077,15 @@ func checker.collect_function_names(statements, names) {
         return checker.fail_at_node(names, join(["duplicate name `", name, "`"], ""), statement)
       }
 
-      names = checker.add_name(names, name, "Func", len(get(statement, 2)))
+      VTime signature = [parser.func_return_contract(statement), parser.func_param_contracts(statement)]
+      add(names, [name, "Func", len(get(statement, 2)), "AV", NONE, signature, get(statement, 2)])
     }
   }
 
   return checker.ok(names)
 }
 
-func checker.without_named_entries(names, removed_names) {
+func anys VTime checker.without_named_entries(anys VTime names, anys VTime removed_names) {
   VTime result = []
   pick(names): entry {
     if checker.value_exists(removed_names, checker.entry_name(entry)) != true {
@@ -3826,7 +4095,7 @@ func checker.without_named_entries(names, removed_names) {
   return result
 }
 
-func checker.add_external_symbols(names, symbols) {
+func anys VTime checker.add_external_symbols(anys VTime names, anys VTime symbols) {
   pick(symbols): symbol {
     if (get(symbol, 1) == "Class") or (get(symbol, 1) == "Struct") {
       continue
@@ -3842,7 +4111,19 @@ func checker.add_external_symbols(names, symbols) {
       return checker.fail(names, join(["duplicate name `", name, "`"], ""))
     }
 
-    if len(symbol) >= 4 {
+    if get(symbol, 1) == "Func" {
+      VTime generic_params = []
+      VTime generic_index = 0
+      while (generic_index < get(symbol, 2)) (-1) {
+        add(generic_params, ["VTime", "anys"])
+        generic_index += 1
+      }
+      VTime entry = [name, "Func", get(symbol, 2), "AV", NONE, [["VTime", "anys"], generic_params]]
+      if len(symbol) >= 5 {
+        add(entry, get(symbol, 4))
+      }
+      add(names, entry)
+    } else if len(symbol) >= 4 {
       names = checker.add_name_with_protection(names, name, get(symbol, 1), get(symbol, 2), get(symbol, 3))
     } else {
       names = checker.add_name(names, name, get(symbol, 1), get(symbol, 2))
@@ -3852,7 +4133,7 @@ func checker.add_external_symbols(names, symbols) {
   return checker.ok(names)
 }
 
-func checker.class_symbols_for_composition(symbols, libraries, includes, exclusions) {
+func anys VTime checker.class_symbols_for_composition(anys VTime symbols, anys VTime libraries, anys VTime includes, anys VTime exclusions) {
   VTime result = []
 
   pick(symbols): symbol {
@@ -3878,7 +4159,7 @@ func checker.class_symbols_for_composition(symbols, libraries, includes, exclusi
   return result
 }
 
-func checker.class_surfaces(class_symbols) {
+func anys VTime checker.class_surfaces(anys VTime class_symbols) {
   VTime surfaces = []
   pick(class_symbols): symbol {
     add(surfaces, get(symbol, 2))
@@ -3886,7 +4167,7 @@ func checker.class_surfaces(class_symbols) {
   return surfaces
 }
 
-func checker.struct_symbols_for_composition(symbols, libraries, includes, exclusions) {
+func anys VTime checker.struct_symbols_for_composition(anys VTime symbols, anys VTime libraries, anys VTime includes, anys VTime exclusions) {
   VTime result = []
 
   pick(symbols): symbol {
@@ -3912,7 +4193,7 @@ func checker.struct_symbols_for_composition(symbols, libraries, includes, exclus
   return result
 }
 
-func checker.struct_surfaces(struct_symbols) {
+func anys VTime checker.struct_surfaces(anys VTime struct_symbols) {
   VTime surfaces = []
   pick(struct_symbols): symbol {
     add(surfaces, get(symbol, 2))
@@ -3920,7 +4201,34 @@ func checker.struct_surfaces(struct_symbols) {
   return surfaces
 }
 
-func checker.export_symbols(names) {
+func anys VTime checker.function_signatures_for_composition(anys VTime symbols, anys VTime libraries, anys VTime includes, anys VTime exclusions) {
+  VTime result = []
+
+  pick(symbols): symbol {
+    if ((get(symbol, 1) == "Func") and (len(symbol) >= 5)) {
+      if checker.exclusion_exists(exclusions, "base", get(symbol, 0)) != true {
+        add(result, [get(symbol, 0), get(symbol, 4)])
+      }
+    }
+  }
+
+  pick(includes): library_name {
+    if (library_name != "base") and (library_name != "std") {
+      VTime library = checker.library_entry(libraries, library_name)
+      pick(get(library, 1)): symbol {
+        if ((get(symbol, 1) == "Func") and (len(symbol) >= 5)) {
+          if checker.exclusion_exists(exclusions, library_name, get(symbol, 0)) != true {
+            add(result, [get(symbol, 0), get(symbol, 4)])
+          }
+        }
+      }
+    }
+  }
+
+  return result
+}
+
+func anys VTime checker.export_symbols(anys VTime names) {
   VTime symbols = []
 
   pick(names): entry {
@@ -3928,7 +4236,12 @@ func checker.export_symbols(names) {
       if checker.entry_role(entry) != "Excluded" {
         if checker.entry_role(entry) != "Namespace" {
           if checker.entry_role(entry) != "StrictStd" {
-            add(symbols, [checker.entry_name(entry), checker.entry_role(entry), checker.entry_type(entry), checker.entry_protection(entry)])
+            VTime symbol = [checker.entry_name(entry), checker.entry_role(entry), checker.entry_type(entry), checker.entry_protection(entry)]
+            VTime params = checker.entry_func_params(entry)
+            if params != NONE {
+              add(symbol, params)
+            }
+            add(symbols, symbol)
           }
         }
       }
@@ -3938,7 +4251,7 @@ func checker.export_symbols(names) {
   return symbols
 }
 
-func checker.add_library_symbols(names, library, exclusions) {
+func anys VTime checker.add_library_symbols(anys VTime names, anys VTime library, anys VTime exclusions) {
   VTime library_name = get(library, 0)
   VTime included_symbols = []
 
@@ -3953,7 +4266,7 @@ func checker.add_library_symbols(names, library, exclusions) {
   return checker.add_external_symbols(names, included_symbols)
 }
 
-func checker.namespace_symbols(names, namespace_name) {
+func anys VTime checker.namespace_symbols(anys VTime names, anys VTime namespace_name) {
   VTime symbols = []
 
   if (namespace_name == "std") or (namespace_name == "base") {
@@ -3987,7 +4300,7 @@ func checker.namespace_symbols(names, namespace_name) {
   return symbols
 }
 
-func checker.add_namespaces(names, namespaces) {
+func anys VTime checker.add_namespaces(anys VTime names, anys VTime namespaces) {
   VTime seen_symbols = []
 
   pick(namespaces): namespace_name {
@@ -4007,7 +4320,7 @@ func checker.add_namespaces(names, namespaces) {
   return checker.ok(names)
 }
 
-func checker.rewrite_expr(expression, names) {
+func anys VTime checker.rewrite_expr(anys VTime expression, anys VTime names) {
   VTime kind = parser.expr_kind(expression)
 
   if kind == parser.EXPR_CALL {
@@ -4070,7 +4383,7 @@ func checker.rewrite_expr(expression, names) {
   return expression
 }
 
-func checker.rewrite_optional_expr(expression, names) {
+func anys VTime checker.rewrite_optional_expr(anys VTime expression, anys VTime names) {
   if expression == NONE {
     return NONE
   }
@@ -4078,7 +4391,7 @@ func checker.rewrite_optional_expr(expression, names) {
   return checker.rewrite_expr(expression, names)
 }
 
-func checker.rewrite_node(node, names) {
+func anys VTime checker.rewrite_node(anys VTime node, anys VTime names) {
   VTime kind = parser.node_kind(node)
 
   if kind == parser.NODE_DECL {
@@ -4110,7 +4423,7 @@ func checker.rewrite_node(node, names) {
   }
 
   if kind == parser.NODE_FUNC {
-    return [kind, get(node, 1), get(node, 2), checker.rewrite_ast(get(node, 3), names)]
+    return [kind, get(node, 1), get(node, 2), checker.rewrite_ast(get(node, 3), names), parser.func_return_contract(node), parser.func_param_contracts(node)]
   }
 
   if kind == parser.NODE_IF {
@@ -4144,17 +4457,26 @@ func checker.rewrite_node(node, names) {
   return node
 }
 
-func checker.rewrite_ast(statements, names) {
+func anys VTime checker.restore_node_source(anys VTime rewritten, anys VTime original) {
+  VTime token_index = parser.node_token_index(original)
+  if token_index != NONE {
+    add(rewritten, parser.SOURCE_AT)
+    add(rewritten, token_index)
+  }
+  return rewritten
+}
+
+func anys VTime checker.rewrite_ast(anys VTime statements, anys VTime names) {
   VTime rewritten = []
 
   pick(statements): statement {
-    add(rewritten, checker.rewrite_node(statement, names))
+    add(rewritten, checker.restore_node_source(checker.rewrite_node(statement, names), statement))
   }
 
   return rewritten
 }
 
-func checker.block_definitely_returns(statements) {
+func anys VTime checker.block_definitely_returns(anys VTime statements) {
   if len(statements) == 0 {
     return false
   }
@@ -4191,7 +4513,7 @@ func checker.block_definitely_returns(statements) {
   return false
 }
 
-func checker.validate_executable_shape(statements) {
+func anys VTime checker.validate_executable_shape(anys VTime statements) {
   VTime main_count = 0
 
   pick(statements): statement {
@@ -4225,7 +4547,13 @@ func checker.validate_executable_shape(statements) {
   return checker.ok([])
 }
 
-func checker.validate_report_with_library_symbols_mode(statements, symbols, libraries, strict_executable) {
+func anys VTime checker.validate_report_with_library_symbols_mode(anys VTime statements, anys VTime symbols, anys VTime libraries, anys VTime strict_executable) {
+  VTime dll_report = dlllower.lower(statements)
+  if get(dll_report, 0) != true {
+    return checker.failure_report(checker.fail_at_node([], get(dll_report, 1), get(dll_report, 2)))
+  }
+  statements = get(dll_report, 1)
+
   VTime composition = checker.collect_composition_with_libraries(statements, libraries)
 
   if get(composition, 0) != checker.STATUS_OK {
@@ -4241,7 +4569,8 @@ func checker.validate_report_with_library_symbols_mode(statements, symbols, libr
   checked_statements = get(raw_report, 1)
 
   VTime imported_struct_symbols = checker.struct_symbols_for_composition(symbols, libraries, get(composition, 2), get(composition, 3))
-  VTime struct_report = structlower.lower(checked_statements, checker.struct_surfaces(imported_struct_symbols))
+  VTime imported_calls = checker.function_signatures_for_composition(symbols, libraries, get(composition, 2), get(composition, 3))
+  VTime struct_report = structlower.lower(checked_statements, checker.struct_surfaces(imported_struct_symbols), imported_calls)
   if get(struct_report, 0) != true {
     return checker.failure_report(checker.fail_at_node([], get(struct_report, 1), get(struct_report, 2)))
   }
@@ -4338,15 +4667,15 @@ func checker.validate_report_with_library_symbols_mode(statements, symbols, libr
   return [checker.STATUS_OK, checker.rewrite_ast(checked_statements, get(state, 1)), exported_symbols, get(composition, 2), get(composition, 3), get(composition, 4), local_class_symbols]
 }
 
-func checker.validate_report_with_library_symbols(statements, symbols, libraries) {
+func anys VTime checker.validate_report_with_library_symbols(anys VTime statements, anys VTime symbols, anys VTime libraries) {
   return checker.validate_report_with_library_symbols_mode(statements, symbols, libraries, checker.statements_have_main(statements))
 }
 
-func checker.validate_executable_report_with_library_symbols(statements, symbols, libraries) {
+func anys VTime checker.validate_executable_report_with_library_symbols(anys VTime statements, anys VTime symbols, anys VTime libraries) {
   return checker.validate_report_with_library_symbols_mode(statements, symbols, libraries, true)
 }
 
-func checker.statements_have_main(statements) {
+func anys VTime checker.statements_have_main(anys VTime statements) {
   pick(statements): statement {
     if parser.node_kind(statement) == parser.NODE_FUNC {
       if get(statement, 1) == "std::main" {
@@ -4358,11 +4687,11 @@ func checker.statements_have_main(statements) {
   return false
 }
 
-func checker.validate_report_with_symbols(statements, symbols) {
+func anys VTime checker.validate_report_with_symbols(anys VTime statements, anys VTime symbols) {
   return checker.validate_report_with_library_symbols(statements, symbols, [])
 }
 
-func checker.validate_report_with_functions(statements, function_names, arities) {
+func anys VTime checker.validate_report_with_functions(anys VTime statements, anys VTime function_names, anys VTime arities) {
   if len(function_names) != len(arities) {
     return [checker.STATUS_FAIL, "external function table shape mismatch"]
   }
@@ -4378,6 +4707,6 @@ func checker.validate_report_with_functions(statements, function_names, arities)
   return checker.validate_report_with_symbols(statements, symbols)
 }
 
-func checker.validate_report(statements) {
+func anys VTime checker.validate_report(anys VTime statements) {
   return checker.validate_report_with_symbols(statements, [])
 }

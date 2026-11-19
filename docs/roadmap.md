@@ -79,6 +79,14 @@ filesystem, path, system, wall-clock time, text, formatting, containers,
 higher-level allocators, networking, foreign interfaces, build/packaging,
 lightweight safe threads, and the Linux system module.
 
+The lightweight `threads` package is deliberately scheduled after the Windows
+and Linux system libraries. It is a large concurrency layer rather than an
+early core-language addition. Its accepted design uses M:N virtual threads,
+exclusive state-owning stations, a statically checked directed movement graph,
+FIFO admission, guarded entry, private initialized thread state, and explicit
+snapshot or ownership transfer. The full planned contract is recorded in
+`docs/threads.md`.
+
 ## Data And Object Facilities
 
 Classes are implemented as identity-bearing reference objects with explicit

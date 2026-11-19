@@ -5,7 +5,7 @@ AVStr classes._magic = "APL_CLASS_1"
 AVInt classes._next_id = 1
 List classes._objects = []
 
-func classes._handle_id(value) {
+func anys VTime classes._handle_id(anys VTime value) {
   if std::len(value) != 2 {
     return NONE
   }
@@ -15,7 +15,7 @@ func classes._handle_id(value) {
   return std::int(std::get(value, 1))
 }
 
-func classes._record_index(value) {
+func anys VTime classes._record_index(anys VTime value) {
   VTime requested = classes._handle_id(value)
   if requested == NONE {
     return NONE
@@ -32,7 +32,7 @@ func classes._record_index(value) {
   return NONE
 }
 
-func classes._field_index(record, field) {
+func anys VTime classes._field_index(anys VTime record, anys VTime field) {
   VTime names = std::get(record, 3)
   VTime index = 0
   while (index < std::len(names)) (-1) {
@@ -44,7 +44,7 @@ func classes._field_index(record, field) {
   return NONE
 }
 
-func classes._new(type_name, ancestry, field_names, field_values) {
+func anys VTime classes._new(anys VTime type_name, anys VTime ancestry, anys VTime field_names, anys VTime field_values) {
   if std::len(field_names) != std::len(field_values) {
     return NONE
   }
@@ -55,7 +55,7 @@ func classes._new(type_name, ancestry, field_names, field_values) {
   return [classes._magic, id]
 }
 
-func classes._get(value, field) {
+func anys VTime classes._get(anys VTime value, anys VTime field) {
   VTime record_index = classes._record_index(value)
   if record_index == NONE {
     return NONE
@@ -68,7 +68,7 @@ func classes._get(value, field) {
   return std::get(std::get(record, 4), field_index)
 }
 
-func classes._set(value, field, replacement) {
+func anys VTime classes._set(anys VTime value, anys VTime field, anys VTime replacement) {
   VTime record_index = classes._record_index(value)
   if record_index == NONE {
     return NONE
@@ -85,11 +85,11 @@ func classes._set(value, field, replacement) {
   return replacement
 }
 
-func classes.id(value) {
+func anys VTime classes.id(anys VTime value) {
   return classes._handle_id(value)
 }
 
-func classes.type(value) {
+func anys VTime classes.type(anys VTime value) {
   VTime record_index = classes._record_index(value)
   if record_index == NONE {
     return NONE
@@ -97,7 +97,7 @@ func classes.type(value) {
   return std::get(std::get(classes._objects, record_index), 1)
 }
 
-func classes.is_a(value, type_name) {
+func anys VTime classes.is_a(anys VTime value, anys VTime type_name) {
   VTime record_index = classes._record_index(value)
   if record_index == NONE {
     return false

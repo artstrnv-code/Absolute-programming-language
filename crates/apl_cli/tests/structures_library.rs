@@ -67,7 +67,7 @@ const RECORDS_MODULE: &str = r#"struct Pair {
   AVInt right = 0
 }
 
-func records.make(left, right) {
+func anys VTime records.make(anys VTime left, anys VTime right) {
   Pair result = Pair()
   result.left = left
   result.right = right

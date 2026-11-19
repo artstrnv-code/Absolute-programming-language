@@ -2,19 +2,19 @@
 # These functions are deliberately written in APL so the language can begin
 # moving toward self-hosted runtime behavior.
 
-func apl.is_none(value) {
+func anys VTime apl.is_none(anys VTime value) {
   return value == NONE
 }
 
-func apl.not_none(value) {
+func anys VTime apl.not_none(anys VTime value) {
   return value != NONE
 }
 
-func apl.first(value) {
+func anys VTime apl.first(anys VTime value) {
   return get(value, 0)
 }
 
-func apl.pow_int(base, exponent) {
+func anys VTime apl.pow_int(anys VTime base, anys VTime exponent) {
   if exponent < 0 {
     return NONE
   }

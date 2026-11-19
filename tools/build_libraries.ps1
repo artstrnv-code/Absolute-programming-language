@@ -49,10 +49,84 @@ New-Item -ItemType Directory -Path $compilerLibraries -Force | Out-Null
 $cli = Join-Path $compilerHost "apl.exe"
 Copy-Item -LiteralPath $sourceCli -Destination $cli -Force
 
-$libraries = Get-ChildItem -LiteralPath (Join-Path $root "libraries") -Filter "*.apl" -File |
+$librarySources = @{}
+$libraryDependencies = @{}
+Get-ChildItem -LiteralPath (Join-Path $root "libraries") -Filter "*.apl" -File |
     Sort-Object Name |
-    ForEach-Object { $_.BaseName }
-foreach ($library in $libraries) {
+    ForEach-Object {
+        $sourceText = Get-Content -LiteralPath $_.FullName -Raw
+        # A file with an entry point is an executable example or unfinished
+        # scratch program, not a distributable module.  Keep it in
+        # `libraries/` for its author, but never let it block a package build.
+        if ($sourceText -match '\bstd::main\s*\(') {
+            Write-Warning "Skipping executable source '$($_.Name)' while building libraries."
+            return
+        }
+        $librarySources[$_.BaseName] = $_.FullName
+        $libraryDependencies[$_.BaseName] = @()
+    }
+
+foreach ($library in $librarySources.Keys) {
+    $metadata = Join-Path $root "libraries\$library.metadata.toml"
+    if (-not (Test-Path -LiteralPath $metadata)) {
+        continue
+    }
+
+    $metadataText = Get-Content -LiteralPath $metadata -Raw
+    $dependencyLine = [regex]::Match(
+        $metadataText,
+        '(?m)^\s*dependencies\s*=\s*\[(?<items>[^\]]*)\]\s*$'
+    )
+    if (-not $dependencyLine.Success) {
+        continue
+    }
+
+    $dependencies = @()
+    foreach ($match in [regex]::Matches($dependencyLine.Groups['items'].Value, '"(?<name>[^"]+)"')) {
+        $dependency = $match.Groups['name'].Value
+        if (-not $librarySources.ContainsKey($dependency)) {
+            throw "Library '$library' depends on missing library '$dependency'."
+        }
+        if ($dependency -eq $library) {
+            throw "Library '$library' cannot depend on itself."
+        }
+        if ($dependencies -notcontains $dependency) {
+            $dependencies += $dependency
+        }
+    }
+    $libraryDependencies[$library] = $dependencies
+}
+
+# The compiler resolves modules only from the staging host, so every dependency
+# must be compiled and copied there before its dependent module is built.
+$buildOrder = [System.Collections.Generic.List[string]]::new()
+$buildStates = @{}
+$buildStack = [System.Collections.Generic.List[string]]::new()
+function Resolve-LibraryBuildOrder([string]$library) {
+    $state = $buildStates[$library]
+    if ($state -eq "done") {
+        return
+    }
+    if ($state -eq "visiting") {
+        $cycle = @($buildStack + $library) -join " -> "
+        throw "Library dependency cycle: $cycle"
+    }
+
+    $buildStates[$library] = "visiting"
+    $buildStack.Add($library)
+    foreach ($dependency in $libraryDependencies[$library]) {
+        Resolve-LibraryBuildOrder $dependency
+    }
+    $null = $buildStack.RemoveAt($buildStack.Count - 1)
+    $buildStates[$library] = "done"
+    $buildOrder.Add($library)
+}
+
+foreach ($library in ($librarySources.Keys | Sort-Object)) {
+    Resolve-LibraryBuildOrder $library
+}
+
+foreach ($library in $buildOrder) {
     $source = Join-Path $root "libraries\$library.apl"
     $artifact = Join-Path $OutputDirectory "$library.aplmod"
     & $cli build-lib $source $artifact

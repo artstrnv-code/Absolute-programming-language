@@ -23,6 +23,8 @@ AVStr parser.NODE_FUNC = "Func"
 AVStr parser.NODE_RETURN = "Return"
 AVStr parser.NODE_SECRETUP = "SecretUp"
 AVStr parser.NODE_INCLUDE = "Include"
+AVStr parser.NODE_DLL_INCLUDE = "DllInclude"
+AVStr parser.NODE_DLL_FUNC = "DllFunc"
 AVStr parser.NODE_EXCLUDE = "Exclude"
 AVStr parser.NODE_USING = "UsingNamespace"
 AVStr parser.NODE_NC = "NoConflicts"
@@ -52,6 +54,7 @@ AVStr parser.EXPR_INDEX = "Index"
 AVStr parser.EXPR_SLICE = "Slice"
 AVStr parser.EXPR_SELF = "Self"
 AVStr parser.EXPR_TAG = "Tag"
+AVStr parser.EXPR_UNPACK = "Unpack"
 AVStr parser.EXPR_ERROR = "Error"
 
 List parser.DECL_KEYWORDS = ["AVInt", "AVFloat", "AVBool", "AVStr", "AVBytes", "AVJson",
@@ -60,13 +63,13 @@ List parser.DECL_KEYWORDS = ["AVInt", "AVFloat", "AVBool", "AVStr", "AVBytes", "
 
 List parser.ASSIGN_OPS = ["=", "+=", "-=", "*=", "/=", "%="]
 List parser.BINARY_OPS = ["==", "!=", ">", "<", ">=", "<=", "and", "or", "+", "-", "*", "/", "**", "%"]
-List parser.STATEMENT_KEYWORDS = ["include", "exclude", "using", "nc", "class", "struct", "if", "func", "while", "match", "pick", "break", "continue", "return", "secretup", "stop", "fail", "out", "VTime", "List"]
+List parser.STATEMENT_KEYWORDS = ["include", "exclude", "using", "nc", "class", "struct", "if", "func", "DLLfunc", "while", "match", "pick", "break", "continue", "return", "secretup", "stop", "fail", "out", "VTime", "List"]
 
-func parser.node_kind(node) {
+func anys VTime parser.node_kind(anys VTime node) {
   return get(node, 0)
 }
 
-func parser.node_token_index(node) {
+func anys VTime parser.node_token_index(anys VTime node) {
   if len(node) >= 3 {
     if get(node, len(node) - 2) == parser.SOURCE_AT {
       return get(node, len(node) - 1)
@@ -76,7 +79,7 @@ func parser.node_token_index(node) {
   return NONE
 }
 
-func parser.node_at(node, token_index) {
+func anys VTime parser.node_at(anys VTime node, anys VTime token_index) {
   if parser.RECORD_SOURCE_POSITIONS {
     add(node, parser.SOURCE_AT)
     add(node, token_index)
@@ -85,15 +88,15 @@ func parser.node_at(node, token_index) {
   return node
 }
 
-func parser.expr_kind(expression) {
+func anys VTime parser.expr_kind(anys VTime expression) {
   return get(expression, 0)
 }
 
-func parser.expr_value(expression) {
+func anys VTime parser.expr_value(anys VTime expression) {
   return get(expression, 1)
 }
 
-func parser.includes_value(values, requested) {
+func anys VTime parser.includes_value(anys VTime values, anys VTime requested) {
   pick(values): value {
     if value == requested {
       return true
@@ -102,7 +105,7 @@ func parser.includes_value(values, requested) {
   return false
 }
 
-func parser.is_symbol_token(token, value) {
+func anys VTime parser.is_symbol_token(anys VTime token, anys VTime value) {
   if lexer.token_kind(token) != lexer.TOKEN_SYM {
     return false
   }
@@ -110,7 +113,7 @@ func parser.is_symbol_token(token, value) {
   return lexer.token_value(token) == value
 }
 
-func parser.is_keyword_token(token, value) {
+func anys VTime parser.is_keyword_token(anys VTime token, anys VTime value) {
   if lexer.token_kind(token) != lexer.TOKEN_KW {
     return false
   }
@@ -118,15 +121,15 @@ func parser.is_keyword_token(token, value) {
   return lexer.token_value(token) == value
 }
 
-func parser.is_identifier_token(token) {
+func anys VTime parser.is_identifier_token(anys VTime token) {
   return lexer.token_kind(token) == lexer.TOKEN_IDENT
 }
 
-func parser.is_newline_token(token) {
+func anys VTime parser.is_newline_token(anys VTime token) {
   return lexer.token_kind(token) == lexer.TOKEN_NEWLINE
 }
 
-func parser.skip_newlines(tokens, index) {
+func anys VTime parser.skip_newlines(anys VTime tokens, anys VTime index) {
   while (index < len(tokens)) (-1) {
     if parser.is_newline_token(get(tokens, index)) == false {
       break
@@ -136,14 +139,14 @@ func parser.skip_newlines(tokens, index) {
   return index
 }
 
-func parser.line_end_index(tokens, index) {
+func anys VTime parser.line_end_index(anys VTime tokens, anys VTime index) {
   if parser.is_newline_token(get(tokens, index)) == false {
     return -1
   }
   return parser.skip_newlines(tokens, index)
 }
 
-func parser.continuation_index(tokens, index, word) {
+func anys VTime parser.continuation_index(anys VTime tokens, anys VTime index, anys VTime word) {
   VTime candidate = parser.skip_newlines(tokens, index)
   if parser.is_word_token(get(tokens, candidate), word) {
     return candidate
@@ -151,7 +154,7 @@ func parser.continuation_index(tokens, index, word) {
   return index
 }
 
-func parser.is_word_token(token, value) {
+func anys VTime parser.is_word_token(anys VTime token, anys VTime value) {
   if (lexer.token_kind(token) != lexer.TOKEN_IDENT) and (lexer.token_kind(token) != lexer.TOKEN_KW) {
     return false
   }
@@ -159,7 +162,7 @@ func parser.is_word_token(token, value) {
   return lexer.token_value(token) == value
 }
 
-func parser.is_decl_keyword(value) {
+func anys VTime parser.is_decl_keyword(anys VTime value) {
   pick(parser.DECL_KEYWORDS): keyword {
     if keyword == value {
       return true
@@ -169,7 +172,97 @@ func parser.is_decl_keyword(value) {
   return false
 }
 
-func parser.next_starts_statement_or_block_end(tokens, index) {
+func anys VTime parser.function_default_contract() {
+  return ["VTime", "anys"]
+}
+
+func anys VTime parser.func_return_contract(anys VTime node) {
+  if len(node) >= 6 {
+    return get(node, 4)
+  }
+  return parser.function_default_contract()
+}
+
+func anys VTime parser.func_param_contracts(anys VTime node) {
+  if len(node) >= 6 {
+    return get(node, 5)
+  }
+
+  VTime contracts = []
+  pick(get(node, 2)): ignored {
+    add(contracts, parser.function_default_contract())
+  }
+  return contracts
+}
+
+func anys VTime parser.parse_function_contract(anys VTime tokens, anys VTime index) {
+  VTime token = get(tokens, index)
+
+  if parser.is_word_token(token, "anys") {
+    VTime type_token = get(tokens, index + 1)
+    if (parser.is_identifier_token(type_token) != true) and (lexer.token_kind(type_token) != lexer.TOKEN_KW) {
+      return [NONE, index, "anys expects a value type"]
+    }
+    VTime value_type = lexer.token_value(type_token)
+    if (((((((value_type != "VTime") and (value_type != "Int")) and (value_type != "Float")) and (value_type != "Bool")) and (value_type != "Str")) and (value_type != "Bytes")) and (value_type != "Json")) and (value_type != "List") {
+      return [NONE, index + 1, "anys expects a known value type"]
+    }
+    return [[value_type, "anys"], index + 2, NONE]
+  }
+
+  if (parser.is_identifier_token(token) != true) and (lexer.token_kind(token) != lexer.TOKEN_KW) {
+    return [NONE, index, "function expects return contract"]
+  }
+
+  VTime declaration = lexer.token_value(token)
+  if declaration == "List" {
+    return [["List", "AV"], index + 1, NONE]
+  }
+
+  if parser.is_decl_keyword(declaration) {
+    VTime protection = "AV"
+    VTime value_type = declaration[2:]
+    if declaration[0:4] == "SASV" {
+      protection = "SASV"
+      value_type = declaration[4:]
+    } else if declaration[0:3] == "ASV" {
+      protection = "ASV"
+      value_type = declaration[3:]
+    }
+    return [[value_type, protection], index + 1, NONE]
+  }
+
+  return [NONE, index, "function expects contract such as AVInt or anys Int"]
+}
+
+# DLL declarations keep their machine ABI separately from APL's ordinary
+# value/protection contracts.  `I32` is therefore legal after `DLLfunc`, but
+# is deliberately not a new general-purpose declaration type.
+func anys VTime parser.is_dll_abi_type(anys VTime value, anys VTime is_result) {
+  if ((((((((((value == "Int") or (value == "I8")) or (value == "U8")) or (value == "I16")) or (value == "U16")) or (value == "I32")) or (value == "U32")) or (value == "I64")) or (value == "U64")) or (value == "Ptr")) or (value == "Size") {
+    return true
+  }
+  if value == "Bool" {
+    return true
+  }
+  if (is_result == true) and (value == "Void") {
+    return true
+  }
+  return false
+}
+
+func anys VTime parser.parse_dll_contract(anys VTime tokens, anys VTime index, anys VTime is_result) {
+  VTime token = get(tokens, index)
+  if (parser.is_identifier_token(token) == true) or (lexer.token_kind(token) == lexer.TOKEN_KW) {
+    VTime value_type = lexer.token_value(token)
+    if parser.is_dll_abi_type(value_type, is_result) {
+      return [[value_type, "ABI"], index + 1, NONE]
+    }
+  }
+  return parser.parse_function_contract(tokens, index)
+}
+
+func anys VTime parser.next_starts_statement_or_block_end(anys VTime tokens, anys VTime index) {
   if index >= len(tokens) {
     return true
   }
@@ -207,7 +300,7 @@ func parser.next_starts_statement_or_block_end(tokens, index) {
   return false
 }
 
-func parser.is_assign_op(value) {
+func anys VTime parser.is_assign_op(anys VTime value) {
   pick(parser.ASSIGN_OPS): op {
     if op == value {
       return true
@@ -217,7 +310,7 @@ func parser.is_assign_op(value) {
   return false
 }
 
-func parser.is_binary_op(value) {
+func anys VTime parser.is_binary_op(anys VTime value) {
   pick(parser.BINARY_OPS): op {
     if op == value {
       return true
@@ -227,7 +320,7 @@ func parser.is_binary_op(value) {
   return false
 }
 
-func parser.is_factor_op(value) {
+func anys VTime parser.is_factor_op(anys VTime value) {
   if value == "*" {
     return true
   }
@@ -239,7 +332,7 @@ func parser.is_factor_op(value) {
   return value == "%"
 }
 
-func parser.is_term_op(value) {
+func anys VTime parser.is_term_op(anys VTime value) {
   if value == "+" {
     return true
   }
@@ -251,7 +344,7 @@ func parser.is_term_op(value) {
   return false
 }
 
-func parser.is_comparison_op(value) {
+func anys VTime parser.is_comparison_op(anys VTime value) {
   if value == "==" {
     return true
   }
@@ -279,7 +372,7 @@ func parser.is_comparison_op(value) {
   return false
 }
 
-func parser.is_factor_token(token) {
+func anys VTime parser.is_factor_token(anys VTime token) {
   if lexer.token_kind(token) != lexer.TOKEN_SYM {
     return false
   }
@@ -287,7 +380,7 @@ func parser.is_factor_token(token) {
   return parser.is_factor_op(lexer.token_value(token))
 }
 
-func parser.is_term_token(token) {
+func anys VTime parser.is_term_token(anys VTime token) {
   if lexer.token_kind(token) != lexer.TOKEN_SYM {
     return false
   }
@@ -295,7 +388,7 @@ func parser.is_term_token(token) {
   return parser.is_term_op(lexer.token_value(token))
 }
 
-func parser.is_comparison_token(token) {
+func anys VTime parser.is_comparison_token(anys VTime token) {
   if lexer.token_kind(token) != lexer.TOKEN_SYM {
     return false
   }
@@ -303,7 +396,7 @@ func parser.is_comparison_token(token) {
   return parser.is_comparison_op(lexer.token_value(token))
 }
 
-func parser.parse_expr_token(token) {
+func anys VTime parser.parse_expr_token(anys VTime token) {
   VTime kind = lexer.token_kind(token)
   VTime value = lexer.token_value(token)
 
@@ -340,7 +433,7 @@ func parser.parse_expr_token(token) {
   return [parser.EXPR_VAR, value]
 }
 
-func parser.parse_call_args(tokens, index) {
+func anys VTime parser.parse_call_args(anys VTime tokens, anys VTime index) {
   VTime args = []
 
   while (index < len(tokens)) (-1) {
@@ -395,7 +488,7 @@ func parser.parse_call_args(tokens, index) {
   return [args, index, "call expects )"]
 }
 
-func parser.parse_qualified_name(tokens, index) {
+func anys VTime parser.parse_qualified_name(anys VTime tokens, anys VTime index) {
   VTime token = get(tokens, index)
 
   if parser.is_identifier_token(token) != true {
@@ -423,7 +516,7 @@ func parser.parse_qualified_name(tokens, index) {
   return [name, index, NONE]
 }
 
-func parser.namespace_width(tokens, index) {
+func anys VTime parser.namespace_width(anys VTime tokens, anys VTime index) {
   if parser.is_symbol_token(get(tokens, index), "::") {
     return 1
   }
@@ -437,7 +530,7 @@ func parser.namespace_width(tokens, index) {
   return 0
 }
 
-func parser.inside_index_expression(tokens, index) {
+func anys VTime parser.inside_index_expression(anys VTime tokens, anys VTime index) {
   VTime depth = 0
   VTime cursor = index - 1
   while (cursor >= 0) (-1) {
@@ -467,7 +560,7 @@ func parser.inside_index_expression(tokens, index) {
   return false
 }
 
-func parser.tokens_open_std_namespace(tokens) {
+func anys VTime parser.tokens_open_std_namespace(anys VTime tokens) {
   VTime index = 0
 
   while (index < len(tokens)) (-1) {
@@ -499,10 +592,13 @@ func parser.tokens_open_std_namespace(tokens) {
   return false
 }
 
-func parser.parse_list_items(tokens, index) {
+func anys VTime parser.parse_list_items(anys VTime tokens, anys VTime index) {
   VTime items = []
 
   while (index < len(tokens)) (-1) {
+    while (lexer.token_kind(get(tokens, index)) == lexer.TOKEN_LIST_NEWLINE) (-1) {
+      index += 1
+    }
     VTime token = get(tokens, index)
 
     if lexer.token_kind(token) == lexer.TOKEN_EOF {
@@ -529,6 +625,16 @@ func parser.parse_list_items(tokens, index) {
 
     VTime separator = get(tokens, index)
 
+    if lexer.token_kind(separator) == lexer.TOKEN_LIST_NEWLINE {
+      while (lexer.token_kind(get(tokens, index)) == lexer.TOKEN_LIST_NEWLINE) (-1) {
+        index += 1
+      }
+      if parser.is_symbol_token(get(tokens, index), ",") == false {
+        continue
+      }
+      separator = get(tokens, index)
+    }
+
     if lexer.token_kind(separator) == lexer.TOKEN_EOF {
       return [items, index, "list expects ]"]
     }
@@ -554,7 +660,7 @@ func parser.parse_list_items(tokens, index) {
   return [items, index, "list expects ]"]
 }
 
-func parser.parse_expr_primary(tokens, index) {
+func anys VTime parser.parse_expr_primary(anys VTime tokens, anys VTime index) {
   if index >= len(tokens) {
     return [parser.expr_error(tokens, "expected expression", index), index]
   }
@@ -636,7 +742,7 @@ func parser.parse_expr_primary(tokens, index) {
   return [parser.parse_expr_token(token), index + 1]
 }
 
-func parser.parse_index_or_slice(tokens, target, index) {
+func anys VTime parser.parse_index_or_slice(anys VTime tokens, anys VTime target, anys VTime index) {
   VTime token = get(tokens, index)
 
   if parser.is_symbol_token(token, ":") {
@@ -720,7 +826,7 @@ func parser.parse_index_or_slice(tokens, target, index) {
   return [[parser.EXPR_SLICE, target, first, end, step], index + 1]
 }
 
-func parser.parse_expr_postfix(tokens, index) {
+func anys VTime parser.parse_expr_postfix(anys VTime tokens, anys VTime index) {
   VTime parsed = parser.parse_expr_primary(tokens, index)
   VTime expression = get(parsed, 0)
   index = get(parsed, 1)
@@ -744,10 +850,23 @@ func parser.parse_expr_postfix(tokens, index) {
   return [expression, index]
 }
 
-func parser.parse_expr_unary(tokens, index) {
+func anys VTime parser.parse_expr_unary(anys VTime tokens, anys VTime index) {
+  while (lexer.token_kind(get(tokens, index)) == lexer.TOKEN_LIST_NEWLINE) (-1) {
+    index += 1
+  }
   VTime token = get(tokens, index)
   VTime kind = lexer.token_kind(token)
   VTime op = lexer.token_value(token)
+
+  if (kind == lexer.TOKEN_SYM) and (op == "^") {
+    VTime parsed_value = parser.parse_expr_unary(tokens, index + 1)
+    return [[parser.EXPR_UNARY, op, get(parsed_value, 0)], get(parsed_value, 1)]
+  }
+
+  if (kind == lexer.TOKEN_SYM) and (op == "$") {
+    VTime parsed_value = parser.parse_expr_unary(tokens, index + 1)
+    return [[parser.EXPR_UNPACK, get(parsed_value, 0)], get(parsed_value, 1)]
+  }
 
   if (kind == lexer.TOKEN_SYM) and (op == "-") {
     VTime next_token = get(tokens, index + 1)
@@ -775,7 +894,7 @@ func parser.parse_expr_unary(tokens, index) {
   return parser.parse_expr_postfix(tokens, index)
 }
 
-func parser.parse_expr_self(tokens, index) {
+func anys VTime parser.parse_expr_self(anys VTime tokens, anys VTime index) {
   VTime parsed_left = parser.parse_expr_unary(tokens, index)
   VTime left = get(parsed_left, 0)
   VTime next_index = get(parsed_left, 1)
@@ -791,7 +910,7 @@ func parser.parse_expr_self(tokens, index) {
   return [left, next_index]
 }
 
-func parser.parse_expr_factor(tokens, index) {
+func anys VTime parser.parse_expr_factor(anys VTime tokens, anys VTime index) {
   VTime parsed_left = parser.parse_expr_power(tokens, index)
   VTime left = get(parsed_left, 0)
   VTime next_index = get(parsed_left, 1)
@@ -809,7 +928,7 @@ func parser.parse_expr_factor(tokens, index) {
   return [left, next_index]
 }
 
-func parser.parse_expr_power(tokens, index) {
+func anys VTime parser.parse_expr_power(anys VTime tokens, anys VTime index) {
   VTime parsed_left = parser.parse_expr_self(tokens, index)
   VTime left = get(parsed_left, 0)
   VTime next_index = get(parsed_left, 1)
@@ -823,7 +942,7 @@ func parser.parse_expr_power(tokens, index) {
   return [left, next_index]
 }
 
-func parser.parse_expr_term(tokens, index) {
+func anys VTime parser.parse_expr_term(anys VTime tokens, anys VTime index) {
   VTime parsed_left = parser.parse_expr_factor(tokens, index)
   VTime left = get(parsed_left, 0)
   VTime next_index = get(parsed_left, 1)
@@ -841,7 +960,7 @@ func parser.parse_expr_term(tokens, index) {
   return [left, next_index]
 }
 
-func parser.parse_expr_comparison(tokens, index) {
+func anys VTime parser.parse_expr_comparison(anys VTime tokens, anys VTime index) {
   VTime parsed_left = parser.parse_expr_term(tokens, index)
   VTime left = get(parsed_left, 0)
   VTime next_index = get(parsed_left, 1)
@@ -856,7 +975,7 @@ func parser.parse_expr_comparison(tokens, index) {
   return [left, next_index]
 }
 
-func parser.parse_expr_and(tokens, index) {
+func anys VTime parser.parse_expr_and(anys VTime tokens, anys VTime index) {
   VTime parsed_left = parser.parse_expr_comparison(tokens, index)
   VTime left = get(parsed_left, 0)
   VTime next_index = get(parsed_left, 1)
@@ -874,7 +993,7 @@ func parser.parse_expr_and(tokens, index) {
   return [left, next_index]
 }
 
-func parser.parse_expr_or(tokens, index) {
+func anys VTime parser.parse_expr_or(anys VTime tokens, anys VTime index) {
   VTime parsed_left = parser.parse_expr_and(tokens, index)
   VTime left = get(parsed_left, 0)
   VTime next_index = get(parsed_left, 1)
@@ -892,7 +1011,7 @@ func parser.parse_expr_or(tokens, index) {
   return [left, next_index]
 }
 
-func parser.parse_expression(tokens, index) {
+func anys VTime parser.parse_expression(anys VTime tokens, anys VTime index) {
   VTime parsed_left = parser.parse_expr_or(tokens, index)
   VTime left = get(parsed_left, 0)
   VTime next_index = get(parsed_left, 1)
@@ -919,7 +1038,7 @@ func parser.parse_expression(tokens, index) {
   return [left, next_index]
 }
 
-func parser.source_diagnostic(source, token_index, category, message) {
+func anys VTime parser.source_diagnostic(anys VTime source, anys VTime token_index, anys VTime category, anys VTime message) {
   VTime offsets = get(lexer.tokenize_with_offsets(source), 1)
   VTime offset = len(source)
 
@@ -931,7 +1050,7 @@ func parser.source_diagnostic(source, token_index, category, message) {
   return join([category, " at ", str(get(position, 0)), ":", str(get(position, 1)), ": ", message], "")
 }
 
-func parser.diagnostic(tokens, index, message) {
+func anys VTime parser.diagnostic(anys VTime tokens, anys VTime index, anys VTime message) {
   if len(tokens) > 0 {
     VTime context = get(tokens, len(tokens) - 1)
 
@@ -943,19 +1062,62 @@ func parser.diagnostic(tokens, index, message) {
   return message
 }
 
-func parser.expr_error(tokens, message, index) {
+func anys VTime parser.expr_error(anys VTime tokens, anys VTime message, anys VTime index) {
   return [parser.EXPR_ERROR, parser.diagnostic(tokens, index, message)]
 }
 
-func parser.error(tokens, message, index) {
+func anys VTime parser.error(anys VTime tokens, anys VTime message, anys VTime index) {
   return [[parser.NODE_ERROR, parser.diagnostic(tokens, index, message)], index]
 }
 
-func parser.error_at(tokens, message, error_index, next_index) {
+func anys VTime parser.error_at(anys VTime tokens, anys VTime message, anys VTime error_index, anys VTime next_index) {
   return [[parser.NODE_ERROR, parser.diagnostic(tokens, error_index, message)], next_index]
 }
 
-func parser.parse_statement(tokens, index) {
+func anys VTime parser.parse_struct_unpack_arg(anys VTime tokens, anys VTime index) {
+  # `unpack Arg { parameter = field }` stores a compile-time map.  Values are
+  # still expressions, but only the struct lowering may consume this form.
+  if parser.is_word_token(get(tokens, index), "unpack") != true {
+    return [NONE, index, "struct expects unpack"]
+  }
+  if parser.is_word_token(get(tokens, index + 1), "Arg") != true {
+    return [NONE, index + 1, "unpack expects Arg"]
+  }
+  if parser.is_symbol_token(get(tokens, index + 2), "{") != true {
+    return [NONE, index + 2, "unpack Arg expects {"]
+  }
+  index += 3
+  if parser.is_newline_token(get(tokens, index)) == false {
+    return [NONE, index, "unpack body must start on a new line"]
+  }
+  index = parser.skip_newlines(tokens, index)
+  VTime mappings = []
+  while (index < len(tokens)) (-1) {
+    if parser.is_symbol_token(get(tokens, index), "}") {
+      return [mappings, index + 1, NONE]
+    }
+    if parser.is_identifier_token(get(tokens, index)) != true {
+      return [NONE, index, "unpack Arg expects parameter name"]
+    }
+    VTime name = lexer.token_value(get(tokens, index))
+    if parser.is_symbol_token(get(tokens, index + 1), "=") != true {
+      return [NONE, index + 1, "unpack Arg expects ="]
+    }
+    VTime parsed_value = parser.parse_expression(tokens, index + 2)
+    if parser.expr_kind(get(parsed_value, 0)) == parser.EXPR_ERROR {
+      return [NONE, get(parsed_value, 1), "unpack Arg expects expression"]
+    }
+    add(mappings, [name, get(parsed_value, 0)])
+    VTime line_end = parser.line_end_index(tokens, get(parsed_value, 1))
+    if line_end < 0 {
+      return [NONE, get(parsed_value, 1), "expected end of line after unpack argument"]
+    }
+    index = line_end
+  }
+  return [NONE, index, "unpack Arg expects }"]
+}
+
+func anys VTime parser.parse_statement(anys VTime tokens, anys VTime index) {
   if index >= len(tokens) {
     return parser.error(tokens, "unexpected end", index)
   }
@@ -1006,8 +1168,12 @@ func parser.parse_statement(tokens, index) {
       return parser.error(tokens, "include expects >>", index + 1)
     }
 
+    if lexer.token_kind(library_token) == lexer.TOKEN_STR {
+      return [parser.node_at([parser.NODE_DLL_INCLUDE, lexer.token_value(library_token)], index), index + 3]
+    }
+
     if parser.is_identifier_token(library_token) != true {
-      return parser.error(tokens, "include expects library name", index + 2)
+      return parser.error(tokens, "include expects library name or DLL string literal", index + 2)
     }
 
     return [parser.node_at([parser.NODE_INCLUDE, lexer.token_value(library_token)], index), index + 3]
@@ -1088,6 +1254,7 @@ func parser.parse_statement(tokens, index) {
     }
 
     VTime fields = []
+    VTime unpack = NONE
     VTime struct_index = index + 3
     if parser.is_newline_token(get(tokens, struct_index)) == false {
       return parser.error(tokens, "struct body must start on a new line", struct_index)
@@ -1096,7 +1263,23 @@ func parser.parse_statement(tokens, index) {
 
     while (struct_index < len(tokens)) (-1) {
       if parser.is_symbol_token(get(tokens, struct_index), "}") {
-        return [parser.node_at([parser.NODE_STRUCT, lexer.token_value(name_token), fields], index), struct_index + 1]
+        return [parser.node_at([parser.NODE_STRUCT, lexer.token_value(name_token), fields, unpack], index), struct_index + 1]
+      }
+
+      if parser.is_word_token(get(tokens, struct_index), "unpack") {
+        if unpack != NONE {
+          return parser.error(tokens, "struct may declare only one unpack", struct_index)
+        }
+        VTime parsed_unpack = parser.parse_struct_unpack_arg(tokens, struct_index)
+        if get(parsed_unpack, 2) != NONE {
+          return parser.error(tokens, get(parsed_unpack, 2), get(parsed_unpack, 1))
+        }
+        unpack = get(parsed_unpack, 0)
+        # The closing brace of `unpack Arg` is followed by a normal line
+        # break.  Consume it here before looking for another field or the
+        # struct's own closing brace.
+        struct_index = parser.skip_newlines(tokens, get(parsed_unpack, 1))
+        continue
       }
 
       VTime parsed_field = parser.parse_statement(tokens, struct_index)
@@ -1270,24 +1453,31 @@ func parser.parse_statement(tokens, index) {
       }
 
       VTime parsed_main_body = parser.parse_block(tokens, params_open_index + 3, true)
-      return [parser.node_at([parser.NODE_FUNC, "std::main", [], get(parsed_main_body, 0)], index), get(parsed_main_body, 1)]
+      return [parser.node_at([parser.NODE_FUNC, "std::main", [], get(parsed_main_body, 0), ["Int", "AV"], []], index), get(parsed_main_body, 1)]
     }
   }
 
   if parser.is_keyword_token(token, "func") {
-    VTime name_token = get(tokens, index + 1)
-    VTime params_open = get(tokens, index + 2)
+    VTime parsed_return_contract = parser.parse_function_contract(tokens, index + 1)
+    if get(parsed_return_contract, 2) != NONE {
+      return parser.error(tokens, get(parsed_return_contract, 2), get(parsed_return_contract, 1))
+    }
+    VTime return_contract = get(parsed_return_contract, 0)
+    VTime name_index = get(parsed_return_contract, 1)
+    VTime name_token = get(tokens, name_index)
+    VTime params_open = get(tokens, name_index + 1)
 
     if parser.is_identifier_token(name_token) == false {
-      return parser.error(tokens, "func expects identifier", index + 1)
+      return parser.error(tokens, "func expects identifier after contract", name_index)
     }
 
     if parser.is_symbol_token(params_open, "(") == false {
-      return parser.error(tokens, "func expects (", index + 2)
+      return parser.error(tokens, "func expects (", name_index + 1)
     }
 
     VTime params = []
-    VTime param_index = index + 3
+    VTime param_contracts = []
+    VTime param_index = name_index + 2
 
     while (param_index < len(tokens)) (-1) {
       VTime param_token = get(tokens, param_index)
@@ -1296,11 +1486,20 @@ func parser.parse_statement(tokens, index) {
         break
       }
 
+      VTime parsed_param_contract = parser.parse_function_contract(tokens, param_index)
+      if get(parsed_param_contract, 2) != NONE {
+        return parser.error(tokens, get(parsed_param_contract, 2), get(parsed_param_contract, 1))
+      }
+      VTime param_contract = get(parsed_param_contract, 0)
+      param_index = get(parsed_param_contract, 1)
+      param_token = get(tokens, param_index)
+
       if parser.is_identifier_token(param_token) == false {
-        return parser.error(tokens, "func expects parameter identifier", param_index)
+        return parser.error(tokens, "func expects parameter identifier after contract", param_index)
       }
 
       add(params, lexer.token_value(param_token))
+      add(param_contracts, param_contract)
       param_index += 1
 
       if param_index >= len(tokens) {
@@ -1340,7 +1539,61 @@ func parser.parse_statement(tokens, index) {
     }
 
     VTime parsed_body = parser.parse_block(tokens, body_open_index + 1, true)
-    return [parser.node_at([parser.NODE_FUNC, lexer.token_value(name_token), params, get(parsed_body, 0)], index), get(parsed_body, 1)]
+    return [parser.node_at([parser.NODE_FUNC, lexer.token_value(name_token), params, get(parsed_body, 0), return_contract, param_contracts], index), get(parsed_body, 1)]
+  }
+
+  if parser.is_keyword_token(token, "DLLfunc") {
+    VTime parsed_return_contract = parser.parse_dll_contract(tokens, index + 1, true)
+    if get(parsed_return_contract, 2) != NONE {
+      return parser.error(tokens, get(parsed_return_contract, 2), get(parsed_return_contract, 1))
+    }
+    VTime return_contract = get(parsed_return_contract, 0)
+    VTime name_index = get(parsed_return_contract, 1)
+    VTime qualified_name = parser.parse_qualified_name(tokens, name_index)
+    if get(qualified_name, 2) != NONE {
+      return parser.error(tokens, "DLLfunc expects a qualified name such as kernel32::GetCurrentProcessId", name_index)
+    }
+    VTime params_open_index = get(qualified_name, 1)
+    if parser.is_symbol_token(get(tokens, params_open_index), "(") == false {
+      return parser.error(tokens, "DLLfunc expects (", params_open_index)
+    }
+
+    VTime params = []
+    VTime param_contracts = []
+    VTime param_index = params_open_index + 1
+    while (param_index < len(tokens)) (-1) {
+      VTime param_token = get(tokens, param_index)
+      if parser.is_symbol_token(param_token, ")") {
+        break
+      }
+      VTime parsed_param_contract = parser.parse_dll_contract(tokens, param_index, false)
+      if get(parsed_param_contract, 2) != NONE {
+        return parser.error(tokens, get(parsed_param_contract, 2), get(parsed_param_contract, 1))
+      }
+      VTime param_contract = get(parsed_param_contract, 0)
+      param_index = get(parsed_param_contract, 1)
+      param_token = get(tokens, param_index)
+      if parser.is_identifier_token(param_token) == false {
+        return parser.error(tokens, "DLLfunc expects parameter identifier after contract", param_index)
+      }
+      add(params, lexer.token_value(param_token))
+      add(param_contracts, param_contract)
+      param_index += 1
+      if parser.is_symbol_token(get(tokens, param_index), ")") {
+        break
+      }
+      if parser.is_symbol_token(get(tokens, param_index), ",") == false {
+        return parser.error(tokens, "DLLfunc expects , or )", param_index)
+      }
+      param_index += 1
+    }
+    if parser.is_symbol_token(get(tokens, param_index), ")") == false {
+      return parser.error(tokens, "DLLfunc expects )", param_index)
+    }
+    if parser.is_symbol_token(get(tokens, param_index + 1), "{") {
+      return parser.error(tokens, "DLLfunc declarations do not have a body", param_index + 1)
+    }
+    return [parser.node_at([parser.NODE_DLL_FUNC, get(qualified_name, 0), params, return_contract, param_contracts], index), param_index + 1]
   }
 
   if parser.is_keyword_token(token, "List") {
@@ -1351,11 +1604,14 @@ func parser.parse_statement(tokens, index) {
       return parser.error(tokens, "list declaration expects identifier", index + 1)
     }
 
-    if parser.is_symbol_token(assign_token, "=") == false {
-      return parser.error(tokens, "list declaration expects =", index + 2)
+    VTime value_index = index + 2
+    if parser.is_symbol_token(assign_token, "=") {
+      value_index += 1
+    } else if parser.is_symbol_token(assign_token, "[") == false {
+      return parser.error(tokens, "list declaration expects = or [", value_index)
     }
 
-    VTime parsed_value = parser.parse_expression(tokens, index + 3)
+    VTime parsed_value = parser.parse_expression(tokens, value_index)
     return [parser.node_at([parser.NODE_LIST_DECL, lexer.token_value(name_token), get(parsed_value, 0)], index), get(parsed_value, 1)]
   }
 
@@ -1780,7 +2036,7 @@ func parser.parse_statement(tokens, index) {
   return parser.error_at(tokens, "unknown statement", index, index + 1)
 }
 
-func parser.parse_block(tokens, index, expect_close) {
+func anys VTime parser.parse_block(anys VTime tokens, anys VTime index, anys VTime expect_close) {
   VTime statements = []
 
   if expect_close {
@@ -1841,14 +2097,14 @@ func parser.parse_block(tokens, index, expect_close) {
   return [statements, index, false]
 }
 
-func parser.parse_tokens(tokens) {
+func anys VTime parser.parse_tokens(anys VTime tokens) {
   VTime parsed = parser.parse_block(tokens, 0, false)
   VTime statements = get(parsed, 0)
 
   return statements
 }
 
-func parser.parse_source_with_mode(source, record_source_positions) {
+func anys VTime parser.parse_source_with_mode(anys VTime source, anys VTime record_source_positions) {
   parser.RECORD_SOURCE_POSITIONS = record_source_positions
   VTime tokens = lexer.tokenize(source)
   add(tokens, [lexer.TOKEN_EOF, source])
@@ -1857,10 +2113,10 @@ func parser.parse_source_with_mode(source, record_source_positions) {
   return statements
 }
 
-func parser.parse_source(source) {
+func anys VTime parser.parse_source(anys VTime source) {
   return parser.parse_source_with_mode(source, false)
 }
 
-func parser.parse_source_with_positions(source) {
+func anys VTime parser.parse_source_with_positions(anys VTime source) {
   return parser.parse_source_with_mode(source, true)
 }

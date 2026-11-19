@@ -5,7 +5,7 @@
 AVStr linker.IMAGE_MAGIC = "APLLOAD2"
 AVStr linker.MANIFEST_MAGIC = "APLMAN1"
 
-func linker.name_index(names, name) {
+func anys VTime linker.name_index(anys VTime names, anys VTime name) {
   VTime index = len(names) - 1
 
   while (index >= 0) (-1) {
@@ -19,7 +19,7 @@ func linker.name_index(names, name) {
   return NONE
 }
 
-func linker.link_exprs(expressions, function_names) {
+func anys VTime linker.link_exprs(anys VTime expressions, anys VTime function_names) {
   VTime linked = []
 
   pick(expressions): expression {
@@ -29,7 +29,7 @@ func linker.link_exprs(expressions, function_names) {
   return linked
 }
 
-func linker.link_expr(expression, function_names) {
+func anys VTime linker.link_expr(anys VTime expression, anys VTime function_names) {
   VTime opcode = ir.expr_opcode(expression)
 
   if opcode == ir.EXPR_UNARY {
@@ -74,7 +74,7 @@ func linker.link_expr(expression, function_names) {
   return expression
 }
 
-func linker.link_instruction(instruction, function_names) {
+func anys VTime linker.link_instruction(anys VTime instruction, anys VTime function_names) {
   VTime opcode = ir.opcode(instruction)
 
   if opcode == ir.OP_DECL {
@@ -152,7 +152,7 @@ func linker.link_instruction(instruction, function_names) {
   return instruction
 }
 
-func linker.link_program(program, function_names) {
+func anys VTime linker.link_program(anys VTime program, anys VTime function_names) {
   VTime linked = []
 
   pick(program): instruction {
@@ -162,7 +162,7 @@ func linker.link_program(program, function_names) {
   return linked
 }
 
-func linker.collect_exprs_calls(expressions, function_names, reachable) {
+func anys VTime linker.collect_exprs_calls(anys VTime expressions, anys VTime function_names, anys VTime reachable) {
   pick(expressions): expression {
     reachable = linker.collect_expr_calls(expression, function_names, reachable)
   }
@@ -170,7 +170,7 @@ func linker.collect_exprs_calls(expressions, function_names, reachable) {
   return reachable
 }
 
-func linker.collect_expr_calls(expression, function_names, reachable) {
+func anys VTime linker.collect_expr_calls(anys VTime expression, anys VTime function_names, anys VTime reachable) {
   VTime opcode = ir.expr_opcode(expression)
 
   if opcode == ir.EXPR_UNARY {
@@ -221,7 +221,7 @@ func linker.collect_expr_calls(expression, function_names, reachable) {
   return reachable
 }
 
-func linker.collect_instruction_calls(instruction, function_names, reachable) {
+func anys VTime linker.collect_instruction_calls(anys VTime instruction, anys VTime function_names, anys VTime reachable) {
   VTime opcode = ir.opcode(instruction)
 
   if opcode == ir.OP_DECL {
@@ -305,7 +305,7 @@ func linker.collect_instruction_calls(instruction, function_names, reachable) {
   return reachable
 }
 
-func linker.collect_program_calls(program, function_names, reachable) {
+func anys VTime linker.collect_program_calls(anys VTime program, anys VTime function_names, anys VTime reachable) {
   pick(program): instruction {
     reachable = linker.collect_instruction_calls(instruction, function_names, reachable)
   }
@@ -313,7 +313,7 @@ func linker.collect_program_calls(program, function_names, reachable) {
   return reachable
 }
 
-func linker.reachable_function_names(entry, functions) {
+func anys VTime linker.reachable_function_names(anys VTime entry, anys VTime functions) {
   VTime function_names = get(functions, 0)
   VTime bodies = get(functions, 2)
   VTime reachable = linker.collect_program_calls(entry, function_names, [])
@@ -332,7 +332,7 @@ func linker.reachable_function_names(entry, functions) {
   return reachable
 }
 
-func linker.retain_functions(functions, reachable) {
+func anys VTime linker.retain_functions(anys VTime functions, anys VTime reachable) {
   VTime source_names = get(functions, 0)
   VTime source_params = get(functions, 1)
   VTime source_bodies = get(functions, 2)
@@ -354,7 +354,7 @@ func linker.retain_functions(functions, reachable) {
   return [names, params, bodies, get(functions, 3)]
 }
 
-func linker.link_functions(functions) {
+func anys VTime linker.link_functions(anys VTime functions) {
   VTime names = get(functions, 0)
   VTime bodies = []
 
@@ -365,12 +365,12 @@ func linker.link_functions(functions) {
   return [names, get(functions, 1), bodies, get(functions, 3)]
 }
 
-func linker.link_complete_image(entry, functions) {
+func anys VTime linker.link_complete_image(anys VTime entry, anys VTime functions) {
   VTime names = get(functions, 0)
   return [linker.IMAGE_MAGIC, linker.link_program(entry, names), linker.link_functions(functions)]
 }
 
-func linker.link_image(entry, functions) {
+func anys VTime linker.link_image(anys VTime entry, anys VTime functions) {
   VTime reachable = linker.reachable_function_names(entry, functions)
   VTime retained = linker.retain_functions(functions, reachable)
   VTime names = get(retained, 0)

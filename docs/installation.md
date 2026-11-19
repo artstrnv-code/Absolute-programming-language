@@ -31,6 +31,12 @@ apl --check D:\projects\hello.apl
 apl run D:\projects\hello.apl
 ```
 
+When `apl run` is started from a terminal, it uses the native backend to read
+input interactively and display output as the program runs. The first run may
+take longer while the native executable is built; subsequent runs reuse its
+build cache. Redirected input continues to use the portable runner and the
+provided lines.
+
 The installed tree carries `apl-distribution.toml`. Tools and future package
 management code must use that manifest instead of guessing repository paths.
 The console module is stored as `console.aplmod` and exports `con::`; `con` is

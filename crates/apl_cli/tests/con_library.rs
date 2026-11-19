@@ -121,6 +121,31 @@ AVInt std::main() {
 }
 
 #[test]
+fn con_wait_in_reads_multiple_lines_from_stdin() {
+    let project = TestProject::new();
+    project.build_con_module();
+    let program = project.write_program(
+        r#"include >> console
+AVInt std::main() {
+  VTime first = con::wait_in("First:")
+  VTime second = con::wait_in("Second:")
+  con::print([first, second], "|", "\n")
+  return 0
+}
+"#,
+    );
+
+    let output = run_with_input(&program, b"one\ntwo\n");
+    assert!(output.status.success());
+    assert_eq!(
+        output.stdout,
+        b"First:\nSecond:\none|two\n",
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn con_output_functions_reject_secret_arguments() {
     let project = TestProject::new();
     project.build_con_module();

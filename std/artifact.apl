@@ -13,31 +13,31 @@ AVStr artifact.NODE_FLOAT = "f"
 AVStr artifact.NODE_STR = "s"
 AVStr artifact.NODE_LIST = "l"
 
-func artifact.node_none() {
+func anys VTime artifact.node_none() {
   return [artifact.NODE_NONE]
 }
 
-func artifact.node_bool(value) {
+func anys VTime artifact.node_bool(anys VTime value) {
   return [artifact.NODE_BOOL, value]
 }
 
-func artifact.node_int(value) {
+func anys VTime artifact.node_int(anys VTime value) {
   return [artifact.NODE_INT, value]
 }
 
-func artifact.node_float(value) {
+func anys VTime artifact.node_float(anys VTime value) {
   return [artifact.NODE_FLOAT, value]
 }
 
-func artifact.node_str(value) {
+func anys VTime artifact.node_str(anys VTime value) {
   return [artifact.NODE_STR, value]
 }
 
-func artifact.node_list(items) {
+func anys VTime artifact.node_list(anys VTime items) {
   return [artifact.NODE_LIST, items]
 }
 
-func artifact.wrap_value(value) {
+func anys VTime artifact.wrap_value(anys VTime value) {
   if value == NONE {
     return artifact.node_none()
   }
@@ -67,12 +67,12 @@ func artifact.wrap_value(value) {
   return artifact.node_list(items)
 }
 
-func artifact.encode_sized(tag, value) {
+func anys VTime artifact.encode_sized(anys VTime tag, anys VTime value) {
   VTime text = str(value)
   return join([tag, str(len(text)), ":", text], "")
 }
 
-func artifact.encode_node(node) {
+func anys VTime artifact.encode_node(anys VTime node) {
   VTime tag = get(node, 0)
 
   if tag == artifact.NODE_NONE {
@@ -113,7 +113,7 @@ func artifact.encode_node(node) {
   return ""
 }
 
-func artifact.wrap_str_list(values) {
+func anys VTime artifact.wrap_str_list(anys VTime values) {
   VTime items = []
 
   pick(values): value {
@@ -123,7 +123,7 @@ func artifact.wrap_str_list(values) {
   return artifact.node_list(items)
 }
 
-func artifact.wrap_str_lists(values) {
+func anys VTime artifact.wrap_str_lists(anys VTime values) {
   VTime items = []
 
   pick(values): value {
@@ -133,7 +133,7 @@ func artifact.wrap_str_lists(values) {
   return artifact.node_list(items)
 }
 
-func artifact.wrap_int_list(values) {
+func anys VTime artifact.wrap_int_list(anys VTime values) {
   VTime items = []
 
   pick(values): value {
@@ -143,7 +143,7 @@ func artifact.wrap_int_list(values) {
   return artifact.node_list(items)
 }
 
-func artifact.wrap_exprs(expressions) {
+func anys VTime artifact.wrap_exprs(anys VTime expressions) {
   VTime items = []
 
   pick(expressions): expression {
@@ -153,7 +153,7 @@ func artifact.wrap_exprs(expressions) {
   return artifact.node_list(items)
 }
 
-func artifact.wrap_literal(kind, value) {
+func anys VTime artifact.wrap_literal(anys VTime kind, anys VTime value) {
   if kind == parser.EXPR_INT {
     return artifact.node_int(value)
   }
@@ -173,7 +173,7 @@ func artifact.wrap_literal(kind, value) {
   return artifact.node_str(value)
 }
 
-func artifact.wrap_expr(expression) {
+func anys VTime artifact.wrap_expr(anys VTime expression) {
   VTime opcode = ir.expr_opcode(expression)
   VTime items = [artifact.node_str(opcode)]
 
@@ -266,7 +266,7 @@ func artifact.wrap_expr(expression) {
   return artifact.node_list(items)
 }
 
-func artifact.wrap_instruction(instruction) {
+func anys VTime artifact.wrap_instruction(anys VTime instruction) {
   VTime opcode = ir.opcode(instruction)
   VTime items = [artifact.node_str(opcode)]
 
@@ -396,7 +396,7 @@ func artifact.wrap_instruction(instruction) {
   return artifact.node_list(items)
 }
 
-func artifact.wrap_program(program) {
+func anys VTime artifact.wrap_program(anys VTime program) {
   VTime items = []
 
   pick(program): instruction {
@@ -406,7 +406,7 @@ func artifact.wrap_program(program) {
   return artifact.node_list(items)
 }
 
-func artifact.wrap_programs(programs) {
+func anys VTime artifact.wrap_programs(anys VTime programs) {
   VTime items = []
 
   pick(programs): program {
@@ -416,7 +416,7 @@ func artifact.wrap_programs(programs) {
   return artifact.node_list(items)
 }
 
-func artifact.wrap_functions(functions) {
+func anys VTime artifact.wrap_functions(anys VTime functions) {
   return artifact.node_list([
     artifact.wrap_str_list(get(functions, 0)),
     artifact.wrap_str_lists(get(functions, 1)),
@@ -425,7 +425,7 @@ func artifact.wrap_functions(functions) {
   ])
 }
 
-func artifact.wrap_library_manifest(manifest) {
+func anys VTime artifact.wrap_library_manifest(anys VTime manifest) {
   VTime libraries = []
 
   pick(get(manifest, 1)): library {
@@ -441,7 +441,7 @@ func artifact.wrap_library_manifest(manifest) {
   ])
 }
 
-func artifact.wrap_loaded(loaded) {
+func anys VTime artifact.wrap_loaded(anys VTime loaded) {
   VTime items = [
     artifact.node_str(get(loaded, 0)),
     artifact.wrap_program(get(loaded, 1)),
@@ -455,15 +455,15 @@ func artifact.wrap_loaded(loaded) {
   return artifact.node_list(items)
 }
 
-func artifact.decode_ok(value, index) {
+func anys VTime artifact.decode_ok(anys VTime value, anys VTime index) {
   return [true, value, index, ""]
 }
 
-func artifact.decode_fail(index, message) {
+func anys VTime artifact.decode_fail(anys VTime index, anys VTime message) {
   return [false, NONE, index, message]
 }
 
-func artifact.read_count(text, index) {
+func anys VTime artifact.read_count(anys VTime text, anys VTime index) {
   VTime start = index
 
   while (index < len(text)) (-1) {
@@ -493,7 +493,7 @@ func artifact.read_count(text, index) {
   return artifact.decode_fail(index, "missing size separator")
 }
 
-func artifact.read_payload(text, index) {
+func anys VTime artifact.read_payload(anys VTime text, anys VTime index) {
   VTime size_state = artifact.read_count(text, index)
 
   if get(size_state, 0) != true {
@@ -511,7 +511,7 @@ func artifact.read_payload(text, index) {
   return artifact.decode_ok(text[start:end], end)
 }
 
-func artifact.decode_node(text, index) {
+func anys VTime artifact.decode_node(anys VTime text, anys VTime index) {
   if index >= len(text) {
     return artifact.decode_fail(index, "missing node")
   }
@@ -606,7 +606,7 @@ func artifact.decode_node(text, index) {
   return artifact.decode_fail(index, "unknown node tag")
 }
 
-func artifact.encode_loaded_report(loaded) {
+func anys VTime artifact.encode_loaded_report(anys VTime loaded) {
   if len(loaded) == 3 {
     loaded = [get(loaded, 0), get(loaded, 1), get(loaded, 2), [linker.MANIFEST_MAGIC, [["base", []]]]]
   }
@@ -619,11 +619,11 @@ func artifact.encode_loaded_report(loaded) {
   return [vm.FLOW_OK, join([artifact.HEADER, payload], "")]
 }
 
-func artifact.encode_loaded(loaded) {
+func anys VTime artifact.encode_loaded(anys VTime loaded) {
   return get(artifact.encode_loaded_report(loaded), 1)
 }
 
-func artifact.decode_loaded_report(encoded) {
+func anys VTime artifact.decode_loaded_report(anys VTime encoded) {
   VTime header = artifact.HEADER
   VTime expects_manifest = true
   VTime header_size = len(header)
@@ -675,11 +675,11 @@ func artifact.decode_loaded_report(encoded) {
   return [vm.FLOW_OK, loaded]
 }
 
-func artifact.decode_loaded(encoded) {
+func anys VTime artifact.decode_loaded(anys VTime encoded) {
   return get(artifact.decode_loaded_report(encoded), 1)
 }
 
-func artifact.loaded_library_manifest(loaded) {
+func anys VTime artifact.loaded_library_manifest(anys VTime loaded) {
   if len(loaded) != 4 {
     return NONE
   }
@@ -687,7 +687,7 @@ func artifact.loaded_library_manifest(loaded) {
   return get(loaded, 3)
 }
 
-func artifact.with_library_manifest_report(loaded, manifest) {
+func anys VTime artifact.with_library_manifest_report(anys VTime loaded, anys VTime manifest) {
   if vm.loaded_image_is_valid(loaded) != true {
     return [vm.FLOW_FAIL, "invalid loaded image"]
   }
@@ -701,11 +701,11 @@ func artifact.with_library_manifest_report(loaded, manifest) {
   return [vm.FLOW_OK, with_manifest]
 }
 
-func artifact.with_library_manifest(loaded, manifest) {
+func anys VTime artifact.with_library_manifest(anys VTime loaded, anys VTime manifest) {
   return get(artifact.with_library_manifest_report(loaded, manifest), 1)
 }
 
-func artifact.function_arities(functions) {
+func anys VTime artifact.function_arities(anys VTime functions) {
   VTime arities = []
 
   pick(vm.func_params(functions)): params {
@@ -715,7 +715,7 @@ func artifact.function_arities(functions) {
   return arities
 }
 
-func artifact.wrap_symbol_table(symbols) {
+func anys VTime artifact.wrap_symbol_table(anys VTime symbols) {
   VTime wrapped = []
 
   pick(symbols): symbol {
@@ -738,13 +738,17 @@ func artifact.wrap_symbol_table(symbols) {
       add(fields, artifact.node_str(get(symbol, 3)))
     }
 
+    if ((get(symbol, 1) == "Func") and (len(symbol) >= 5)) {
+      add(fields, artifact.wrap_str_list(get(symbol, 4)))
+    }
+
     add(wrapped, artifact.node_list(fields))
   }
 
   return artifact.node_list(wrapped)
 }
 
-func artifact.program_symbols(program) {
+func anys VTime artifact.program_symbols(anys VTime program) {
   VTime symbols = []
 
   pick(program): instruction {
@@ -766,7 +770,7 @@ func artifact.program_symbols(program) {
   return symbols
 }
 
-func artifact.protection_for_type(typ) {
+func anys VTime artifact.protection_for_type(anys VTime typ) {
   if contains(typ, "SASV") {
     return "SASV"
   }
@@ -778,7 +782,7 @@ func artifact.protection_for_type(typ) {
   return "AV"
 }
 
-func artifact.default_program_symbols(program) {
+func anys VTime artifact.default_program_symbols(anys VTime program) {
   VTime symbols = []
 
   pick(artifact.program_symbols(program)): symbol {
@@ -798,7 +802,7 @@ func artifact.default_program_symbols(program) {
   return symbols
 }
 
-func artifact.module_symbols_are_valid(symbols) {
+func anys VTime artifact.module_symbols_are_valid(anys VTime symbols) {
   VTime names = []
 
   pick(symbols): symbol {
@@ -848,7 +852,7 @@ func artifact.module_symbols_are_valid(symbols) {
   return verifier.values_are_unique(names)
 }
 
-func artifact.protection_is_valid(protection) {
+func anys VTime artifact.protection_is_valid(anys VTime protection) {
   if protection == "AV" {
     return true
   }
@@ -860,16 +864,19 @@ func artifact.protection_is_valid(protection) {
   return protection == "SASV"
 }
 
-func artifact.module_v3_symbols_are_valid(symbols) {
+func anys VTime artifact.module_v3_symbols_are_valid(anys VTime symbols) {
   VTime names = []
 
   pick(symbols): symbol {
-    if len(symbol) != 4 {
+    VTime role = get(symbol, 1)
+    if (((role == "Func") and (len(symbol) != 4)) and (len(symbol) != 5)) {
+      return false
+    }
+    if ((role != "Func") and (len(symbol) != 4)) {
       return false
     }
 
     VTime name = get(symbol, 0)
-    VTime role = get(symbol, 1)
     VTime typ = get(symbol, 2)
     VTime protection = get(symbol, 3)
 
@@ -900,6 +907,24 @@ func artifact.module_v3_symbols_are_valid(symbols) {
 
       if protection != "AV" {
         return false
+      }
+
+      if len(symbol) == 5 {
+        VTime params = get(symbol, 4)
+        if verifier.str_list_is_valid(params) != true {
+          return false
+        }
+        if len(params) != typ {
+          return false
+        }
+        if verifier.values_are_unique(params) != true {
+          return false
+        }
+        pick(params): parameter {
+          if checker.name_part_is_valid(parameter) != true {
+            return false
+          }
+        }
       }
     } else if role == "Absolute" {
       if parser.is_decl_keyword(typ) != true {
@@ -943,7 +968,7 @@ func artifact.module_v3_symbols_are_valid(symbols) {
   return verifier.values_are_unique(names)
 }
 
-func artifact.module_v3_symbols_match_program(program, symbols) {
+func anys VTime artifact.module_v3_symbols_match_program(anys VTime program, anys VTime symbols) {
   VTime expected = artifact.program_symbols(program)
   VTime runtime_symbol_count = 0
 
@@ -982,7 +1007,7 @@ func artifact.module_v3_symbols_match_program(program, symbols) {
   return true
 }
 
-func artifact.module_v1_image_is_valid(image) {
+func anys VTime artifact.module_v1_image_is_valid(anys VTime image) {
   if len(image) != 4 {
     return false
   }
@@ -1042,7 +1067,7 @@ func artifact.module_v1_image_is_valid(image) {
   return artifact.function_arities(functions) == arities
 }
 
-func artifact.module_v1_symbols(image) {
+func anys VTime artifact.module_v1_symbols(anys VTime image) {
   VTime symbols = []
   VTime names = get(image, 2)
   VTime arities = get(image, 3)
@@ -1056,7 +1081,7 @@ func artifact.module_v1_symbols(image) {
   return symbols
 }
 
-func artifact.module_image_is_valid(image) {
+func anys VTime artifact.module_image_is_valid(anys VTime image) {
   if get(image, 0) == "APLMOD1" {
     return artifact.module_v1_image_is_valid(image)
   }
@@ -1110,11 +1135,11 @@ func artifact.module_image_is_valid(image) {
   return artifact.module_v3_symbols_match_program(program, symbols)
 }
 
-func artifact.module_program(image) {
+func anys VTime artifact.module_program(anys VTime image) {
   return get(image, 1)
 }
 
-func artifact.module_symbols(image) {
+func anys VTime artifact.module_symbols(anys VTime image) {
   if get(image, 0) == "APLMOD1" {
     return artifact.module_v1_symbols(image)
   }
@@ -1142,7 +1167,7 @@ func artifact.module_symbols(image) {
   return get(image, 2)
 }
 
-func artifact.encode_module_with_symbols_report(program, symbols) {
+func anys VTime artifact.encode_module_with_symbols_report(anys VTime program, anys VTime symbols) {
   VTime loaded_report = vm.load_module_ir_report(program)
 
   if get(loaded_report, 0) != vm.FLOW_OK {
@@ -1175,15 +1200,15 @@ func artifact.encode_module_with_symbols_report(program, symbols) {
   return [vm.FLOW_OK, join([artifact.MODULE_HEADER, artifact.encode_node(wrapped)], "")]
 }
 
-func artifact.encode_module_report(program) {
+func anys VTime artifact.encode_module_report(anys VTime program) {
   return artifact.encode_module_with_symbols_report(program, artifact.default_program_symbols(program))
 }
 
-func artifact.encode_module(program) {
+func anys VTime artifact.encode_module(anys VTime program) {
   return get(artifact.encode_module_report(program), 1)
 }
 
-func artifact.decode_module_report(encoded) {
+func anys VTime artifact.decode_module_report(anys VTime encoded) {
   VTime header_size = len(artifact.MODULE_HEADER)
 
   if len(encoded) < header_size {
@@ -1219,6 +1244,6 @@ func artifact.decode_module_report(encoded) {
   return [vm.FLOW_OK, image]
 }
 
-func artifact.decode_module(encoded) {
+func anys VTime artifact.decode_module(anys VTime encoded) {
   return get(artifact.decode_module_report(encoded), 1)
 }

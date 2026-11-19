@@ -1,3 +1,7 @@
+<!--
+Historical pre-split documentation. It describes the retired monolithic
+host-backed `windows` API and is retained only for migration context.
+
 # Windows Library Contract
 
 Status: partial. `include >> windows` provides the implemented Windows system
@@ -83,14 +87,15 @@ reach the stale address. Library and procedure identities are never reused.
 ## Win64 ABI Types
 
 The implemented type names are `Int`, `I8`, `U8`, `I16`, `U16`, `I32`, `U32`,
-`I64`, `U64`, `Ptr`, `Bool`, and result-only `Void`. The same strings are
+`I64`, `U64`, `Ptr`, `Size`, `Bool`, and result-only `Void`. The same strings are
 available as constants such as `windows::U32` and `windows::PTR`.
 
 Arguments are range-checked before transfer. Narrow results are truncated to
 their declared width and then sign- or zero-extended into APL's signed 64-bit
 integer representation. `Bool` maps zero to false and any nonzero result to
 true. `Void` discards the machine result and returns zero at the low-level
-boundary.
+boundary. `Size` is an unsigned pointer-width integer; on the currently
+supported x86-64 Windows target it is 64 bits.
 
 The current bootstrap dispatcher supports up to sixteen integer/pointer
 arguments on Windows. It follows the platform `system` convention, which on
@@ -373,3 +378,131 @@ The host implementation follows the Win32 `EM_SETCHARFORMAT`/`CHARFORMAT2W`,
 `EM_FINDTEXTEXW`/`FINDTEXTEXW`, and Text Object Model undo contracts. Their
 pointer-bearing COM and message structures are intentionally not part of the
 APL-facing API.
+-->
+
+# Windows Libraries
+
+Status: active bootstrap layer. The old host-backed monolithic Windows API has
+been replaced by two APL libraries with an explicit boundary:
+
+- `windows` is the low-level Win32 layer. It exposes DLL declarations and
+  constants without pretending that `HWND`, HDC, or GDI ownership is an
+  ordinary APL integer.
+- `winABS` is the ergonomic layer. It owns temporary UTF-16 buffers and wraps
+  the small pieces of boilerplate needed for basic windows and backbuffer
+  presentation.
+
+Both libraries are shipped as APL source and compiled to `.aplmod` with the
+normal library builder. `winABS` depends on `windows` and `raw_memory`;
+include order in application source does not matter.
+
+## Low-Level `windows`
+
+The low-level source begins with explicit capabilities:
+
+```apl
+include >> "kernel32.dll"
+include >> "user32.dll"
+include >> "gdi32.dll"
+```
+
+Its declarations use `DLLfunc`. ABI types are limited to machine values such
+as `I32`, `U32`, `I64`, `U64`, `Ptr`, `Bool`, and result-only `Void`; they do
+not become general declaration types in APL.
+
+```apl
+DLLfunc Ptr user32::GetDC(Ptr window)
+DLLfunc Bool gdi32::BitBlt(
+  Ptr destination, I32 x, I32 y, I32 width, I32 height,
+  Ptr source, I32 source_x, I32 source_y, U32 raster_operation)
+```
+
+`Bool` is normalized at the ABI boundary: a returned zero becomes `false` and
+any nonzero value becomes `true`. For an argument, APL `false` and `true` are
+lowered precisely to machine `0` and `1`. A `Ptr` parameter accepts a tracked
+raw-memory descriptor, the explicit null value `0`, or an opaque integer
+handle returned by another Win32 function. The current bootstrap ABI cannot
+yet distinguish a handle from an arbitrary integer: low-level callers must
+therefore never manufacture numeric pointer values. `memory::call` itself
+remains stricter and accepts only a registered executable capability.
+
+Currently declared imports cover the first practical slice:
+
+- Kernel32: process ID, errors, monotonic tick count, sleep, module handles,
+  library/handle teardown, and process exit.
+- User32: `MessageBoxW`, `CreateWindowExW`, window show/update/destroy,
+  `IsWindow`, basic message functions, and window device contexts.
+- GDI32: compatible DCs and bitmaps, solid brushes, object selection and
+  deletion, `BitBlt`, `PatBlt`, and `SetPixel`.
+
+The source is intentionally incomplete rather than fabricating a broad API
+from the former Rust wrapper. Callback-driven custom window classes and a
+fully APL-owned message loop are the next larger step; they require a safe,
+synchronous callback contract.
+
+## High-Level `winABS`
+
+`winABS` keeps convenience at the APL layer. It provides:
+
+- `winABS::wide_ptr(text)` - caller-scoped NUL-terminated UTF-16 pointer;
+- `winABS::create_surface(title, width, height)` - a bootstrap top-level
+  window using the built-in `STATIC` class;
+- `winABS::show(window)` and `winABS::destroy(window)`;
+- `winABS::rgb(red, green, blue)` - a Win32 `COLORREF` value;
+- `winABS::paint_backbuffer_color(window, width, height, color)` - fill and
+  present through a compatible memory DC;
+- `winABS::paint_backbuffer_cross(window, width, height, background, color)`
+  - a minimal visible drawing proof using the same backbuffer path.
+- `winABS::paint_backbuffer_rectangles(window, width, height, background, rectangles)`
+  - paints `[x, y, width, height, COLORREF]` records in one backbuffer pass.
+
+Every temporary DC, bitmap, and brush is reselected/deleted before return.
+The fill helper uses `CreateSolidBrush` plus `PatBlt`, so the number of foreign
+calls is fixed rather than proportional to the number of pixels.
+
+```apl
+include >> winABS
+
+AVInt std::main() {
+  AVInt surface = winABS::create_surface("APL backbuffer", 480, 320)
+  if surface == 0 {
+    return(ERR=["CreateWindowExW failed"][1])
+  }
+
+  winABS::show(surface)
+  winABS::paint_backbuffer_cross(
+    surface, 480, 320,
+    winABS::rgb(18, 24, 38),
+    winABS::rgb(50, 170, 255))
+  winABS::sleep(5000)
+  winABS::destroy(surface)
+  return 0
+}
+```
+
+The full source is [windows_backbuffer.apl](../examples/windows_backbuffer.apl).
+It passes `apl --check`, `apl run`, and `apl compile-native`; the produced
+native executable has also been run successfully on Windows.
+
+[windows_rectangles.apl](../examples/windows_rectangles.apl) is the first
+small 2D example. It draws three rectangles in one backbuffer presentation and
+also passes portable and native execution on Windows.
+
+## Build
+
+Build shipped modules in dependency order:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\build_libraries.ps1
+```
+
+For a single local edit, build `windows` before `winABS`:
+
+```powershell
+.\target\debug\apl.exe build-lib .\libraries\windows.apl .\build\libraries\windows.aplmod
+.\target\debug\apl.exe build-lib .\libraries\winABS.apl .\build\libraries\winABS.aplmod
+```
+
+`build/libraries` is the development artifact directory searched by the local
+CLI before legacy source-adjacent modules, so a rebuilt module cannot be
+silently masked by an old `.aplmod`.

@@ -1,8 +1,9 @@
 use std::{
     env, fs,
-    io::{IsTerminal, Read},
+    io::{self, IsTerminal, Read},
     path::{Path, PathBuf},
-    process,
+    process::{self, ExitStatus},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 fn main() {
@@ -31,6 +32,15 @@ fn main() {
                 eprintln!("failed to read `{path}`: {error}");
                 process::exit(1);
             });
+
+            if command == "run" && io::stdin().is_terminal() {
+                let status =
+                    run_native_interactive(&path, &input_arguments).unwrap_or_else(|error| {
+                        eprintln!("interactive run error: {error}");
+                        process::exit(1);
+                    });
+                process::exit(status.code().unwrap_or(1));
+            }
 
             let artifact =
                 match apl_compiler::compile_linked_artifact_for_source(Path::new(&path), &source) {
@@ -627,6 +637,72 @@ fn read_input() -> Vec<String> {
     let mut input = String::new();
     let _ = stdin.read_to_string(&mut input);
     input.lines().map(str::to_owned).collect()
+}
+
+struct TemporaryBuildDirectory(PathBuf);
+
+impl Drop for TemporaryBuildDirectory {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            eprintln!(
+                "failed to remove temporary native build directory `{}`: {error}",
+                self.0.display()
+            );
+        }
+    }
+}
+
+fn run_native_interactive(path: &str, input_arguments: &[String]) -> Result<ExitStatus, String> {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("system clock error: {error}"))?
+        .as_nanos();
+    let build_directory =
+        env::temp_dir().join(format!("apl-interactive-{}-{timestamp}", process::id()));
+    fs::create_dir(&build_directory).map_err(|error| {
+        format!(
+            "could not create temporary build directory `{}`: {error}",
+            build_directory.display()
+        )
+    })?;
+    let _cleanup = TemporaryBuildDirectory(build_directory.clone());
+    let target = apl_compiler::host_native_target().map_err(|error| format!("{error:?}"))?;
+    let output =
+        apl_compiler::build_native_executable_package(Path::new(path), &build_directory, target)
+            .map_err(|error| format!("{error:?}"))?;
+    let cargo_target = env::temp_dir()
+        .join("apl-interactive-target")
+        .join(&output.package_name);
+    let manifest = output
+        .manifest_path
+        .canonicalize()
+        .map_err(|error| format!("could not resolve generated manifest path: {error}"))?;
+    let build_status = process::Command::new("cargo")
+        .arg("build")
+        .arg("--offline")
+        .arg("--manifest-path")
+        .arg(manifest)
+        .env("CARGO_TARGET_DIR", &cargo_target)
+        .current_dir(&output.package_dir)
+        .status()
+        .map_err(|error| format!("could not invoke Cargo for native build: {error}"))?;
+    if !build_status.success() {
+        return Err(format!(
+            "native build failed with exit code {}",
+            build_status.code().unwrap_or(1)
+        ));
+    }
+
+    let executable = cargo_target.join("debug").join(format!(
+        "{}{}",
+        output.package_name,
+        env::consts::EXE_SUFFIX
+    ));
+    process::Command::new(&executable)
+        .args(input_arguments)
+        .current_dir(env::current_dir().map_err(|error| error.to_string())?)
+        .status()
+        .map_err(|error| format!("could not start `{}`: {error}", executable.display()))
 }
 
 fn read_input_arguments(args: &mut impl Iterator<Item = String>) -> Vec<String> {

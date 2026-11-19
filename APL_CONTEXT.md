@@ -104,6 +104,11 @@ and initial-condition `while else`, plus non-catchable
   direct machine arithmetic and bounds-checked load/store operations.
 - APL Studio is intended to become an APL-written systems-library acceptance
   milestone after `fs`/`path`/`sys` and the `windows`/`linux` backends mature.
+- The planned `threads` library follows the Windows and Linux system libraries.
+  It uses M:N virtual threads moving through exclusive state-owning stations;
+  directed FIFO routes, guarded admission, private initialized thread state,
+  and explicit snapshots or ownership transfer form its safety contract. The
+  normative future-design note is `docs/threads.md`.
 - The implemented `raw_memory` table distinguishes owned APL allocations from external
   addresses registered by `memory::load(...)`. Releasing an external registration
   only detaches it from the table; it never frees or clears the underlying
@@ -159,6 +164,7 @@ and initial-condition `while else`, plus non-catchable
 - Test layout: `tests/README.md`
 - Installation and releases: `docs/installation.md`
 - Windows system boundary: `docs/windows.md`
+- Planned safe concurrency model: `docs/threads.md`
 
 When implementation changes, update the relevant focused document and this
 handoff only if the project boundary or priority changed.

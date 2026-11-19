@@ -11,6 +11,7 @@ The active documentation is deliberately split by responsibility:
 - `installation.md` - portable releases, Windows installer, and library lookup.
 - `raw-memory.md` - implemented tracked-memory contract and runtime limits.
 - `windows.md` - current Windows DLL, Win64 ABI, and capability contract.
+- `threads.md` - planned virtual-thread, station, graph, and ownership model.
 - `edge-case-generator-spec.md` - technical machine contract for generated tests.
 - `roadmap.md` - accepted and exploratory future design.
 - `manual/` - official Russian user guide, written as sequential chapters.

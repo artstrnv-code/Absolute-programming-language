@@ -1,4 +1,4 @@
-func bitops._binary(left, right, operation) {
+func anys VTime bitops._binary(anys VTime left, anys VTime right, anys VTime operation) {
   VTime __bitops_left = std::int(left)
   VTime __bitops_right = std::int(right)
   if __bitops_left == NONE {
@@ -63,7 +63,7 @@ func bitops._binary(left, right, operation) {
   return __bitops_low
 }
 
-func bitops._left_one(value) {
+func anys VTime bitops._left_one(anys VTime value) {
   VTime __bitops_value = std::int(value)
   VTime __bitops_two62 = 4611686018427387904
   VTime __bitops_max = 9223372036854775807
@@ -82,23 +82,23 @@ func bitops._left_one(value) {
   return __bitops_value * 2
 }
 
-func bitops.bit_and(left, right) {
+func anys VTime bitops.bit_and(anys VTime left, anys VTime right) {
   return bitops._binary(left, right, 0)
 }
 
-func bitops.bit_or(left, right) {
+func anys VTime bitops.bit_or(anys VTime left, anys VTime right) {
   return bitops._binary(left, right, 1)
 }
 
-func bitops.bit_xor(left, right) {
+func anys VTime bitops.bit_xor(anys VTime left, anys VTime right) {
   return bitops._binary(left, right, 2)
 }
 
-func bitops.bit_xand(left, right) {
+func anys VTime bitops.bit_xand(anys VTime left, anys VTime right) {
   return bitops._binary(left, right, 3)
 }
 
-func bitops.bit_not(value) {
+func anys VTime bitops.bit_not(anys VTime value) {
   VTime __bitops_value = std::int(value)
   if __bitops_value == NONE {
     return NONE
@@ -106,7 +106,7 @@ func bitops.bit_not(value) {
   return (0 - 1) - __bitops_value
 }
 
-func bitops.shift_left(value, count) {
+func anys VTime bitops.shift_left(anys VTime value, anys VTime count) {
   VTime __bitops_value = std::int(value)
   VTime __bitops_count = std::int(count)
   if __bitops_value == NONE {
@@ -127,7 +127,7 @@ func bitops.shift_left(value, count) {
   return __bitops_value
 }
 
-func bitops.shift_right(value, count) {
+func anys VTime bitops.shift_right(anys VTime value, anys VTime count) {
   VTime __bitops_value = std::int(value)
   VTime __bitops_count = std::int(count)
   if __bitops_value == NONE {

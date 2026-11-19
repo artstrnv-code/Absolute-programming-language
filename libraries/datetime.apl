@@ -1,10 +1,10 @@
 AVInt datetime.TIMEZONE_OFFSET_MINUTES = 0
 
-func datetime.now_utc() {
+func anys VTime datetime.now_utc() {
   return std::now_utc()
 }
 
-func datetime.now_local() {
+func anys VTime datetime.now_local() {
   VTime __datetime_utc = datetime.now_utc()
   VTime __datetime_offset = datetime.TIMEZONE_OFFSET_MINUTES
   if (__datetime_offset < -1440) or (__datetime_offset > 1440) {
@@ -36,16 +36,16 @@ func datetime.now_local() {
   ]
 }
 
-func datetime._days_before_year(year) {
+func anys VTime datetime._days_before_year(anys VTime year) {
   VTime __datetime_years = year - 1
   return 365 * __datetime_years + __datetime_years / 4 - __datetime_years / 100 + __datetime_years / 400
 }
 
-func datetime._max_day_number() {
+func anys VTime datetime._max_day_number() {
   return datetime._days_before_year(1000000000001) - 1
 }
 
-func datetime.is_leap_year(year) {
+func anys VTime datetime.is_leap_year(anys VTime year) {
   VTime __datetime_year = std::int(year)
   if __datetime_year == NONE {
     return NONE
@@ -57,7 +57,7 @@ func datetime.is_leap_year(year) {
   return ((__datetime_year % 4 == 0) and (__datetime_year % 100 != 0)) or (__datetime_year % 400 == 0)
 }
 
-func datetime.days_in_month(year, month) {
+func anys VTime datetime.days_in_month(anys VTime year, anys VTime month) {
   VTime __datetime_year = std::int(year)
   VTime __datetime_month = std::int(month)
   if __datetime_year == NONE {
@@ -82,7 +82,7 @@ func datetime.days_in_month(year, month) {
   return 31
 }
 
-func datetime.is_valid_date(year, month, day) {
+func anys VTime datetime.is_valid_date(anys VTime year, anys VTime month, anys VTime day) {
   VTime __datetime_year = std::int(year)
   VTime __datetime_month = std::int(month)
   VTime __datetime_day = std::int(day)
@@ -105,7 +105,7 @@ func datetime.is_valid_date(year, month, day) {
   return true
 }
 
-func datetime.to_day_number(year, month, day) {
+func anys VTime datetime.to_day_number(anys VTime year, anys VTime month, anys VTime day) {
   VTime __datetime_year = std::int(year)
   VTime __datetime_month = std::int(month)
   VTime __datetime_day = std::int(day)
@@ -122,7 +122,7 @@ func datetime.to_day_number(year, month, day) {
   return __datetime_result + __datetime_day - 1
 }
 
-func datetime.from_day_number(day_number) {
+func anys VTime datetime.from_day_number(anys VTime day_number) {
   VTime __datetime_number = std::int(day_number)
   VTime __datetime_max_year = 1000000000000
   if __datetime_number == NONE {
@@ -152,7 +152,7 @@ func datetime.from_day_number(day_number) {
   return [__datetime_low, __datetime_month, __datetime_day_of_year + 1]
 }
 
-func datetime.weekday(year, month, day) {
+func anys VTime datetime.weekday(anys VTime year, anys VTime month, anys VTime day) {
   VTime __datetime_number = datetime.to_day_number(year, month, day)
   if __datetime_number == NONE {
     return NONE
@@ -160,7 +160,7 @@ func datetime.weekday(year, month, day) {
   return (__datetime_number % 7) + 1
 }
 
-func datetime.add_days(year, month, day, offset) {
+func anys VTime datetime.add_days(anys VTime year, anys VTime month, anys VTime day, anys VTime offset) {
   VTime __datetime_number = datetime.to_day_number(year, month, day)
   VTime __datetime_offset = std::int(offset)
   if __datetime_number == NONE {
@@ -177,7 +177,7 @@ func datetime.add_days(year, month, day, offset) {
   return datetime.from_day_number(__datetime_number + __datetime_offset)
 }
 
-func datetime.days_between(year_a, month_a, day_a, year_b, month_b, day_b) {
+func anys VTime datetime.days_between(anys VTime year_a, anys VTime month_a, anys VTime day_a, anys VTime year_b, anys VTime month_b, anys VTime day_b) {
   VTime __datetime_number_a = datetime.to_day_number(year_a, month_a, day_a)
   VTime __datetime_number_b = datetime.to_day_number(year_b, month_b, day_b)
   if __datetime_number_a == NONE {

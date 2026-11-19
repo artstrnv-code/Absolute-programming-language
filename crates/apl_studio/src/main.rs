@@ -210,7 +210,6 @@ mod windows_app {
         fn GetWindowLongPtrW(hwnd: Hwnd, index: c_int) -> isize;
         fn GetWindowTextLengthW(hwnd: Hwnd) -> c_int;
         fn GetWindowTextW(hwnd: Hwnd, text: *mut u16, max_count: c_int) -> c_int;
-        fn InvalidateRect(hwnd: Hwnd, rect: *const Rect, erase: Bool) -> Bool;
         fn KillTimer(hwnd: Hwnd, id: usize) -> Bool;
         fn LoadCursorW(instance: Hinstance, cursor_name: *const u16) -> Hcursor;
         fn MessageBoxW(hwnd: Hwnd, text: *const u16, caption: *const u16, kind: Uint) -> c_int;
@@ -734,10 +733,7 @@ mod windows_app {
                 if w_param == HIGHLIGHT_TIMER && !state_ptr.is_null() {
                     KillTimer(hwnd, HIGHLIGHT_TIMER);
                     let state = &mut *state_ptr;
-                    highlight_source(state);
                     highlight_matching_brackets(state);
-                    InvalidateRect(state.editor, null(), 0);
-                    UpdateWindow(state.editor);
                 }
                 0
             }
@@ -2743,7 +2739,7 @@ mod windows_app {
             );
             assert_eq!(
                 execute_source(
-                    "AVInt total = 0\nfunc add_one() {\n  total += 1\n  return total\n}\nAVInt std::main() {\n  add_one()\n  out total\n  return 0\n}",
+                    "AVInt total = 0\nfunc anys VTime add_one() {\n  total += 1\n  return total\n}\nAVInt std::main() {\n  add_one()\n  out total\n  return 0\n}",
                     Vec::new()
                 ),
                 "1"
@@ -2787,7 +2783,7 @@ mod windows_app {
             );
             assert_eq!(
                 execute_source(
-                    r#"func abort() {
+                    r#"func anys VTime abort() {
   return(ERR=["boom"][7])
 }
 AVInt std::main() {
@@ -2831,7 +2827,7 @@ AVInt std::main() {
             let libraries = root.join("libraries");
             fs::create_dir_all(&libraries).unwrap();
             let module =
-                apl_compiler::compile_module_artifact("func math.answer() {\n  return 42\n}")
+                apl_compiler::compile_module_artifact("func anys VTime math.answer() {\n  return 42\n}")
                     .unwrap();
             fs::write(libraries.join("math.aplmod"), module).unwrap();
 
@@ -2932,7 +2928,7 @@ AVInt std::main() {
             let source = root.join("answer.apl");
             let executable = root.join("answer.exe");
             let module =
-                apl_compiler::compile_module_artifact("func math.answer() {\n  return 6 * 7\n}")
+                apl_compiler::compile_module_artifact("func anys VTime math.answer() {\n  return 6 * 7\n}")
                     .unwrap();
             fs::write(libraries.join("math.aplmod"), module).unwrap();
             fs::write(

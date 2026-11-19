@@ -14,22 +14,21 @@ Current modules:
 - `datetime.apl` - Gregorian calendar calculation; system-clock access is partial.
 - `random.apl` - deterministic Park-Miller pseudo-random operations.
 - `timer.apl` - monotonic timing over Rust runtime primitives.
+- `fs.apl` - public text/byte reads, replacement writes, appends, existence,
+  and file removal over minimal host filesystem primitives.
 - `crypto.apl` - SHA-1, SHA-2, and SHA-3 helpers over audited host primitives.
 - `classes.apl` - stable instance identities and field storage used by the
   compiler-lowered class surface.
 - `raw_memory.apl` - capability-gated tracked allocation, external address
   registration, indirect calls, and explicit reclamation scopes.
-- `windows.apl` - capability-gated Windows DLL loading, typed Win64 procedure
-  calls, fixed-width integer helpers, UTF-16 encoding, an editable
-  `WindowConfig`, stable queued events, and editable child controls through
-  `ControlConfig`, including pointer-free decoded notifications, safe
-  Edit/RichEdit selection, foreground/background/bold formatting with
-  preserved undo history, scrolling, focus, Unicode range search, menus,
-  external icons, accelerators, file dialogs, process capture, fixed-signature
-  queued callback endpoints, owned window timers, control state/repaint helpers,
-  queued `WM_PAINT` notifications, client-size queries, minimum-size constraints,
-  and the overridable
-  `WindowApplication` loop.
+- `windows.apl` - low-level, explicit Win32 DLL declarations and constants:
+  Kernel32 process/timing calls, User32 window/DC calls, and the first GDI
+  backbuffer primitives. It does not hide ABI shapes behind host-specific
+  Rust wrappers.
+- `winABS.apl` - the ergonomic layer above `windows` and `raw_memory`:
+  temporary UTF-16 buffers, basic static-window creation, lifecycle helpers,
+  RGB values, and small compatible-DC backbuffer presentation helpers for
+  solid surfaces, crosses, and rectangle batches.
 
 `.aplmod` files are generated artifacts. Build them with:
 

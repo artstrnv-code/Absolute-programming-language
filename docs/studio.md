@@ -45,6 +45,19 @@ The build requires the host Rust/Cargo toolchain while native lowering remains
 a bootstrap backend. The resulting program runs as a standalone executable and
 does not embed APL Studio.
 
+### Interactive Input Limitation
+
+The current Input pane supplies a finite prepared input stream. Programs that
+wait for later input, including `wait-in`, can receive EOF instead of remaining
+interactive. This is a known Studio limitation rather than the intended
+language behavior.
+
+Planned Studio input keeps the runtime input channel open, streams output while
+the program is running, submits individual lines from the Input pane, supports
+multiple waits, and sends EOF only through an explicit close/stop action.
+Secret input must use a temporarily masked entry surface. A waiting program
+must remain cancellable through a Stop command without blocking the editor UI.
+
 ## Debugger
 
 - `F6` starts a session and pauses before the first source statement.

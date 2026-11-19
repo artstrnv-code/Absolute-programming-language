@@ -4,23 +4,30 @@
 
 AVStr structlower.MAGIC = "APL_STRUCT_1"
 
-func structlower.ok(value) {
+func anys VTime structlower.ok(anys VTime value) {
   return [true, value]
 }
 
-func structlower.fail(message, node) {
+func anys VTime structlower.fail(anys VTime message, anys VTime node) {
   return [false, message, node]
 }
 
-func structlower.name(node) {
+func anys VTime structlower.name(anys VTime node) {
   return get(node, 1)
 }
 
-func structlower.fields(node) {
+func anys VTime structlower.fields(anys VTime node) {
   return get(node, 2)
 }
 
-func structlower.find(structs, name) {
+func anys VTime structlower.unpack(anys VTime node) {
+  if len(node) >= 4 {
+    return get(node, 3)
+  }
+  return NONE
+}
+
+func anys VTime structlower.find(anys VTime structs, anys VTime name) {
   pick(structs): node {
     if structlower.name(node) == name {
       return node
@@ -29,7 +36,7 @@ func structlower.find(structs, name) {
   return NONE
 }
 
-func structlower.includes(values, requested) {
+func anys VTime structlower.includes(anys VTime values, anys VTime requested) {
   pick(values): value {
     if value == requested {
       return true
@@ -38,7 +45,7 @@ func structlower.includes(values, requested) {
   return false
 }
 
-func structlower.field_name(field) {
+func anys VTime structlower.field_name(anys VTime field) {
   VTime kind = parser.node_kind(field)
   if kind == parser.NODE_DECL {
     return get(field, 2)
@@ -49,7 +56,7 @@ func structlower.field_name(field) {
   return get(field, 1)
 }
 
-func structlower.field_value(field) {
+func anys VTime structlower.field_value(anys VTime field) {
   VTime kind = parser.node_kind(field)
   if kind == parser.NODE_DECL {
     return get(field, 3)
@@ -60,7 +67,7 @@ func structlower.field_value(field) {
   return get(field, 2)
 }
 
-func structlower.find_field(struct_node, name) {
+func anys VTime structlower.find_field(anys VTime struct_node, anys VTime name) {
   pick(structlower.fields(struct_node)): field {
     if structlower.field_name(field) == name {
       return field
@@ -69,7 +76,7 @@ func structlower.find_field(struct_node, name) {
   return NONE
 }
 
-func structlower.field_struct(structs, field) {
+func anys VTime structlower.field_struct(anys VTime structs, anys VTime field) {
   if parser.node_kind(field) != parser.NODE_CLASS_INSTANCE {
     return NONE
   }
@@ -80,23 +87,23 @@ func structlower.field_struct(structs, field) {
   return declared
 }
 
-func structlower.constructor_name(name) {
+func anys VTime structlower.constructor_name(anys VTime name) {
   return join(["aplstruct.new.", name], "")
 }
 
-func structlower.validator_name(name) {
+func anys VTime structlower.validator_name(anys VTime name) {
   return join(["aplstruct.require.", name], "")
 }
 
-func structlower.getter_name(name, field) {
+func anys VTime structlower.getter_name(anys VTime name, anys VTime field) {
   return join(["aplstruct.get.", name, ".", field], "")
 }
 
-func structlower.setter_name(name, field) {
+func anys VTime structlower.setter_name(anys VTime name, anys VTime field) {
   return join(["aplstruct.set.", name, ".", field], "")
 }
 
-func structlower.env_get(env, name) {
+func anys VTime structlower.env_get(anys VTime env, anys VTime name) {
   VTime index = len(env) - 1
   while (index >= 0) (-1) {
     VTime entry = get(env, index)
@@ -108,7 +115,7 @@ func structlower.env_get(env, name) {
   return NONE
 }
 
-func structlower.env_put(env, name, struct_name) {
+func anys VTime structlower.env_put(anys VTime env, anys VTime name, anys VTime struct_name) {
   VTime result = []
   pick(env): entry {
     if get(entry, 0) != name {
@@ -119,7 +126,7 @@ func structlower.env_put(env, name, struct_name) {
   return result
 }
 
-func structlower.surface_field(field) {
+func anys VTime structlower.surface_field(anys VTime field) {
   VTime kind = parser.node_kind(field)
   if kind == parser.NODE_DECL {
     return [kind, get(field, 1), get(field, 2), get(field, 3)]
@@ -130,16 +137,16 @@ func structlower.surface_field(field) {
   return [kind, get(field, 1), get(field, 2)]
 }
 
-func structlower.surface(node) {
+func anys VTime structlower.surface(anys VTime node) {
   VTime fields = []
   pick(structlower.fields(node)): field {
     add(fields, structlower.surface_field(field))
   }
-  return [parser.NODE_STRUCT, structlower.name(node), fields]
+  return [parser.NODE_STRUCT, structlower.name(node), fields, structlower.unpack(node)]
 }
 
-func structlower.surface_is_valid(surface) {
-  if len(surface) != 3 {
+func anys VTime structlower.surface_is_valid(anys VTime surface) {
+  if (len(surface) != 3) and (len(surface) != 4) {
     return false
   }
   if parser.node_kind(surface) != parser.NODE_STRUCT {
@@ -190,7 +197,7 @@ func structlower.surface_is_valid(surface) {
   return true
 }
 
-func structlower.validate_struct(structs, node) {
+func anys VTime structlower.validate_struct(anys VTime structs, anys VTime node) {
   VTime name = structlower.name(node)
   if contains(name, ".") {
     return structlower.fail("struct name must be a simple identifier", node)
@@ -212,10 +219,28 @@ func structlower.validate_struct(structs, node) {
       }
     }
   }
+  VTime unpack_names = []
+  VTime unpack = structlower.unpack(node)
+  if unpack != NONE {
+    pick(unpack): mapping {
+      VTime parameter = get(mapping, 0)
+      VTime value = get(mapping, 1)
+      if structlower.includes(unpack_names, parameter) {
+        return structlower.fail(join(["duplicate unpack argument `", parameter, "`"], ""), node)
+      }
+      if parser.expr_kind(value) != parser.EXPR_VAR {
+        return structlower.fail("unpack Arg values must be struct fields", node)
+      }
+      if structlower.find_field(node, get(value, 1)) == NONE {
+        return structlower.fail(join(["unknown unpack field `", get(value, 1), "`"], ""), node)
+      }
+      add(unpack_names, parameter)
+    }
+  }
   return structlower.ok(node)
 }
 
-func structlower.has_value_cycle(structs, name, path) {
+func anys VTime structlower.has_value_cycle(anys VTime structs, anys VTime name, anys VTime path) {
   if structlower.includes(path, name) {
     return true
   }
@@ -238,7 +263,7 @@ func structlower.has_value_cycle(structs, name, path) {
   return false
 }
 
-func structlower.expr_struct(expression, env, structs) {
+func anys VTime structlower.expr_struct(anys VTime expression, anys VTime env, anys VTime structs) {
   VTime kind = parser.expr_kind(expression)
   if kind == parser.EXPR_CALL {
     VTime called = get(expression, 1)
@@ -264,22 +289,53 @@ func structlower.expr_struct(expression, env, structs) {
   return current
 }
 
-func structlower.rewrite_exprs(expressions, env, structs) {
+func anys VTime structlower.rewrite_exprs(anys VTime expressions, anys VTime env, anys VTime structs, anys VTime calls) {
   VTime result = []
   pick(expressions): expression {
-    add(result, structlower.rewrite_expr(expression, env, structs))
+    add(result, structlower.rewrite_expr(expression, env, structs, calls))
   }
   return result
 }
 
-func structlower.rewrite_optional_expr(expression, env, structs) {
+func anys VTime structlower.rewrite_optional_expr(anys VTime expression, anys VTime env, anys VTime structs, anys VTime calls) {
   if expression == NONE {
     return NONE
   }
-  return structlower.rewrite_expr(expression, env, structs)
+  return structlower.rewrite_expr(expression, env, structs, calls)
 }
 
-func structlower.rewrite_expr(expression, env, structs) {
+func anys VTime structlower.find_call_params(anys VTime calls, anys VTime name) {
+  pick(calls): call {
+    if get(call, 0) == name {
+      return get(call, 1)
+    }
+  }
+  return NONE
+}
+
+func anys VTime structlower.canonical_call_name(anys VTime name) {
+  VTime parts = split(name, "::")
+  if len(parts) != 2 {
+    return name
+  }
+  if get(parts, 0) == "std" {
+    # Keep the spelling until checker.resolve_call_name has enforced the
+    # explicit std:: prefix required by executable sources.
+    return name
+  }
+  return join([get(parts, 0), ".", get(parts, 1)], "")
+}
+
+func anys VTime structlower.find_unpack_mapping(anys VTime unpack, anys VTime parameter) {
+  pick(unpack): mapping {
+    if get(mapping, 0) == parameter {
+      return mapping
+    }
+  }
+  return NONE
+}
+
+func anys VTime structlower.rewrite_expr(anys VTime expression, anys VTime env, anys VTime structs, anys VTime calls) {
   VTime kind = parser.expr_kind(expression)
   if kind == parser.EXPR_VAR {
     VTime parts = split(get(expression, 1), ".")
@@ -304,35 +360,75 @@ func structlower.rewrite_expr(expression, env, structs) {
     return current_expr
   }
   if kind == parser.EXPR_CALL {
-    VTime name = get(expression, 1)
-    VTime args = structlower.rewrite_exprs(get(expression, 2), env, structs)
+    VTime name = structlower.canonical_call_name(get(expression, 1))
+    VTime args = []
+    pick(get(expression, 2)): argument {
+      if parser.expr_kind(argument) == parser.EXPR_UNPACK {
+        if len(get(expression, 2)) != 1 {
+          return [parser.EXPR_CALL, "__apl_unpack_must_be_the_only_argument", []]
+        }
+        VTime unpacked_struct = structlower.expr_struct(get(argument, 1), env, structs)
+        if unpacked_struct != NONE {
+          VTime unpack = structlower.unpack(structlower.find(structs, unpacked_struct))
+          if unpack != NONE {
+            VTime unpacked_value = structlower.rewrite_expr(get(argument, 1), env, structs, calls)
+            VTime params = structlower.find_call_params(calls, name)
+            if params == NONE {
+              # Preserve a deliberately invalid call; the checker will reject
+              # it rather than treating `$value` as an ordinary expression.
+              return [parser.EXPR_CALL, "__apl_unpack_target_without_signature", []]
+            }
+            if len(params) != len(unpack) {
+              return [parser.EXPR_CALL, "__apl_unpack_argument_names_do_not_match", []]
+            }
+            pick(params): parameter {
+              VTime mapping = structlower.find_unpack_mapping(unpack, parameter)
+              if mapping == NONE {
+                return [parser.EXPR_CALL, "__apl_unpack_missing_argument", []]
+              }
+              # Mapping values are field names in the source declaration.
+              # They are evaluated against the object after `$`, never against
+              # the surrounding function scope.
+              VTime field_name = get(get(mapping, 1), 1)
+              add(args, [parser.EXPR_CALL, structlower.getter_name(unpacked_struct, field_name), [unpacked_value]])
+            }
+            continue
+          }
+        }
+        return [parser.EXPR_CALL, "__apl_unpack_invalid_value", []]
+      }
+      add(args, structlower.rewrite_expr(argument, env, structs, calls))
+    }
     if structlower.find(structs, name) != NONE {
       return [kind, structlower.constructor_name(name), args]
     }
     return [kind, name, args]
   }
   if kind == parser.EXPR_UNARY {
-    return [kind, get(expression, 1), structlower.rewrite_expr(get(expression, 2), env, structs)]
+    return [kind, get(expression, 1), structlower.rewrite_expr(get(expression, 2), env, structs, calls)]
   }
   if kind == parser.EXPR_BINARY {
-    return [kind, get(expression, 1), structlower.rewrite_expr(get(expression, 2), env, structs), structlower.rewrite_expr(get(expression, 3), env, structs)]
+    return [kind, get(expression, 1), structlower.rewrite_expr(get(expression, 2), env, structs, calls), structlower.rewrite_expr(get(expression, 3), env, structs, calls)]
   }
   if kind == parser.EXPR_LIST {
-    return [kind, structlower.rewrite_exprs(get(expression, 1), env, structs)]
+    return [kind, structlower.rewrite_exprs(get(expression, 1), env, structs, calls)]
   }
   if kind == parser.EXPR_INDEX {
-    return [kind, structlower.rewrite_expr(get(expression, 1), env, structs), structlower.rewrite_expr(get(expression, 2), env, structs)]
+    return [kind, structlower.rewrite_expr(get(expression, 1), env, structs, calls), structlower.rewrite_expr(get(expression, 2), env, structs, calls)]
   }
   if kind == parser.EXPR_SLICE {
-    return [kind, structlower.rewrite_expr(get(expression, 1), env, structs), structlower.rewrite_optional_expr(get(expression, 2), env, structs), structlower.rewrite_optional_expr(get(expression, 3), env, structs), structlower.rewrite_optional_expr(get(expression, 4), env, structs)]
+    return [kind, structlower.rewrite_expr(get(expression, 1), env, structs, calls), structlower.rewrite_optional_expr(get(expression, 2), env, structs, calls), structlower.rewrite_optional_expr(get(expression, 3), env, structs, calls), structlower.rewrite_optional_expr(get(expression, 4), env, structs, calls)]
   }
   if kind == parser.EXPR_TAG {
-    return [kind, structlower.rewrite_expr(get(expression, 1), env, structs), get(expression, 2)]
+    return [kind, structlower.rewrite_expr(get(expression, 1), env, structs, calls), get(expression, 2)]
+  }
+  if kind == parser.EXPR_UNPACK {
+    return [parser.EXPR_CALL, "__apl_unpack_must_be_a_call_argument", []]
   }
   return expression
 }
 
-func structlower.update_path(structs, struct_name, target, fields, index, op, replacement, statement) {
+func anys VTime structlower.update_path(anys VTime structs, anys VTime struct_name, anys VTime target, anys VTime fields, anys VTime index, anys VTime op, anys VTime replacement, anys VTime statement) {
   VTime struct_node = structlower.find(structs, struct_name)
   VTime field_name = get(fields, index)
   VTime field = structlower.find_field(struct_node, field_name)
@@ -357,31 +453,31 @@ func structlower.update_path(structs, struct_name, target, fields, index, op, re
   return [true, [parser.EXPR_CALL, structlower.setter_name(struct_name, field_name), [target, value]]]
 }
 
-func structlower.rewrite_class(node, structs) {
+func anys VTime structlower.rewrite_class(anys VTime node, anys VTime structs, anys VTime calls) {
   VTime fields = []
   pick(get(node, 4)): field {
     VTime kind = parser.node_kind(field)
     if kind == parser.NODE_DECL {
-      add(fields, [kind, get(field, 1), get(field, 2), structlower.rewrite_expr(get(field, 3), [], structs)])
+      add(fields, [kind, get(field, 1), get(field, 2), structlower.rewrite_expr(get(field, 3), [], structs, calls)])
     } else if kind == parser.NODE_CLASS_INSTANCE {
-      add(fields, [kind, get(field, 1), get(field, 2), structlower.rewrite_expr(get(field, 3), [], structs)])
+      add(fields, [kind, get(field, 1), get(field, 2), structlower.rewrite_expr(get(field, 3), [], structs, calls)])
     } else {
-      add(fields, [kind, get(field, 1), structlower.rewrite_expr(get(field, 2), [], structs)])
+      add(fields, [kind, get(field, 1), structlower.rewrite_expr(get(field, 2), [], structs, calls)])
     }
   }
   VTime methods = []
   pick(get(node, 5)): entry {
     VTime method = get(entry, 1)
-    VTime body_report = structlower.rewrite_block(get(method, 3), [], structs)
+    VTime body_report = structlower.rewrite_block(get(method, 3), [], structs, calls)
     if get(body_report, 0) != true {
       return body_report
     }
-    add(methods, [get(entry, 0), [parser.NODE_FUNC, get(method, 1), get(method, 2), get(body_report, 1)]])
+    add(methods, [get(entry, 0), [parser.NODE_FUNC, get(method, 1), get(method, 2), get(body_report, 1), parser.func_return_contract(method), parser.func_param_contracts(method)]])
   }
   return [true, [parser.NODE_CLASS, get(node, 1), get(node, 2), get(node, 3), fields, methods]]
 }
 
-func structlower.rewrite_block(statements, env, structs) {
+func anys VTime structlower.rewrite_block(anys VTime statements, anys VTime env, anys VTime structs, anys VTime calls) {
   VTime result = []
   pick(statements): statement {
     VTime kind = parser.node_kind(statement)
@@ -393,7 +489,7 @@ func structlower.rewrite_block(statements, env, structs) {
         if (actual != NONE) and (actual != declared) {
           return [false, join(["struct `", actual, "` is not compatible with `", declared, "`"], ""), statement]
         }
-        VTime initial = structlower.rewrite_expr(get(statement, 3), env, structs)
+        VTime initial = structlower.rewrite_expr(get(statement, 3), env, structs, calls)
         if actual == NONE {
           initial = [parser.EXPR_CALL, structlower.validator_name(declared), [initial]]
         }
@@ -407,7 +503,7 @@ func structlower.rewrite_block(statements, env, structs) {
 
     if kind == parser.NODE_VTIME_DECL {
       VTime initial_struct = structlower.expr_struct(get(statement, 2), env, structs)
-      add(result, [kind, get(statement, 1), structlower.rewrite_expr(get(statement, 2), env, structs)])
+      add(result, [kind, get(statement, 1), structlower.rewrite_expr(get(statement, 2), env, structs, calls)])
       if initial_struct != NONE {
         env = structlower.env_put(env, get(statement, 1), initial_struct)
       }
@@ -420,7 +516,7 @@ func structlower.rewrite_block(statements, env, structs) {
       VTime root_struct = structlower.env_get(env, get(parts, 0))
       if (root_struct != NONE) and (len(parts) >= 2) {
         VTime fields = parts[1:]
-        VTime replacement = structlower.rewrite_expr(get(statement, 3), env, structs)
+        VTime replacement = structlower.rewrite_expr(get(statement, 3), env, structs, calls)
         VTime update = structlower.update_path(structs, root_struct, [parser.EXPR_VAR, get(parts, 0)], fields, 0, get(statement, 2), replacement, statement)
         if get(update, 0) != true {
           return update
@@ -435,7 +531,7 @@ func structlower.rewrite_block(statements, env, structs) {
           return [false, join(["struct `", actual, "` is not compatible with `", expected, "`"], ""), statement]
         }
       }
-      VTime assigned = structlower.rewrite_expr(get(statement, 3), env, structs)
+      VTime assigned = structlower.rewrite_expr(get(statement, 3), env, structs, calls)
       if (actual == NONE) and (expected != NONE) {
         assigned = [parser.EXPR_CALL, structlower.validator_name(expected), [assigned]]
       }
@@ -451,12 +547,12 @@ func structlower.rewrite_block(statements, env, structs) {
       if output_struct != NONE {
         return [false, join(["struct `", output_struct, "` has no implicit out representation"], ""), statement]
       }
-      add(result, [kind, structlower.rewrite_expr(get(statement, 1), env, structs)])
+      add(result, [kind, structlower.rewrite_expr(get(statement, 1), env, structs, calls)])
       continue
     }
 
     if kind == parser.NODE_CLASS {
-      VTime rewritten_class = structlower.rewrite_class(statement, structs)
+      VTime rewritten_class = structlower.rewrite_class(statement, structs, calls)
       if get(rewritten_class, 0) != true {
         return rewritten_class
       }
@@ -466,62 +562,62 @@ func structlower.rewrite_block(statements, env, structs) {
 
     if (kind == parser.NODE_DECL) or (kind == parser.NODE_LIST_DECL) {
       if kind == parser.NODE_DECL {
-        add(result, [kind, get(statement, 1), get(statement, 2), structlower.rewrite_expr(get(statement, 3), env, structs)])
+        add(result, [kind, get(statement, 1), get(statement, 2), structlower.rewrite_expr(get(statement, 3), env, structs, calls)])
       } else {
-        add(result, [kind, get(statement, 1), structlower.rewrite_expr(get(statement, 2), env, structs)])
+        add(result, [kind, get(statement, 1), structlower.rewrite_expr(get(statement, 2), env, structs, calls)])
       }
       continue
     }
     if kind == parser.NODE_EXPR {
-      add(result, [kind, structlower.rewrite_expr(get(statement, 1), env, structs)])
+      add(result, [kind, structlower.rewrite_expr(get(statement, 1), env, structs, calls)])
       continue
     }
     if (kind == parser.NODE_RETURN) or (kind == parser.NODE_FAIL) {
-      add(result, [kind, structlower.rewrite_expr(get(statement, 1), env, structs)])
+      add(result, [kind, structlower.rewrite_expr(get(statement, 1), env, structs, calls)])
       continue
     }
     if kind == parser.NODE_STOP {
-      add(result, [kind, structlower.rewrite_optional_expr(get(statement, 1), env, structs)])
+      add(result, [kind, structlower.rewrite_optional_expr(get(statement, 1), env, structs, calls)])
       continue
     }
     if kind == parser.NODE_ERR {
-      add(result, [kind, structlower.rewrite_expr(get(statement, 1), env, structs), structlower.rewrite_expr(get(statement, 2), env, structs)])
+      add(result, [kind, structlower.rewrite_expr(get(statement, 1), env, structs, calls), structlower.rewrite_expr(get(statement, 2), env, structs, calls)])
       continue
     }
     if kind == parser.NODE_FUNC {
-      VTime body_report = structlower.rewrite_block(get(statement, 3), [], structs)
+      VTime body_report = structlower.rewrite_block(get(statement, 3), [], structs, calls)
       if get(body_report, 0) != true {
         return body_report
       }
-      add(result, [kind, get(statement, 1), get(statement, 2), get(body_report, 1)])
+      add(result, [kind, get(statement, 1), get(statement, 2), get(body_report, 1), parser.func_return_contract(statement), parser.func_param_contracts(statement)])
       continue
     }
     if kind == parser.NODE_IF {
-      VTime body = structlower.rewrite_block(get(statement, 2), env[:], structs)
+      VTime body = structlower.rewrite_block(get(statement, 2), env[:], structs, calls)
       if get(body, 0) != true {
         return body
       }
-      VTime otherwise = structlower.rewrite_block(get(statement, 3), env[:], structs)
+      VTime otherwise = structlower.rewrite_block(get(statement, 3), env[:], structs, calls)
       if get(otherwise, 0) != true {
         return otherwise
       }
-      add(result, [kind, structlower.rewrite_expr(get(statement, 1), env, structs), get(body, 1), get(otherwise, 1)])
+      add(result, [kind, structlower.rewrite_expr(get(statement, 1), env, structs, calls), get(body, 1), get(otherwise, 1)])
       continue
     }
     if kind == parser.NODE_WHILE {
-      VTime body = structlower.rewrite_block(get(statement, 3), env[:], structs)
+      VTime body = structlower.rewrite_block(get(statement, 3), env[:], structs, calls)
       if get(body, 0) != true {
         return body
       }
-      VTime limited = structlower.rewrite_block(get(statement, 4), env[:], structs)
+      VTime limited = structlower.rewrite_block(get(statement, 4), env[:], structs, calls)
       if get(limited, 0) != true {
         return limited
       }
-      VTime otherwise = structlower.rewrite_block(get(statement, 5), env[:], structs)
+      VTime otherwise = structlower.rewrite_block(get(statement, 5), env[:], structs, calls)
       if get(otherwise, 0) != true {
         return otherwise
       }
-      add(result, [kind, structlower.rewrite_expr(get(statement, 1), env, structs), structlower.rewrite_expr(get(statement, 2), env, structs), get(body, 1), get(limited, 1), get(otherwise, 1)])
+      add(result, [kind, structlower.rewrite_expr(get(statement, 1), env, structs, calls), structlower.rewrite_expr(get(statement, 2), env, structs, calls), get(body, 1), get(limited, 1), get(otherwise, 1)])
       continue
     }
     if kind == parser.NODE_MATCH {
@@ -530,30 +626,30 @@ func structlower.rewrite_block(statements, env, structs) {
         VTime patterns = []
         pick(get(case_entry, 0)): pattern {
           if get(pattern, 0) == parser.MATCH_RANGE {
-            add(patterns, [parser.MATCH_RANGE, structlower.rewrite_expr(get(pattern, 1), env, structs), structlower.rewrite_expr(get(pattern, 2), env, structs)])
+            add(patterns, [parser.MATCH_RANGE, structlower.rewrite_expr(get(pattern, 1), env, structs, calls), structlower.rewrite_expr(get(pattern, 2), env, structs, calls)])
           } else {
-            add(patterns, [parser.MATCH_VALUE, structlower.rewrite_expr(get(pattern, 1), env, structs)])
+            add(patterns, [parser.MATCH_VALUE, structlower.rewrite_expr(get(pattern, 1), env, structs, calls)])
           }
         }
-        VTime case_body = structlower.rewrite_block(get(case_entry, 1), env[:], structs)
+        VTime case_body = structlower.rewrite_block(get(case_entry, 1), env[:], structs, calls)
         if get(case_body, 0) != true {
           return case_body
         }
         add(cases, [patterns, get(case_body, 1)])
       }
-      VTime default_body = structlower.rewrite_block(get(statement, 3), env[:], structs)
+      VTime default_body = structlower.rewrite_block(get(statement, 3), env[:], structs, calls)
       if get(default_body, 0) != true {
         return default_body
       }
-      add(result, [kind, structlower.rewrite_expr(get(statement, 1), env, structs), cases, get(default_body, 1)])
+      add(result, [kind, structlower.rewrite_expr(get(statement, 1), env, structs, calls), cases, get(default_body, 1)])
       continue
     }
     if kind == parser.NODE_PICK {
-      VTime body = structlower.rewrite_block(get(statement, 3), env[:], structs)
+      VTime body = structlower.rewrite_block(get(statement, 3), env[:], structs, calls)
       if get(body, 0) != true {
         return body
       }
-      add(result, [kind, structlower.rewrite_expr(get(statement, 1), env, structs), get(statement, 2), get(body, 1)])
+      add(result, [kind, structlower.rewrite_expr(get(statement, 1), env, structs, calls), get(statement, 2), get(body, 1)])
       continue
     }
     if kind == parser.NODE_STRUCT {
@@ -564,13 +660,13 @@ func structlower.rewrite_block(statements, env, structs) {
   return [true, result, env]
 }
 
-func structlower.constructor_function(structs, node) {
+func anys VTime structlower.constructor_function(anys VTime structs, anys VTime node, anys VTime calls) {
   VTime body = []
   VTime values = []
   VTime index = 0
   pick(structlower.fields(node)): field {
     VTime local = join(["__apl_struct_field_", structlower.name(node), "_", str(index)], "")
-    VTime value = structlower.rewrite_expr(structlower.field_value(field), [], structs)
+    VTime value = structlower.rewrite_expr(structlower.field_value(field), [], structs, calls)
     VTime kind = parser.node_kind(field)
     if kind == parser.NODE_DECL {
       add(body, [kind, get(field, 1), local, value])
@@ -587,7 +683,7 @@ func structlower.constructor_function(structs, node) {
   return [parser.NODE_FUNC, structlower.constructor_name(structlower.name(node)), [], body]
 }
 
-func structlower.validator_function(node) {
+func anys VTime structlower.validator_function(anys VTime node) {
   VTime value = [parser.EXPR_VAR, "value"]
   VTime invalid_length = [parser.EXPR_BINARY, "!=", [parser.EXPR_CALL, "std::len", [value]], [parser.EXPR_INT, 3]]
   VTime invalid_magic = [parser.EXPR_BINARY, "!=", [parser.EXPR_CALL, "std::get", [value, [parser.EXPR_INT, 0]]], [parser.EXPR_STR, structlower.MAGIC]]
@@ -602,13 +698,13 @@ func structlower.validator_function(node) {
   return [parser.NODE_FUNC, structlower.validator_name(structlower.name(node)), ["value"], body]
 }
 
-func structlower.getter_function(node, field, index) {
+func anys VTime structlower.getter_function(anys VTime node, anys VTime field, anys VTime index) {
   VTime values = [parser.EXPR_CALL, "std::get", [[parser.EXPR_VAR, "self"], [parser.EXPR_INT, 2]]]
   VTime value = [parser.EXPR_CALL, "std::get", [values, [parser.EXPR_INT, index]]]
   return [parser.NODE_FUNC, structlower.getter_name(structlower.name(node), structlower.field_name(field)), ["self"], [[parser.NODE_RETURN, value]]]
 }
 
-func structlower.setter_function(node, field, index) {
+func anys VTime structlower.setter_function(anys VTime node, anys VTime field, anys VTime index) {
   VTime checked = join(["__apl_struct_checked_", structlower.name(node), "_", structlower.field_name(field)], "")
   VTime body = []
   VTime kind = parser.node_kind(field)
@@ -628,7 +724,7 @@ func structlower.setter_function(node, field, index) {
   return [parser.NODE_FUNC, structlower.setter_name(structlower.name(node), structlower.field_name(field)), ["self", "value"], body]
 }
 
-func structlower.lower(statements, imported_structs) {
+func anys VTime structlower.lower(anys VTime statements, anys VTime imported_structs, anys VTime imported_calls) {
   VTime local_structs = []
   VTime ordinary = []
   pick(statements): statement {
@@ -669,9 +765,16 @@ func structlower.lower(statements, imported_structs) {
     }
   }
 
+  VTime calls = imported_calls[:]
+  pick(ordinary): statement {
+    if parser.node_kind(statement) == parser.NODE_FUNC {
+      add(calls, [get(statement, 1), get(statement, 2)])
+    }
+  }
+
   VTime generated = []
   pick(local_structs): node {
-    add(generated, structlower.constructor_function(structs, node))
+    add(generated, structlower.constructor_function(structs, node, calls))
     add(generated, structlower.validator_function(node))
     VTime index = 0
     pick(structlower.fields(node)): field {
@@ -681,7 +784,7 @@ func structlower.lower(statements, imported_structs) {
     }
   }
 
-  VTime rewritten = structlower.rewrite_block(ordinary, [], structs)
+  VTime rewritten = structlower.rewrite_block(ordinary, [], structs, calls)
   if get(rewritten, 0) != true {
     return rewritten
   }

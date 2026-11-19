@@ -57,7 +57,7 @@ fn apl() -> Command {
 const SOURCE: &str = r#"include >> raw_memory
 @marked
 @flee
-func scoped() {
+func anys VTime scoped() {
   @collector
   while (true) (1) {
     VTime temporary = memory::malloc(1)
@@ -66,7 +66,7 @@ func scoped() {
   return 0
 }
 @collector
-func retained() {
+func anys VTime retained() {
   VTime pointer = memory::malloc(4)
   return pointer
 }

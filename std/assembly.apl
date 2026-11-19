@@ -9,67 +9,67 @@ AVInt assembly.ARG_IMMEDIATE = 0
 AVInt assembly.ARG_POINTER = 1
 AVInt assembly.ARG_NULL = 2
 
-func assembly.arg_immediate(value) {
+func anys VTime assembly.arg_immediate(anys VTime value) {
   return [assembly.ARG_IMMEDIATE, value]
 }
 
-func assembly.arg_pointer(label) {
+func anys VTime assembly.arg_pointer(anys VTime label) {
   return [assembly.ARG_POINTER, label]
 }
 
-func assembly.arg_null() {
+func anys VTime assembly.arg_null() {
   return [assembly.ARG_NULL, 0]
 }
 
-func assembly.state(code, tables) {
+func anys VTime assembly.state(anys VTime code, anys VTime tables) {
   return [code, tables]
 }
 
-func assembly.emit(state, text) {
+func anys VTime assembly.emit(anys VTime state, anys VTime text) {
   VTime code = get(state, 0)
   add(code, text)
   return assembly.state(code, get(state, 1))
 }
 
-func assembly.emit_table(state, text) {
+func anys VTime assembly.emit_table(anys VTime state, anys VTime text) {
   VTime tables = get(state, 1)
   add(tables, text)
   return assembly.state(get(state, 0), tables)
 }
 
-func assembly.is_windows(target) {
+func anys VTime assembly.is_windows(anys VTime target) {
   return get(target, 0) == 0
 }
 
-func assembly.argument_register(target, index) {
+func anys VTime assembly.argument_register(anys VTime target, anys VTime index) {
   return get(get(target, 8), index)
 }
 
-func assembly.pool_label(ref) {
+func anys VTime assembly.pool_label(anys VTime ref) {
   return join([".Lapl_pool_", str(ref)], "")
 }
 
-func assembly.block_label(tag, label) {
+func anys VTime assembly.block_label(anys VTime tag, anys VTime label) {
   return join([".Lapl_block_", tag, "_", str(label)], "")
 }
 
-func assembly.function_symbol(slot) {
+func anys VTime assembly.function_symbol(anys VTime slot) {
   return join(["apl_fn_", str(slot)], "")
 }
 
-func assembly.function_epilogue(slot) {
+func anys VTime assembly.function_epilogue(anys VTime slot) {
   return join([".Lapl_epilogue_fn_", str(slot)], "")
 }
 
-func assembly.target_table_label(tag, index) {
+func anys VTime assembly.target_table_label(anys VTime tag, anys VTime index) {
   return join([".Lapl_targets_", tag, "_", str(index)], "")
 }
 
-func assembly.param_table_label(slot) {
+func anys VTime assembly.param_table_label(anys VTime slot) {
   return join([".Lapl_params_", str(slot)], "")
 }
 
-func assembly.render_arg(target, index, arg) {
+func anys VTime assembly.render_arg(anys VTime target, anys VTime index, anys VTime arg) {
   VTime register = assembly.argument_register(target, index)
   VTime kind = get(arg, 0)
 
@@ -84,7 +84,7 @@ func assembly.render_arg(target, index, arg) {
   return join(["  xor ", register, ", ", register, "\n"], "")
 }
 
-func assembly.call_prefix(target, symbol, args) {
+func anys VTime assembly.call_prefix(anys VTime target, anys VTime symbol, anys VTime args) {
   VTime parts = [join(["  mov ", assembly.argument_register(target, 0), ", r12\n"], "")]
   VTime index = 0
 
@@ -97,7 +97,7 @@ func assembly.call_prefix(target, symbol, args) {
   return join(parts, "")
 }
 
-func assembly.checked_call(target, symbol, args, epilogue) {
+func anys VTime assembly.checked_call(anys VTime target, anys VTime symbol, anys VTime args, anys VTime epilogue) {
   return join([
     assembly.call_prefix(target, symbol, args),
     "  test eax, eax\n",
@@ -105,7 +105,7 @@ func assembly.checked_call(target, symbol, args, epilogue) {
   ], "")
 }
 
-func assembly.branch_call(target, symbol, args, branch_label, epilogue) {
+func anys VTime assembly.branch_call(anys VTime target, anys VTime symbol, anys VTime args, anys VTime branch_label, anys VTime epilogue) {
   return join([
     assembly.call_prefix(target, symbol, args),
     "  test eax, eax\n",
@@ -114,7 +114,7 @@ func assembly.branch_call(target, symbol, args, branch_label, epilogue) {
   ], "")
 }
 
-func assembly.prologue(target, symbol, public_symbol) {
+func anys VTime assembly.prologue(anys VTime target, anys VTime symbol, anys VTime public_symbol) {
   VTime parts = []
 
   if public_symbol {
@@ -145,7 +145,7 @@ func assembly.prologue(target, symbol, public_symbol) {
   return join(parts, "")
 }
 
-func assembly.epilogue(target) {
+func anys VTime assembly.epilogue(anys VTime target) {
   if assembly.is_windows(target) {
     return "  add rsp, 40\n  pop r12\n  pop rbp\n  ret\n"
   }
@@ -153,7 +153,7 @@ func assembly.epilogue(target) {
   return "  add rsp, 8\n  pop r12\n  pop rbp\n  ret\n"
 }
 
-func assembly.utf8_bytes(text) {
+func anys VTime assembly.utf8_bytes(anys VTime text) {
   VTime encoded = []
 
   pick(text): ch {
@@ -185,7 +185,7 @@ func assembly.utf8_bytes(text) {
   return encoded
 }
 
-func assembly.byte_line(encoded) {
+func anys VTime assembly.byte_line(anys VTime encoded) {
   if len(encoded) == 0 {
     return ""
   }
@@ -199,7 +199,7 @@ func assembly.byte_line(encoded) {
   return join(["  .byte ", join(values, ", "), "\n"], "")
 }
 
-func assembly.pool_record(entry, index) {
+func anys VTime assembly.pool_record(anys VTime entry, anys VTime index) {
   VTime kind = get(entry, 0)
   VTime value = get(entry, 1)
   VTime parts = [assembly.pool_label(index), ":\n", "  .quad ", str(kind), "\n"]
@@ -228,7 +228,7 @@ func assembly.pool_record(entry, index) {
   return join(parts, "")
 }
 
-func assembly.ref_table(label, refs) {
+func anys VTime assembly.ref_table(anys VTime label, anys VTime refs) {
   VTime parts = [label, ":\n"]
 
   if len(refs) == 0 {
@@ -246,15 +246,15 @@ func assembly.ref_table(label, refs) {
   return join(parts, "")
 }
 
-func assembly.emit_checked(state, target, symbol, args, epilogue) {
+func anys VTime assembly.emit_checked(anys VTime state, anys VTime target, anys VTime symbol, anys VTime args, anys VTime epilogue) {
   return assembly.emit(state, assembly.checked_call(target, symbol, args, epilogue))
 }
 
-func assembly.builtin_symbol(builtin_id) {
+func anys VTime assembly.builtin_symbol(anys VTime builtin_id) {
   return join(["apl_rt_builtin_", get(abi.BUILTINS, builtin_id)], "")
 }
 
-func assembly.emit_instruction(instruction, index, tag, target, epilogue, state) {
+func anys VTime assembly.emit_instruction(anys VTime instruction, anys VTime index, anys VTime tag, anys VTime target, anys VTime epilogue, anys VTime state) {
   VTime opcode = get(instruction, 0)
 
   if opcode == abi.OP_CONST {
@@ -288,6 +288,9 @@ func assembly.emit_instruction(instruction, index, tag, target, epilogue, state)
   if opcode == abi.OP_CALL_BUILTIN {
     VTime table_label = assembly.target_table_label(tag, index)
     state = assembly.emit_table(state, assembly.ref_table(table_label, get(instruction, 3)))
+    if (get(abi.BUILTINS, get(instruction, 1)) == "get") and (get(instruction, 2) == 3) {
+      return assembly.emit_checked(state, target, "apl_rt_builtin_get_default", [assembly.arg_pointer(table_label)], epilogue)
+    }
     return assembly.emit_checked(state, target, assembly.builtin_symbol(get(instruction, 1)), [assembly.arg_pointer(table_label)], epilogue)
   }
 
@@ -423,7 +426,7 @@ func assembly.emit_instruction(instruction, index, tag, target, epilogue, state)
   return state
 }
 
-func assembly.emit_code(code, tag, target, epilogue, state) {
+func anys VTime assembly.emit_code(anys VTime code, anys VTime tag, anys VTime target, anys VTime epilogue, anys VTime state) {
   VTime index = 0
 
   pick(code): instruction {
@@ -434,7 +437,7 @@ func assembly.emit_code(code, tag, target, epilogue, state) {
   return state
 }
 
-func assembly.function_footer(target, symbol) {
+func anys VTime assembly.function_footer(anys VTime target, anys VTime symbol) {
   if assembly.is_windows(target) {
     return ""
   }
@@ -442,7 +445,7 @@ func assembly.function_footer(target, symbol) {
   return join([".size ", symbol, ", .-", symbol, "\n"], "")
 }
 
-func assembly.emit_function(function, target, state) {
+func anys VTime assembly.emit_function(anys VTime function, anys VTime target, anys VTime state) {
   VTime slot = get(function, 0)
   VTime symbol = assembly.function_symbol(slot)
   VTime epilogue = assembly.function_epilogue(slot)
@@ -457,7 +460,7 @@ func assembly.emit_function(function, target, state) {
   return assembly.emit(state, assembly.function_footer(target, symbol))
 }
 
-func assembly.emit_functions(functions, target, state) {
+func anys VTime assembly.emit_functions(anys VTime functions, anys VTime target, anys VTime state) {
   pick(functions): function {
     state = assembly.emit_function(function, target, state)
   }
@@ -465,7 +468,7 @@ func assembly.emit_functions(functions, target, state) {
   return state
 }
 
-func assembly.data_section(target, pool, tables) {
+func anys VTime assembly.data_section(anys VTime target, anys VTime pool, anys VTime tables) {
   VTime parts = []
 
   if assembly.is_windows(target) {
@@ -490,7 +493,7 @@ func assembly.data_section(target, pool, tables) {
   return join(parts, "")
 }
 
-func assembly.emit_image_report(image) {
+func anys VTime assembly.emit_image_report(anys VTime image) {
   if abi.image_is_valid(image) != true {
     return [vm.FLOW_FAIL, "invalid native ABI image"]
   }
@@ -516,7 +519,7 @@ func assembly.emit_image_report(image) {
   return [vm.FLOW_OK, join(parts, "")]
 }
 
-func assembly.emit_encoded_report(encoded) {
+func anys VTime assembly.emit_encoded_report(anys VTime encoded) {
   VTime decoded = abi.decode_image_report(encoded)
 
   if get(decoded, 0) != vm.FLOW_OK {

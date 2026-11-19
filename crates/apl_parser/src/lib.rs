@@ -1,5 +1,5 @@
 use apl_core::{
-    Assignment, AssignmentOperator, BinaryOperator, ElseIfBranch, Expression, FunctionDecl,
+    Assignment, AssignmentOperator, BinaryOperator, ElseIfBranch, Expression, FunctionContract, FunctionDecl,
     IfStatement, InfoAssignment, ListDecl, ListElement, MatchCase, MatchPattern, MatchStatement,
     PickStatement, Program, ProtectionLevel, Statement, UnaryOperator, VTimeDecl, Value, ValueType,
     VariableDecl, WhileStatement,
@@ -237,6 +237,9 @@ impl Parser<'_> {
 
         if self.eat_keyword("include") {
             self.expect_symbol(Symbol::RightShift)?;
+            if self.check_string() {
+                return self.expect_string().map(Statement::Include);
+            }
             return self.expect_ident().map(Statement::Include);
         }
 
@@ -286,6 +289,10 @@ impl Parser<'_> {
             return self.parse_function().map(Statement::FunctionDecl);
         }
 
+        if self.check_keyword("DLLfunc") {
+            return self.parse_dll_function().map(Statement::FunctionDecl);
+        }
+
         if self.check_keyword("while") {
             return self.parse_while().map(Statement::While);
         }
@@ -300,7 +307,7 @@ impl Parser<'_> {
 
         if self.eat_keyword("List") {
             let name = self.expect_ident()?;
-            self.expect_symbol(Symbol::Assign)?;
+            self.eat_symbol(Symbol::Assign);
             let elements = self.parse_list_literal_elements()?;
             return Ok(Statement::ListDecl(ListDecl { name, elements }));
         }
@@ -480,7 +487,7 @@ impl Parser<'_> {
 
             if self.eat_keyword("List") {
                 self.expect_ident()?;
-                self.expect_symbol(Symbol::Assign)?;
+                self.eat_symbol(Symbol::Assign);
                 self.parse_list_literal_elements()?;
                 self.expect_statement_end()?;
                 self.skip_newlines();
@@ -504,6 +511,8 @@ impl Parser<'_> {
         Ok(FunctionDecl {
             name: format!("aplclass.decl.{name}"),
             params: Vec::new(),
+            param_contracts: Vec::new(),
+            return_contract: FunctionContract::anys_vtime(),
             body: Vec::new(),
         })
     }
@@ -519,9 +528,24 @@ impl Parser<'_> {
             if self.is_done() {
                 return Err(self.error("expected `}` after struct body"));
             }
-            if self.eat_keyword("List") {
+            if self.eat_word("unpack") {
+                if !self.eat_word("Arg") {
+                    return Err(self.error("unpack expects Arg"));
+                }
+                self.expect_symbol(Symbol::LeftBrace)?;
+                self.expect_newline("unpack body must start on a new line")?;
+                self.skip_newlines();
+                while !self.check_symbol(Symbol::RightBrace) {
+                    self.expect_ident()?;
+                    self.expect_symbol(Symbol::Assign)?;
+                    self.parse_expression()?;
+                    self.expect_statement_end()?;
+                    self.skip_newlines();
+                }
+                self.expect_symbol(Symbol::RightBrace)?;
+            } else if self.eat_keyword("List") {
                 self.expect_ident()?;
-                self.expect_symbol(Symbol::Assign)?;
+                self.eat_symbol(Symbol::Assign);
                 self.parse_list_literal_elements()?;
             } else if self.peek_decl_keyword().is_some() {
                 self.next();
@@ -546,6 +570,8 @@ impl Parser<'_> {
         Ok(FunctionDecl {
             name: format!("aplstruct.decl.{name}"),
             params: Vec::new(),
+            param_contracts: Vec::new(),
+            return_contract: FunctionContract::anys_vtime(),
             body: Vec::new(),
         })
     }
@@ -587,19 +613,25 @@ impl Parser<'_> {
         Ok(FunctionDecl {
             name,
             params: Vec::new(),
+            param_contracts: Vec::new(),
+            return_contract: FunctionContract::exact(ValueType::Int, ProtectionLevel::Av),
             body,
         })
     }
 
     fn parse_function(&mut self) -> Result<FunctionDecl, ParseError> {
         self.expect_keyword("func")?;
+        let return_contract = self.parse_function_contract()?;
         let name = self.expect_ident()?;
         self.expect_symbol(Symbol::LeftParen)?;
         let mut params = Vec::new();
+        let mut param_contracts = Vec::new();
 
         if !self.check_symbol(Symbol::RightParen) {
             loop {
+                let contract = self.parse_function_contract()?;
                 params.push(self.expect_ident()?);
+                param_contracts.push(contract);
                 if !self.eat_symbol(Symbol::Comma) {
                     break;
                 }
@@ -609,7 +641,94 @@ impl Parser<'_> {
         self.expect_symbol(Symbol::RightParen)?;
         let body = self.parse_block(0)?;
 
-        Ok(FunctionDecl { name, params, body })
+        Ok(FunctionDecl { name, params, param_contracts, return_contract, body })
+    }
+
+    // The self-hosted compiler lowers DLLfunc to an ordinary APL function.
+    // The Rust parser keeps a body-less placeholder only for its early
+    // executable-shape validation path.
+    fn parse_dll_function(&mut self) -> Result<FunctionDecl, ParseError> {
+        self.expect_keyword("DLLfunc")?;
+        let return_contract = self.parse_dll_contract(true)?;
+        let name = self.expect_qualified_ident()?;
+        self.expect_symbol(Symbol::LeftParen)?;
+        let mut params = Vec::new();
+        let mut param_contracts = Vec::new();
+        if !self.check_symbol(Symbol::RightParen) {
+            loop {
+                let contract = self.parse_dll_contract(false)?;
+                params.push(self.expect_ident()?);
+                param_contracts.push(contract);
+                if !self.eat_symbol(Symbol::Comma) {
+                    break;
+                }
+            }
+        }
+        self.expect_symbol(Symbol::RightParen)?;
+        if self.check_symbol(Symbol::LeftBrace) {
+            return Err(self.error("DLLfunc declarations do not have a body"));
+        }
+        Ok(FunctionDecl {
+            name: name.replace("::", "."),
+            params,
+            param_contracts,
+            return_contract,
+            body: Vec::new(),
+        })
+    }
+
+    // ABI widths belong to the DLL declaration only.  The early Rust parser
+    // has no ABI AST node, so it maps them to the public APL value which the
+    // self-hosted lowerer will eventually expose.
+    fn parse_dll_contract(&mut self, is_result: bool) -> Result<FunctionContract, ParseError> {
+        let abi_type = match self.peek() {
+            Some(Token::Ident(value)) | Some(Token::Keyword(value)) => value.clone(),
+            _ => String::new(),
+        };
+        let contract = match abi_type.as_str() {
+            "Int" | "I8" | "U8" | "I16" | "U16" | "I32" | "U32" | "I64" | "U64" | "Ptr" | "Size" => {
+                Some(FunctionContract::exact(ValueType::Int, ProtectionLevel::Av))
+            }
+            "Bool" => Some(FunctionContract::exact(ValueType::Bool, ProtectionLevel::Av)),
+            "Void" if is_result => Some(FunctionContract::exact(ValueType::Int, ProtectionLevel::Av)),
+            _ => None,
+        };
+        if let Some(contract) = contract {
+            self.cursor += 1;
+            return Ok(contract);
+        }
+        self.parse_function_contract()
+    }
+
+    fn parse_function_contract(&mut self) -> Result<FunctionContract, ParseError> {
+        if self.eat_word("anys") {
+            let value_type = self.expect_word()?;
+            let value_type = match value_type.as_str() {
+                "VTime" => None,
+                "Int" => Some(ValueType::Int),
+                "Float" => Some(ValueType::Float),
+                "Bool" => Some(ValueType::Bool),
+                "Str" => Some(ValueType::Str),
+                "Bytes" => Some(ValueType::Bytes),
+                "Json" => Some(ValueType::Json),
+                "List" => Some(ValueType::List),
+                _ => return Err(self.error_at_previous("expected type after `anys`")),
+            };
+            return Ok(FunctionContract { value_type, protection: None });
+        }
+
+        let keyword = self.expect_word()?;
+        if keyword == "List" {
+            return Ok(FunctionContract::exact(ValueType::List, ProtectionLevel::Av));
+        }
+        let Some((kind, value_type)) = ValueType::parse_decl_keyword(&keyword) else {
+            return Err(self.error_at_previous("expected function contract such as `AVInt` or `anys Int`"));
+        };
+        Ok(FunctionContract::exact(value_type, match kind {
+            apl_core::VariableKind::Av => ProtectionLevel::Av,
+            apl_core::VariableKind::Asv => ProtectionLevel::Asv,
+            apl_core::VariableKind::Sasv => ProtectionLevel::Sasv,
+        }))
     }
 
     fn parse_while(&mut self) -> Result<WhileStatement, ParseError> {
@@ -1007,6 +1126,18 @@ impl Parser<'_> {
     }
 
     fn parse_unary(&mut self) -> Result<Expression, ParseError> {
+        while matches!(self.peek(), Some(Token::ListNewline)) {
+            self.cursor += 1;
+        }
+        if self.eat_symbol(Symbol::Caret) {
+            return Ok(Expression::Unary {
+                operator: UnaryOperator::FromEnd,
+                expression: Box::new(self.parse_unary()?),
+            });
+        }
+        if self.eat_symbol(Symbol::Dollar) {
+            return Ok(Expression::Unpack(Box::new(self.parse_unary()?)));
+        }
         if self.eat_symbol(Symbol::Minus) {
             if matches!(self.peek(), Some(Token::IntMinMagnitude)) {
                 self.next();
@@ -1175,6 +1306,9 @@ impl Parser<'_> {
     fn parse_list_literal_elements(&mut self) -> Result<Vec<ListElement>, ParseError> {
         self.expect_symbol(Symbol::LeftBracket)?;
         let mut elements = Vec::new();
+        while matches!(self.peek(), Some(Token::ListNewline)) {
+            self.cursor += 1;
+        }
 
         if self.eat_symbol(Symbol::RightBracket) {
             return Ok(elements);
@@ -1182,7 +1316,19 @@ impl Parser<'_> {
 
         loop {
             elements.push(self.parse_list_element()?);
+            let mut line_break = false;
+            while matches!(self.peek(), Some(Token::ListNewline)) {
+                self.cursor += 1;
+                line_break = true;
+            }
             if self.eat_symbol(Symbol::Comma) {
+                while matches!(self.peek(), Some(Token::ListNewline)) {
+                    self.cursor += 1;
+                }
+                continue;
+            }
+
+            if line_break && !self.check_symbol(Symbol::RightBracket) {
                 continue;
             }
 
@@ -1248,6 +1394,14 @@ impl Parser<'_> {
             Some(Token::Ident(value)) => Ok(value),
             Some(_) => Err(self.error_at_previous("expected identifier")),
             None => Err(self.error("expected identifier")),
+        }
+    }
+
+    fn expect_word(&mut self) -> Result<String, ParseError> {
+        match self.next() {
+            Some(Token::Ident(value)) | Some(Token::Keyword(value)) => Ok(value),
+            Some(_) => Err(self.error_at_previous("expected type name")),
+            None => Err(self.error("expected type name")),
         }
     }
 
@@ -1344,6 +1498,10 @@ impl Parser<'_> {
 
     fn check_keyword(&self, expected: &str) -> bool {
         matches!(self.peek(), Some(Token::Keyword(value)) if value == expected)
+    }
+
+    fn check_string(&self) -> bool {
+        matches!(self.peek(), Some(Token::Str(_)))
     }
 
     fn check_std_function(&self, expected: &str) -> bool {
@@ -1527,6 +1685,7 @@ struct Tokenized {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
+    ListNewline,
     Newline,
     Keyword(String),
     Ident(String),
@@ -1539,6 +1698,8 @@ enum Token {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Symbol {
+    Dollar,
+    Caret,
     At,
     Assign,
     AddAssign,
@@ -1577,6 +1738,8 @@ enum Symbol {
 impl Symbol {
     fn display(self) -> &'static str {
         match self {
+            Self::Dollar => "$",
+            Self::Caret => "^",
             Self::At => "@",
             Self::Assign => "=",
             Self::AddAssign => "+=",
@@ -1618,7 +1781,7 @@ fn tokenize(source: &str) -> Result<Tokenized, ParseError> {
     let mut tokens = Vec::new();
     let mut offsets = Vec::new();
     let mut cursor = 0;
-    let mut continuation_depth = 0usize;
+    let mut delimiters = Vec::new();
 
     while cursor < source.len() {
         let ch = source[cursor..].chars().next().unwrap();
@@ -1628,9 +1791,12 @@ fn tokenize(source: &str) -> Result<Tokenized, ParseError> {
             if ch == '\r' && source[cursor..].starts_with('\n') {
                 cursor += 1;
             }
-            if continuation_depth == 0 && !matches!(tokens.last(), Some(Token::Newline)) {
+            if delimiters.is_empty() && !matches!(tokens.last(), Some(Token::Newline)) {
                 offsets.push(cursor);
                 tokens.push(Token::Newline);
+            } else if delimiters.last() == Some(&true) && !matches!(tokens.last(), Some(Token::ListNewline)) {
+                offsets.push(cursor);
+                tokens.push(Token::ListNewline);
             }
             continue;
         }
@@ -1687,12 +1853,15 @@ fn tokenize(source: &str) -> Result<Tokenized, ParseError> {
         }
 
         let (symbol, next_cursor) = read_symbol(source, cursor)?;
+        let list_literal = symbol == Symbol::LeftBracket
+            && (!matches!(tokens.last(), Some(Token::Ident(_) | Token::Str(_)) | Some(Token::Symbol(Symbol::RightParen | Symbol::RightBracket)))
+                || matches!(tokens.get(tokens.len().wrapping_sub(2)), Some(Token::Keyword(word)) if word == "List"));
         offsets.push(cursor);
         tokens.push(Token::Symbol(symbol));
         match symbol {
-            Symbol::LeftParen | Symbol::LeftBracket => continuation_depth += 1,
+            Symbol::LeftParen | Symbol::LeftBracket => delimiters.push(list_literal),
             Symbol::RightParen | Symbol::RightBracket => {
-                continuation_depth = continuation_depth.saturating_sub(1)
+                delimiters.pop();
             }
             _ => {}
         }
@@ -1865,7 +2034,9 @@ fn read_symbol(source: &str, cursor: usize) -> Result<(Symbol, usize), ParseErro
 
     let ch = rest.chars().next().unwrap();
     let symbol = match ch {
+        '$' => Symbol::Dollar,
         '@' => Symbol::At,
+        '^' => Symbol::Caret,
         '=' => Symbol::Assign,
         '>' => Symbol::Greater,
         '<' => Symbol::Less,
@@ -1943,6 +2114,7 @@ fn is_keyword(value: &str) -> bool {
             | "break"
             | "continue"
             | "func"
+            | "DLLfunc"
             | "return"
             | "ERR"
             | "true"
@@ -2020,11 +2192,38 @@ AVInt std::main() {
     }
 
     #[test]
+    fn parses_dll_abi_contracts_without_promoting_them_to_source_types() {
+        let program = parse_program(
+            r#"include >> "kernel32.dll"
+DLLfunc U32 kernel32::GetCurrentProcessId()
+DLLfunc Ptr kernel32::GetCurrentProcess()
+DLLfunc Void kernel32::Sleep(U32 milliseconds)
+"#,
+        )
+        .unwrap();
+
+        assert!(matches!(
+            &program.statements[1],
+            Statement::FunctionDecl(function)
+                if function.name == "kernel32.GetCurrentProcessId"
+                    && function.return_contract
+                        == FunctionContract::exact(ValueType::Int, ProtectionLevel::Av)
+        ));
+        assert!(matches!(
+            &program.statements[3],
+            Statement::FunctionDecl(function)
+                if function.name == "kernel32.Sleep"
+                    && function.param_contracts
+                        == vec![FunctionContract::exact(ValueType::Int, ProtectionLevel::Av)]
+        ));
+    }
+
+    #[test]
     fn rejects_methods_and_inheritance_inside_structs() {
         for source in [
-            "struct Bad {\n  func method() {\n    return 0\n  }\n}",
+            "struct Bad {\n  func anys VTime method() {\n    return 0\n  }\n}",
             "struct Bad {\n  class::inheritance \"Base\"\n}",
-            "struct Bad {\n  override func method() {\n    return 0\n  }\n}",
+            "struct Bad {\n  override func anys VTime method() {\n    return 0\n  }\n}",
         ] {
             assert!(parse_program(source).is_err(), "accepted `{source}`");
         }
@@ -2036,23 +2235,23 @@ AVInt std::main() {
             r#"include >> classes
 class Machine {
   AVStr color = "unknown"
-  func __init__(color) {
+  func anys VTime __init__(anys VTime color) {
     self.color = color
   }
-  func __out__() {
+  func anys VTime __out__() {
     out self.color
   }
-  func label() {
+  func anys VTime label() {
     return self.color
   }
 }
 class Vehicle {
   class::inheritance "Machine"
   class::exclude "label" method >> Machine
-  func __init__(color) {
+  func anys VTime __init__(anys VTime color) {
     self.color = color
   }
-  override func __out__() {
+  override func anys VTime __out__() {
     out self.color
   }
 }
@@ -2224,7 +2423,7 @@ AVInt std::main() {
         for source in [
             "out 1 out 2",
             "AVInt first = 1 AVInt second = 2",
-            "func work() { return 1 }",
+            "func anys VTime work() { return 1 }",
             "if true {\n  out 1 }",
             "while (true) (1) { out 1\n}",
             "pick([1]): item { out item\n}",
@@ -2259,9 +2458,9 @@ AVInt std::main() {
             "List \"items\" = []",
             "VTime \"temp\" = 1",
             "func \"f\"() { return 1 }",
-            "func f(\"x\") { return 1 }",
-            "func f(a b) { return a }",
-            "func f(a,) { return a }",
+            "func anys VTime f(anys VTime \"x\") { return 1 }",
+            "func anys VTime f(anys VTime a b) { return a }",
+            "func anys VTime f(anys VTime a, anys VTime ) { return a }",
             "pick([1]): \"item\" { out 1 }",
             "secretup(\"value\")",
             "type, \"level\" = info(source)",
@@ -2542,7 +2741,7 @@ while (true) (max_iterations) {
             r#"include >> raw_memory
 @marked
 @collector
-func work() {
+func anys VTime work() {
   return 1
 }
 AVInt std::main() {
@@ -2558,14 +2757,14 @@ AVInt std::main() {
             matches!(&program.statements[1], Statement::FunctionDecl(function) if function.name == "work")
         );
         assert!(parse_program("@marked AVInt value = 1").is_err());
-        assert!(parse_program("@unknown func work() { return 1 }").is_err());
+        assert!(parse_program("@unknown func anys VTime work() { return 1 }").is_err());
     }
 
     #[test]
     fn parses_match_while_handlers_and_error_return() {
         let program = parse_program(
             r#"
-            func abort() {
+            func anys VTime abort() {
               return(ERR=["boom"][7])
             }
             AVInt value = 4
@@ -2679,7 +2878,7 @@ AVInt std::main() {
     fn parses_functions_calls_conversions_secretup_stop_and_fail() {
         let program = parse_program(
             r#"
-            func parse_age(raw) {
+            func anys VTime parse_age(anys VTime raw) {
               VTime age = int(raw)
 
               if age == NONE {
@@ -2803,7 +3002,7 @@ AVInt std::main() {
     #[test]
     fn parses_function_call_as_a_statement() {
         let program = parse_program(
-            r#"func touch(value) {
+            r#"func anys VTime touch(anys VTime value) {
   return value
 }
 touch(42)"#,

@@ -2,35 +2,35 @@
 # It lowers identity-bearing class syntax to ordinary functions plus the
 # table operations exported by libraries/classes.apl.
 
-func classlower.ok(value) {
+func anys VTime classlower.ok(anys VTime value) {
   return [true, value]
 }
 
-func classlower.fail(message, node) {
+func anys VTime classlower.fail(anys VTime message, anys VTime node) {
   return [false, message, node]
 }
 
-func classlower.class_name(node) {
+func anys VTime classlower.class_name(anys VTime node) {
   return get(node, 1)
 }
 
-func classlower.class_parent(node) {
+func anys VTime classlower.class_parent(anys VTime node) {
   return get(node, 2)
 }
 
-func classlower.class_exclusions(node) {
+func anys VTime classlower.class_exclusions(anys VTime node) {
   return get(node, 3)
 }
 
-func classlower.class_fields(node) {
+func anys VTime classlower.class_fields(anys VTime node) {
   return get(node, 4)
 }
 
-func classlower.class_methods(node) {
+func anys VTime classlower.class_methods(anys VTime node) {
   return get(node, 5)
 }
 
-func classlower.find(classes, name) {
+func anys VTime classlower.find(anys VTime classes, anys VTime name) {
   pick(classes): class_node {
     if classlower.class_name(class_node) == name {
       return class_node
@@ -39,7 +39,7 @@ func classlower.find(classes, name) {
   return NONE
 }
 
-func classlower.includes_value(values, requested) {
+func anys VTime classlower.includes_value(anys VTime values, anys VTime requested) {
   pick(values): value {
     if value == requested {
       return true
@@ -48,7 +48,7 @@ func classlower.includes_value(values, requested) {
   return false
 }
 
-func classlower.own_method(class_node, name) {
+func anys VTime classlower.own_method(anys VTime class_node, anys VTime name) {
   pick(classlower.class_methods(class_node)): entry {
     VTime method = get(entry, 1)
     if get(method, 1) == name {
@@ -58,7 +58,7 @@ func classlower.own_method(class_node, name) {
   return NONE
 }
 
-func classlower.excludes_method(class_node, name) {
+func anys VTime classlower.excludes_method(anys VTime class_node, anys VTime name) {
   pick(classlower.class_exclusions(class_node)): exclusion {
     if get(exclusion, 0) == name {
       return true
@@ -67,7 +67,7 @@ func classlower.excludes_method(class_node, name) {
   return false
 }
 
-func classlower.effective_method(classes, class_node, name) {
+func anys VTime classlower.effective_method(anys VTime classes, anys VTime class_node, anys VTime name) {
   VTime own = classlower.own_method(class_node, name)
   if own != NONE {
     return [classlower.class_name(class_node), get(own, 1)]
@@ -86,7 +86,7 @@ func classlower.effective_method(classes, class_node, name) {
   return classlower.effective_method(classes, parent_node, name)
 }
 
-func classlower.field_name(field) {
+func anys VTime classlower.field_name(anys VTime field) {
   if parser.node_kind(field) == parser.NODE_DECL {
     return get(field, 2)
   }
@@ -96,7 +96,7 @@ func classlower.field_name(field) {
   return get(field, 1)
 }
 
-func classlower.field_value(field) {
+func anys VTime classlower.field_value(anys VTime field) {
   if parser.node_kind(field) == parser.NODE_DECL {
     return get(field, 3)
   }
@@ -106,7 +106,25 @@ func classlower.field_value(field) {
   return get(field, 2)
 }
 
-func classlower.effective_fields(classes, class_node) {
+# Class storage is dynamically addressed at runtime, but a statically known
+# field still has a declaration-level secrecy contract.  Keep that contract on
+# the lowered getter expression so generic `classes._get` cannot erase it.
+func anys VTime classlower.field_protection(anys VTime field) {
+  if parser.node_kind(field) != parser.NODE_DECL {
+    return "AV"
+  }
+
+  VTime declaration = get(field, 1)
+  if declaration[0:4] == "SASV" {
+    return "SASV"
+  }
+  if declaration[0:3] == "ASV" {
+    return "ASV"
+  }
+  return "AV"
+}
+
+func anys VTime classlower.effective_fields(anys VTime classes, anys VTime class_node) {
   VTime fields = []
   VTime parent = classlower.class_parent(class_node)
   if parent != NONE {
@@ -121,7 +139,7 @@ func classlower.effective_fields(classes, class_node) {
   return fields
 }
 
-func classlower.effective_field(classes, class_node, requested) {
+func anys VTime classlower.effective_field(anys VTime classes, anys VTime class_node, anys VTime requested) {
   pick(classlower.effective_fields(classes, class_node)): field {
     if classlower.field_name(field) == requested {
       return field
@@ -130,7 +148,17 @@ func classlower.effective_field(classes, class_node, requested) {
   return NONE
 }
 
-func classlower.is_descendant(classes, child_name, parent_name) {
+func anys VTime classlower.field_read_expr(anys VTime classes, anys VTime class_name, anys VTime target, anys VTime field_name) {
+  VTime field = classlower.effective_field(classes, classlower.find(classes, class_name), field_name)
+  VTime value = [parser.EXPR_CALL, "classes._get", [target, [parser.EXPR_STR, field_name]]]
+  VTime protection = classlower.field_protection(field)
+  if protection == "AV" {
+    return value
+  }
+  return [parser.EXPR_TAG, value, protection]
+}
+
+func anys VTime classlower.is_descendant(anys VTime classes, anys VTime child_name, anys VTime parent_name) {
   VTime current = classlower.find(classes, child_name)
   while (current != NONE) (-1) {
     if classlower.class_name(current) == parent_name {
@@ -145,7 +173,7 @@ func classlower.is_descendant(classes, child_name, parent_name) {
   return false
 }
 
-func classlower.ancestry(classes, class_node) {
+func anys VTime classlower.ancestry(anys VTime classes, anys VTime class_node) {
   VTime result = []
   VTime parent = classlower.class_parent(class_node)
   if parent != NONE {
@@ -158,23 +186,23 @@ func classlower.ancestry(classes, class_node) {
   return result
 }
 
-func classlower.method_impl_name(class_name, method_name) {
+func anys VTime classlower.method_impl_name(anys VTime class_name, anys VTime method_name) {
   return join(["aplclass.impl.", class_name, ".", method_name], "")
 }
 
-func classlower.constructor_name(class_name) {
+func anys VTime classlower.constructor_name(anys VTime class_name) {
   return join(["aplclass.new.", class_name], "")
 }
 
-func classlower.dispatch_name(class_name, method_name) {
+func anys VTime classlower.dispatch_name(anys VTime class_name, anys VTime method_name) {
   return join(["aplclass.dispatch.", class_name, ".", method_name], "")
 }
 
-func classlower.setter_name(class_name, field_name) {
+func anys VTime classlower.setter_name(anys VTime class_name, anys VTime field_name) {
   return join(["aplclass.set.", class_name, ".", field_name], "")
 }
 
-func classlower.surface_field(field) {
+func anys VTime classlower.surface_field(anys VTime field) {
   VTime kind = parser.node_kind(field)
   if kind == parser.NODE_DECL {
     return [kind, get(field, 1), get(field, 2), get(field, 3)]
@@ -185,7 +213,7 @@ func classlower.surface_field(field) {
   return [kind, get(field, 1), get(field, 2)]
 }
 
-func classlower.surface(class_node) {
+func anys VTime classlower.surface(anys VTime class_node) {
   VTime fields = []
   pick(classlower.class_fields(class_node)): field {
     add(fields, classlower.surface_field(field))
@@ -207,7 +235,7 @@ func classlower.surface(class_node) {
   ]
 }
 
-func classlower.surface_is_valid(surface) {
+func anys VTime classlower.surface_is_valid(anys VTime surface) {
   if len(surface) != 6 {
     return false
   }
@@ -297,7 +325,7 @@ func classlower.surface_is_valid(surface) {
   return true
 }
 
-func classlower.env_get(env, name) {
+func anys VTime classlower.env_get(anys VTime env, anys VTime name) {
   VTime index = len(env) - 1
   while (index >= 0) (-1) {
     VTime entry = get(env, index)
@@ -309,7 +337,7 @@ func classlower.env_get(env, name) {
   return NONE
 }
 
-func classlower.env_put(env, name, class_name) {
+func anys VTime classlower.env_put(anys VTime env, anys VTime name, anys VTime class_name) {
   VTime result = []
   pick(env): entry {
     if get(entry, 0) != name {
@@ -320,7 +348,7 @@ func classlower.env_put(env, name, class_name) {
   return result
 }
 
-func classlower.expr_class(expression, env, classes) {
+func anys VTime classlower.expr_class(anys VTime expression, anys VTime env, anys VTime classes) {
   VTime kind = parser.expr_kind(expression)
   if kind == parser.EXPR_VAR {
     return classlower.env_get(env, get(expression, 1))
@@ -334,7 +362,7 @@ func classlower.expr_class(expression, env, classes) {
   return NONE
 }
 
-func classlower.rewrite_exprs(expressions, env, classes) {
+func anys VTime classlower.rewrite_exprs(anys VTime expressions, anys VTime env, anys VTime classes) {
   VTime result = []
   pick(expressions): expression {
     add(result, classlower.rewrite_expr(expression, env, classes))
@@ -342,14 +370,14 @@ func classlower.rewrite_exprs(expressions, env, classes) {
   return result
 }
 
-func classlower.rewrite_optional_expr(expression, env, classes) {
+func anys VTime classlower.rewrite_optional_expr(anys VTime expression, anys VTime env, anys VTime classes) {
   if expression == NONE {
     return NONE
   }
   return classlower.rewrite_expr(expression, env, classes)
 }
 
-func classlower.rewrite_expr(expression, env, classes) {
+func anys VTime classlower.rewrite_expr(anys VTime expression, anys VTime env, anys VTime classes) {
   VTime kind = parser.expr_kind(expression)
 
   if kind == parser.EXPR_VAR {
@@ -360,7 +388,7 @@ func classlower.rewrite_expr(expression, env, classes) {
       VTime static_class = classlower.env_get(env, target)
       if static_class != NONE {
         if classlower.effective_field(classes, classlower.find(classes, static_class), get(parts, 1)) != NONE {
-          return [parser.EXPR_CALL, "classes._get", [[parser.EXPR_VAR, target], [parser.EXPR_STR, get(parts, 1)]]]
+          return classlower.field_read_expr(classes, static_class, [parser.EXPR_VAR, target], get(parts, 1))
         }
       }
     }
@@ -411,7 +439,7 @@ func classlower.rewrite_expr(expression, env, classes) {
   return expression
 }
 
-func classlower.rewrite_block(statements, env, classes) {
+func anys VTime classlower.rewrite_block(anys VTime statements, anys VTime env, anys VTime classes) {
   VTime result = []
 
   pick(statements): statement {
@@ -457,7 +485,7 @@ func classlower.rewrite_block(statements, env, classes) {
           VTime op = get(statement, 2)
           if op != "=" {
             VTime binary_op = op[:len(op) - 1]
-            replacement = [parser.EXPR_BINARY, binary_op, [parser.EXPR_CALL, "classes._get", [[parser.EXPR_VAR, target], [parser.EXPR_STR, field_name]]], replacement]
+            replacement = [parser.EXPR_BINARY, binary_op, classlower.field_read_expr(classes, static_class, [parser.EXPR_VAR, target], field_name), replacement]
           }
           add(result, [parser.NODE_EXPR, [parser.EXPR_CALL, classlower.setter_name(static_class, field_name), [[parser.EXPR_VAR, target], replacement]]])
           continue
@@ -605,7 +633,7 @@ func classlower.rewrite_block(statements, env, classes) {
   return [true, result, env]
 }
 
-func classlower.validate_class(classes, class_node) {
+func anys VTime classlower.validate_class(anys VTime classes, anys VTime class_node) {
   VTime name = classlower.class_name(class_node)
   VTime parent = classlower.class_parent(class_node)
 
@@ -723,7 +751,7 @@ func classlower.validate_class(classes, class_node) {
   return classlower.ok(class_node)
 }
 
-func classlower.method_function(classes, class_node, entry) {
+func anys VTime classlower.method_function(anys VTime classes, anys VTime class_node, anys VTime entry) {
   VTime method = get(entry, 1)
   VTime params = ["self"]
   pick(get(method, 2)): param {
@@ -737,7 +765,7 @@ func classlower.method_function(classes, class_node, entry) {
   return [true, [parser.NODE_FUNC, classlower.method_impl_name(classlower.class_name(class_node), get(method, 1)), params, get(body_report, 1)]]
 }
 
-func classlower.constructor_function(classes, class_node) {
+func anys VTime classlower.constructor_function(anys VTime classes, anys VTime class_node) {
   VTime init_entry = classlower.own_method(class_node, "__init__")
   VTime init_method = get(init_entry, 1)
   VTime params = get(init_method, 2)
@@ -775,7 +803,7 @@ func classlower.constructor_function(classes, class_node) {
   return [parser.NODE_FUNC, classlower.constructor_name(classlower.class_name(class_node)), params, body]
 }
 
-func classlower.setter_function(class_node, field) {
+func anys VTime classlower.setter_function(anys VTime class_node, anys VTime field) {
   VTime class_name = classlower.class_name(class_node)
   VTime field_name = classlower.field_name(field)
   VTime checked_name = join(["__apl_checked_", class_name, "_", field_name], "")
@@ -793,7 +821,7 @@ func classlower.setter_function(class_node, field) {
   return [parser.NODE_FUNC, classlower.setter_name(class_name, field_name), ["self", "value"], body]
 }
 
-func classlower.dispatch_body(classes, static_class, method_name, params, index) {
+func anys VTime classlower.dispatch_body(anys VTime classes, anys VTime static_class, anys VTime method_name, anys VTime params, anys VTime index) {
   if index >= len(classes) {
     return [[parser.NODE_FAIL, [parser.EXPR_STR, join(["invalid dynamic class for method `", method_name, "`"], "")]]]
   }
@@ -817,7 +845,7 @@ func classlower.dispatch_body(classes, static_class, method_name, params, index)
   return [[parser.NODE_IF, condition, [call], rest]]
 }
 
-func classlower.dispatch_functions(classes, class_node) {
+func anys VTime classlower.dispatch_functions(anys VTime classes, anys VTime class_node) {
   VTime result = []
   VTime method_names = []
   VTime current = class_node
@@ -853,7 +881,7 @@ func classlower.dispatch_functions(classes, class_node) {
   return result
 }
 
-func classlower.has_local_descendant(classes, local_classes, class_node) {
+func anys VTime classlower.has_local_descendant(anys VTime classes, anys VTime local_classes, anys VTime class_node) {
   pick(local_classes): local_class {
     if classlower.is_descendant(classes, classlower.class_name(local_class), classlower.class_name(class_node)) {
       return true
@@ -862,7 +890,7 @@ func classlower.has_local_descendant(classes, local_classes, class_node) {
   return false
 }
 
-func classlower.lower(statements, includes, imported_classes) {
+func anys VTime classlower.lower(anys VTime statements, anys VTime includes, anys VTime imported_classes) {
   VTime local_classes = []
   VTime ordinary = []
 

@@ -46,26 +46,26 @@ AVStr native.OP_PICK_ENTER = "PICK_ENTER"
 AVStr native.OP_PICK_NEXT = "PICK_NEXT"
 AVStr native.OP_PICK_EXIT = "PICK_EXIT"
 
-func native.opcode(instruction) {
+func anys VTime native.opcode(anys VTime instruction) {
   return get(instruction, 0)
 }
 
-func native.state(code, next_id) {
+func anys VTime native.state(anys VTime code, anys VTime next_id) {
   return [code, next_id]
 }
 
-func native.emit(state, instruction) {
+func anys VTime native.emit(anys VTime state, anys VTime instruction) {
   VTime code = get(state, 0)
   add(code, instruction)
   return native.state(code, get(state, 1))
 }
 
-func native.reserve_id(state) {
+func anys VTime native.reserve_id(anys VTime state) {
   VTime identifier = get(state, 1)
   return [native.state(get(state, 0), identifier + 1), identifier]
 }
 
-func native.lower_exprs(expressions, state) {
+func anys VTime native.lower_exprs(anys VTime expressions, anys VTime state) {
   pick(expressions): expression {
     state = native.lower_expr(expression, state)
   }
@@ -73,7 +73,7 @@ func native.lower_exprs(expressions, state) {
   return state
 }
 
-func native.arg_targets(expressions) {
+func anys VTime native.arg_targets(anys VTime expressions) {
   VTime targets = []
 
   pick(expressions): expression {
@@ -87,7 +87,7 @@ func native.arg_targets(expressions) {
   return targets
 }
 
-func native.lower_expr(expression, state) {
+func anys VTime native.lower_expr(anys VTime expression, anys VTime state) {
   VTime opcode = ir.expr_opcode(expression)
 
   if opcode == ir.EXPR_LITERAL {
@@ -165,11 +165,11 @@ func native.lower_expr(expression, state) {
   return state
 }
 
-func native.current_loop(loops) {
+func anys VTime native.current_loop(anys VTime loops) {
   return get(loops, len(loops) - 1)
 }
 
-func native.lower_instruction(instruction, state, loops, scope_depth) {
+func anys VTime native.lower_instruction(anys VTime instruction, anys VTime state, anys VTime loops, anys VTime scope_depth) {
   VTime opcode = ir.opcode(instruction)
 
   if opcode == ir.OP_DECL {
@@ -403,7 +403,7 @@ func native.lower_instruction(instruction, state, loops, scope_depth) {
   return state
 }
 
-func native.lower_program(program, state, loops, scope_depth) {
+func anys VTime native.lower_program(anys VTime program, anys VTime state, anys VTime loops, anys VTime scope_depth) {
   pick(program): instruction {
     state = native.lower_instruction(instruction, state, loops, scope_depth)
   }
@@ -411,7 +411,7 @@ func native.lower_program(program, state, loops, scope_depth) {
   return state
 }
 
-func native.lower_functions(functions, next_id) {
+func anys VTime native.lower_functions(anys VTime functions, anys VTime next_id) {
   VTime names = get(functions, 0)
   VTime params = get(functions, 1)
   VTime bodies = get(functions, 2)
@@ -430,7 +430,7 @@ func native.lower_functions(functions, next_id) {
   return [lowered, next_id]
 }
 
-func native.lower_loaded_image_report(loaded) {
+func anys VTime native.lower_loaded_image_report(anys VTime loaded) {
   if vm.loaded_image_is_valid(loaded) != true {
     return [vm.FLOW_FAIL, "invalid loaded image"]
   }
@@ -452,15 +452,15 @@ func native.lower_loaded_image_report(loaded) {
   return [vm.FLOW_OK, image]
 }
 
-func native.lower_loaded_image(loaded) {
+func anys VTime native.lower_loaded_image(anys VTime loaded) {
   return get(native.lower_loaded_image_report(loaded), 1)
 }
 
-func native.nonnegative_int(value) {
+func anys VTime native.nonnegative_int(anys VTime value) {
   return (verifier.is_int(value)) and (value >= 0)
 }
 
-func native.is_list(value) {
+func anys VTime native.is_list(anys VTime value) {
   if value == NONE {
     return false
   }
@@ -480,7 +480,7 @@ func native.is_list(value) {
   return verifier.is_str(value) != true
 }
 
-func native.instruction_is_valid(instruction, function_arities) {
+func anys VTime native.instruction_is_valid(anys VTime instruction, anys VTime function_arities) {
   if native.is_list(instruction) != true {
     return false
   }
@@ -519,7 +519,7 @@ func native.instruction_is_valid(instruction, function_arities) {
     VTime arg_count = get(instruction, 2)
     VTime targets = get(instruction, 3)
 
-    if (verifier.builtin_arity(get(instruction, 1)) != arg_count) or (native.nonnegative_int(arg_count) != true) {
+    if (verifier.builtin_accepts_arity(get(instruction, 1), arg_count) != true) or (native.nonnegative_int(arg_count) != true) {
       return false
     }
 
@@ -541,7 +541,7 @@ func native.instruction_is_valid(instruction, function_arities) {
 
     VTime name = get(instruction, 1)
 
-    if (name == "add") or (name == "pop") {
+    if ((name == "add") or (name == "pop")) or (name == "del") {
       if verifier.is_str(get(targets, 0)) != true {
         return false
       }
@@ -609,7 +609,7 @@ func native.instruction_is_valid(instruction, function_arities) {
   return false
 }
 
-func native.target_label(instruction) {
+func anys VTime native.target_label(anys VTime instruction) {
   VTime opcode = native.opcode(instruction)
 
   if (opcode == native.OP_JUMP) or (opcode == native.OP_JUMP_IF_FALSE) {
@@ -627,7 +627,7 @@ func native.target_label(instruction) {
   return NONE
 }
 
-func native.stack_requirement(instruction) {
+func anys VTime native.stack_requirement(anys VTime instruction) {
   VTime opcode = native.opcode(instruction)
 
   if (opcode == native.OP_UNARY) or (opcode == native.OP_TAG) {
@@ -663,7 +663,7 @@ func native.stack_requirement(instruction) {
   return 0
 }
 
-func native.stack_production(instruction) {
+func anys VTime native.stack_production(anys VTime instruction) {
   VTime opcode = native.opcode(instruction)
   VTime producers = [native.OP_CONST, native.OP_NONE, native.OP_INPUT, native.OP_SECRET_INPUT, native.OP_LOAD, native.OP_SELF, native.OP_UNARY, native.OP_BINARY, native.OP_CALL_BUILTIN, native.OP_CALL_SLOT, native.OP_LIST, native.OP_INDEX, native.OP_SLICE, native.OP_TAG]
 
@@ -674,12 +674,12 @@ func native.stack_production(instruction) {
   return 0
 }
 
-func native.ends_stack_expression(opcode) {
+func anys VTime native.ends_stack_expression(anys VTime opcode) {
   VTime boundaries = [native.OP_DECLARE, native.OP_DECLARE_LIST, native.OP_DECLARE_VTIME, native.OP_ASSIGN, native.OP_INFO_ASSIGN, native.OP_DROP, native.OP_SECRETUP, native.OP_OUT, native.OP_STOP, native.OP_FAIL, native.OP_ERR_RETURN, native.OP_RETURN, native.OP_LABEL, native.OP_JUMP, native.OP_JUMP_IF_FALSE, native.OP_SCOPE_ENTER, native.OP_SCOPE_EXIT, native.OP_UNWIND_JUMP, native.OP_LOOP_ENTER, native.OP_LOOP_CHECK, native.OP_LOOP_EXIT, native.OP_PICK_ENTER, native.OP_PICK_NEXT, native.OP_PICK_EXIT]
   return checker.value_exists(boundaries, opcode)
 }
 
-func native.code_stack_is_valid(code) {
+func anys VTime native.code_stack_is_valid(anys VTime code) {
   VTime depth = 0
 
   pick(code): instruction {
@@ -701,7 +701,7 @@ func native.code_stack_is_valid(code) {
   return depth == 0
 }
 
-func native.code_is_valid(code, function_arities) {
+func anys VTime native.code_is_valid(anys VTime code, anys VTime function_arities) {
   if native.is_list(code) != true {
     return false
   }
@@ -737,7 +737,7 @@ func native.code_is_valid(code, function_arities) {
   return native.code_stack_is_valid(code)
 }
 
-func native.functions_are_valid(functions) {
+func anys VTime native.functions_are_valid(anys VTime functions) {
   if native.is_list(functions) != true {
     return false
   }
@@ -799,7 +799,7 @@ func native.functions_are_valid(functions) {
   return true
 }
 
-func native.function_arities(functions) {
+func anys VTime native.function_arities(anys VTime functions) {
   VTime arities = []
 
   pick(functions): function {
@@ -809,7 +809,7 @@ func native.function_arities(functions) {
   return arities
 }
 
-func native.image_is_valid(image) {
+func anys VTime native.image_is_valid(anys VTime image) {
   if native.is_list(image) != true {
     return false
   }
@@ -839,7 +839,7 @@ func native.image_is_valid(image) {
   return verifier.library_manifest_is_valid(get(image, 3))
 }
 
-func native.encode_image_report(image) {
+func anys VTime native.encode_image_report(anys VTime image) {
   if native.image_is_valid(image) != true {
     return [vm.FLOW_FAIL, "invalid low IR image"]
   }
@@ -848,11 +848,11 @@ func native.encode_image_report(image) {
   return [vm.FLOW_OK, join([native.HEADER, payload], "")]
 }
 
-func native.encode_image(image) {
+func anys VTime native.encode_image(anys VTime image) {
   return get(native.encode_image_report(image), 1)
 }
 
-func native.decode_image_report(encoded) {
+func anys VTime native.decode_image_report(anys VTime encoded) {
   VTime header_size = len(native.HEADER)
 
   if len(encoded) < header_size {
@@ -882,11 +882,11 @@ func native.decode_image_report(encoded) {
   return [vm.FLOW_OK, image]
 }
 
-func native.decode_image(encoded) {
+func anys VTime native.decode_image(anys VTime encoded) {
   return get(native.decode_image_report(encoded), 1)
 }
 
-func native.lower_linked_artifact_report(encoded) {
+func anys VTime native.lower_linked_artifact_report(anys VTime encoded) {
   VTime loaded = artifact.decode_loaded_report(encoded)
 
   if get(loaded, 0) != vm.FLOW_OK {
@@ -902,7 +902,7 @@ func native.lower_linked_artifact_report(encoded) {
   return native.encode_image_report(get(lowered, 1))
 }
 
-func native.describe_code(code, indent) {
+func anys VTime native.describe_code(anys VTime code, anys VTime indent) {
   VTime parts = []
   VTime index = 0
 
@@ -914,7 +914,7 @@ func native.describe_code(code, indent) {
   return join(parts, "")
 }
 
-func native.describe_image_report(encoded) {
+func anys VTime native.describe_image_report(anys VTime encoded) {
   VTime decoded = native.decode_image_report(encoded)
 
   if get(decoded, 0) != vm.FLOW_OK {

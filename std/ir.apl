@@ -38,19 +38,19 @@ AVStr ir.EXPR_SLICE = "SLICE"
 AVStr ir.EXPR_SELF = "SELF"
 AVStr ir.EXPR_TAG = "TAG"
 
-func ir.opcode(instruction) {
+func anys VTime ir.opcode(anys VTime instruction) {
   return get(instruction, 0)
 }
 
-func ir.expr_opcode(expression) {
+func anys VTime ir.expr_opcode(anys VTime expression) {
   return get(expression, 0)
 }
 
-func ir.expr_value(expression) {
+func anys VTime ir.expr_value(anys VTime expression) {
   return get(expression, 2)
 }
 
-func ir.runtime_call_name(name) {
+func anys VTime ir.runtime_call_name(anys VTime name) {
   if name == "std::main" {
     return name
   }
@@ -68,7 +68,7 @@ func ir.runtime_call_name(name) {
   return join([get(parts, 0), ".", get(parts, 1)], "")
 }
 
-func ir.compile_expr(expression) {
+func anys VTime ir.compile_expr(anys VTime expression) {
   VTime kind = parser.expr_kind(expression)
   VTime value = parser.expr_value(expression)
 
@@ -135,7 +135,7 @@ func ir.compile_expr(expression) {
   return [ir.EXPR_LITERAL, kind, value]
 }
 
-func ir.compile_optional_expr(expression) {
+func anys VTime ir.compile_optional_expr(anys VTime expression) {
   if expression == NONE {
     return [ir.EXPR_NONE, parser.EXPR_NONE, NONE]
   }
@@ -143,7 +143,7 @@ func ir.compile_optional_expr(expression) {
   return ir.compile_expr(expression)
 }
 
-func ir.compile_node(node) {
+func anys VTime ir.compile_node(anys VTime node) {
   VTime kind = parser.node_kind(node)
 
   if (((kind == parser.NODE_INCLUDE) or (kind == parser.NODE_EXCLUDE)) or (kind == parser.NODE_USING)) or (kind == parser.NODE_NC) {
@@ -245,7 +245,7 @@ func ir.compile_node(node) {
   return [ir.OP_ERROR, "unknown AST node"]
 }
 
-func ir.compile_ast(statements) {
+func anys VTime ir.compile_ast(anys VTime statements) {
   VTime instructions = []
 
   pick(statements): statement {
@@ -265,6 +265,6 @@ func ir.compile_ast(statements) {
   return instructions
 }
 
-func ir.compile_source(source) {
+func anys VTime ir.compile_source(anys VTime source) {
   return ir.compile_ast(parser.parse_source(source))
 }

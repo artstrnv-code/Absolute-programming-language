@@ -1,12 +1,12 @@
-func math.pi() {
+func anys VTime math.pi() {
   return 3.141592653589793
 }
 
-func math.e() {
+func anys VTime math.e() {
   return 2.718281828459045
 }
 
-func math.fcl(number) {
+func anys VTime math.fcl(anys VTime number) {
   VTime __math_fcl_int = std::int(number)
   if (__math_fcl_int == NONE) {
     return NONE
@@ -29,7 +29,7 @@ func math.fcl(number) {
   return __math_fcl_result
 }
 
-func math.abs(value) {
+func anys VTime math.abs(anys VTime value) {
   VTime __math_abs_value = std::float(value)
   if (__math_abs_value < 0.0) {
     return 0.0 - __math_abs_value
@@ -37,7 +37,7 @@ func math.abs(value) {
   return __math_abs_value
 }
 
-func math.ln(value) {
+func anys VTime math.ln(anys VTime value) {
   VTime __math_ln_value = std::float(value)
   if (__math_ln_value <= 0.0) {
     return NONE
@@ -72,7 +72,7 @@ func math.ln(value) {
   return 2.0 * __math_ln_sum + __math_ln_power * 0.6931471805599453
 }
 
-func math.log(base, number) {
+func anys VTime math.log(anys VTime base, anys VTime number) {
   VTime __math_log_base = std::float(base)
   VTime __math_log_number = std::float(number)
   if (__math_log_base <= 0.0) {
@@ -96,7 +96,7 @@ func math.log(base, number) {
   return __math_log_number_ln / __math_log_base_ln
 }
 
-func math.sqrt(value) {
+func anys VTime math.sqrt(anys VTime value) {
   VTime __math_sqrt_value = std::float(value)
   if (__math_sqrt_value < 0.0) {
     return NONE
@@ -133,7 +133,7 @@ func math.sqrt(value) {
   return __math_sqrt_next * __math_sqrt_scale
 }
 
-func math.cbrt(value) {
+func anys VTime math.cbrt(anys VTime value) {
   VTime __math_cbrt_value = std::float(value)
   VTime __math_cbrt_sign = 1.0
   if (__math_cbrt_value < 0.0) {
@@ -172,15 +172,15 @@ func math.cbrt(value) {
   return __math_cbrt_sign * __math_cbrt_next * __math_cbrt_scale
 }
 
-func math.rad(degrees) {
+func anys VTime math.rad(anys VTime degrees) {
   return std::float(degrees) * (math::pi() / 180.0)
 }
 
-func math.deg(radians) {
+func anys VTime math.deg(anys VTime radians) {
   return std::float(radians) * (180.0 / math::pi())
 }
 
-func math.sin(value) {
+func anys VTime math.sin(anys VTime value) {
   VTime __math_sin_x = std::float(value) % (2.0 * math::pi())
   if (__math_sin_x > math::pi()) {
     __math_sin_x -= 2.0 * math::pi()
@@ -202,7 +202,7 @@ func math.sin(value) {
   return __math_sin_result
 }
 
-func math.cos(value) {
+func anys VTime math.cos(anys VTime value) {
   VTime __math_cos_x = std::float(value) % (2.0 * math::pi())
   if (__math_cos_x > math::pi()) {
     __math_cos_x -= 2.0 * math::pi()
@@ -224,7 +224,7 @@ func math.cos(value) {
   return __math_cos_result
 }
 
-func math.tan(value) {
+func anys VTime math.tan(anys VTime value) {
   VTime __math_tan_sin = math::sin(value)
   VTime __math_tan_cos = math::cos(value)
   if (__math_tan_cos == 0.0) {
@@ -233,7 +233,7 @@ func math.tan(value) {
   return __math_tan_sin / __math_tan_cos
 }
 
-func math.ctg(value) {
+func anys VTime math.ctg(anys VTime value) {
   VTime __math_ctg_sin = math::sin(value)
   if (__math_ctg_sin == 0.0) {
     return NONE
@@ -241,7 +241,7 @@ func math.ctg(value) {
   return math::cos(value) / __math_ctg_sin
 }
 
-func math.atan_series(value) {
+func anys VTime math.atan_series(anys VTime value) {
   VTime __math_atan_series_x2 = value * value
   VTime __math_atan_series_term = value
   VTime __math_atan_series_result = value
@@ -256,7 +256,7 @@ func math.atan_series(value) {
   return __math_atan_series_result
 }
 
-func math.atan(value) {
+func anys VTime math.atan(anys VTime value) {
   VTime __math_atan_x = std::float(value)
   VTime __math_atan_sign = 1.0
   if (__math_atan_x < 0.0) {
@@ -277,7 +277,7 @@ func math.atan(value) {
   return __math_atan_sign * __math_atan_result
 }
 
-func math.asin(value) {
+func anys VTime math.asin(anys VTime value) {
   VTime __math_asin_x = std::float(value)
   if (__math_asin_x < (0.0 - 1.0)) {
     return NONE
@@ -294,7 +294,7 @@ func math.asin(value) {
   return math::atan(__math_asin_x / math::sqrt(1.0 - __math_asin_x * __math_asin_x))
 }
 
-func math.acos(value) {
+func anys VTime math.acos(anys VTime value) {
   VTime __math_acos_asin = math::asin(value)
   if (__math_acos_asin == NONE) {
     return NONE
@@ -302,6 +302,6 @@ func math.acos(value) {
   return math::pi() / 2.0 - __math_acos_asin
 }
 
-func math.actg(value) {
+func anys VTime math.actg(anys VTime value) {
   return math::pi() / 2.0 - math::atan(value)
 }

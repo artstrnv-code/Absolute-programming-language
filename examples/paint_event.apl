@@ -4,7 +4,7 @@ class PaintDemo {
   class::inheritance "WindowApplication"
   AVInt paint_count = 0
 
-  func __init__(window) {
+  func anys VTime __init__(anys VTime window) {
     self.window = window
     windows.set_deferred_close(window, true)
   }

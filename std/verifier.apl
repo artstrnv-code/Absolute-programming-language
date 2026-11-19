@@ -1,7 +1,7 @@
 # APL loaded-image verifier.
 # It treats decoded artifacts as untrusted and validates their complete shape.
 
-func verifier.is_int(value) {
+func anys VTime verifier.is_int(anys VTime value) {
   if value == NONE {
     return false
   }
@@ -9,7 +9,7 @@ func verifier.is_int(value) {
   return int(str(value)) == value
 }
 
-func verifier.is_float(value) {
+func anys VTime verifier.is_float(anys VTime value) {
   if value == NONE {
     return false
   }
@@ -17,7 +17,7 @@ func verifier.is_float(value) {
   return float(str(value)) == value
 }
 
-func verifier.is_str(value) {
+func anys VTime verifier.is_str(anys VTime value) {
   if value == NONE {
     return false
   }
@@ -25,7 +25,7 @@ func verifier.is_str(value) {
   return str(value) == value
 }
 
-func verifier.is_bool(value) {
+func anys VTime verifier.is_bool(anys VTime value) {
   if value == true {
     return true
   }
@@ -33,7 +33,7 @@ func verifier.is_bool(value) {
   return value == false
 }
 
-func verifier.tag_is_valid(tag) {
+func anys VTime verifier.tag_is_valid(anys VTime tag) {
   if tag == "AV" {
     return true
   }
@@ -45,7 +45,10 @@ func verifier.tag_is_valid(tag) {
   return tag == "SASV"
 }
 
-func verifier.unary_op_is_valid(op) {
+func anys VTime verifier.unary_op_is_valid(anys VTime op) {
+  if op == "^" {
+    return true
+  }
   if op == "-" {
     return true
   }
@@ -53,7 +56,10 @@ func verifier.unary_op_is_valid(op) {
   return op == "not"
 }
 
-func verifier.builtin_arity(name) {
+func anys VTime verifier.builtin_arity(anys VTime name) {
+  if name == "del" {
+    return 2
+  }
   if name == "raw_malloc" {
     return 1
   }
@@ -74,6 +80,9 @@ func verifier.builtin_arity(name) {
   }
   if name == "raw_write" {
     return 3
+  }
+  if name == "raw_write_le" {
+    return 4
   }
   if name == "raw_call" {
     return 2
@@ -102,6 +111,12 @@ func verifier.builtin_arity(name) {
   if name == "now_utc" {
     return 0
   }
+  if (((name == "fs_read") or (name == "fs_read_bytes")) or (name == "fs_exists")) or (name == "fs_remove") {
+    return 1
+  }
+  if ((name == "fs_write") or (name == "fs_append")) or (name == "fs_write_bytes") {
+    return 2
+  }
 
   if name == "sha1" {
 
@@ -120,7 +135,7 @@ func verifier.builtin_arity(name) {
   if ((((name == "windows_available") or (name == "windows_last_error")) or (name == "windows_run_message_loop")) or (name == "windows_pump_messages")) or (name == "windows_next_event") {
     return 0
   }
-  if ((((name == "windows_load_library") or (name == "windows_close_library")) or (name == "windows_utf16")) or (name == "windows_show_window")) or (name == "windows_destroy_window") {
+  if (((((name == "windows_load_library") or (name == "windows_close_library")) or (name == "windows_retire_handle")) or (name == "windows_utf16")) or (name == "windows_show_window")) or (name == "windows_destroy_window") {
     return 1
   }
   if name == "windows_call" {
@@ -306,7 +321,14 @@ func verifier.builtin_arity(name) {
   return -1
 }
 
-func verifier.exprs_are_valid(expressions, function_count) {
+func anys VTime verifier.builtin_accepts_arity(anys VTime name, anys VTime count) {
+  if (name == "get") and (count == 3) {
+    return true
+  }
+  return verifier.builtin_arity(name) == count
+}
+
+func anys VTime verifier.exprs_are_valid(anys VTime expressions, anys VTime function_count) {
   pick(expressions): expression {
     if verifier.expr_is_valid(expression, function_count) != true {
       return false
@@ -316,7 +338,7 @@ func verifier.exprs_are_valid(expressions, function_count) {
   return true
 }
 
-func verifier.literal_is_valid(kind, value) {
+func anys VTime verifier.literal_is_valid(anys VTime kind, anys VTime value) {
   if kind == parser.EXPR_INT {
     return verifier.is_int(value)
   }
@@ -336,7 +358,7 @@ func verifier.literal_is_valid(kind, value) {
   return false
 }
 
-func verifier.expr_is_valid(expression, function_count) {
+func anys VTime verifier.expr_is_valid(anys VTime expression, anys VTime function_count) {
   VTime opcode = ir.expr_opcode(expression)
 
   if opcode == ir.EXPR_LITERAL {
@@ -446,7 +468,7 @@ func verifier.expr_is_valid(expression, function_count) {
       return false
     }
 
-    if len(get(expression, 2)) != expected {
+    if verifier.builtin_accepts_arity(get(expression, 1), len(get(expression, 2))) != true {
       return false
     }
 
@@ -530,7 +552,7 @@ func verifier.expr_is_valid(expression, function_count) {
   return false
 }
 
-func verifier.instruction_is_valid(instruction, function_count) {
+func anys VTime verifier.instruction_is_valid(anys VTime instruction, anys VTime function_count) {
   VTime opcode = ir.opcode(instruction)
 
   if opcode == ir.OP_DECL {
@@ -762,7 +784,7 @@ func verifier.instruction_is_valid(instruction, function_count) {
   return false
 }
 
-func verifier.program_is_valid(program, function_count) {
+func anys VTime verifier.program_is_valid(anys VTime program, anys VTime function_count) {
   pick(program): instruction {
     if verifier.instruction_is_valid(instruction, function_count) != true {
       return false
@@ -772,7 +794,7 @@ func verifier.program_is_valid(program, function_count) {
   return true
 }
 
-func verifier.exprs_contain_call_slot(expressions) {
+func anys VTime verifier.exprs_contain_call_slot(anys VTime expressions) {
   pick(expressions): expression {
     if verifier.expr_contains_call_slot(expression) {
       return true
@@ -782,7 +804,7 @@ func verifier.exprs_contain_call_slot(expressions) {
   return false
 }
 
-func verifier.expr_contains_call_slot(expression) {
+func anys VTime verifier.expr_contains_call_slot(anys VTime expression) {
   VTime opcode = ir.expr_opcode(expression)
 
   if opcode == ir.EXPR_CALL_SLOT {
@@ -840,7 +862,7 @@ func verifier.expr_contains_call_slot(expression) {
   return false
 }
 
-func verifier.instruction_contains_call_slot(instruction) {
+func anys VTime verifier.instruction_contains_call_slot(anys VTime instruction) {
   VTime opcode = ir.opcode(instruction)
 
   if opcode == ir.OP_DECL {
@@ -950,7 +972,7 @@ func verifier.instruction_contains_call_slot(instruction) {
   return false
 }
 
-func verifier.program_contains_call_slot(program) {
+func anys VTime verifier.program_contains_call_slot(anys VTime program) {
   pick(program): instruction {
     if verifier.instruction_contains_call_slot(instruction) {
       return true
@@ -960,7 +982,7 @@ func verifier.program_contains_call_slot(program) {
   return false
 }
 
-func verifier.str_list_is_valid(values) {
+func anys VTime verifier.str_list_is_valid(anys VTime values) {
   pick(values): value {
     if verifier.is_str(value) != true {
       return false
@@ -970,7 +992,7 @@ func verifier.str_list_is_valid(values) {
   return true
 }
 
-func verifier.values_are_unique(values) {
+func anys VTime verifier.values_are_unique(anys VTime values) {
   VTime index = 0
 
   while (index < len(values)) (-1) {
@@ -990,7 +1012,7 @@ func verifier.values_are_unique(values) {
   return true
 }
 
-func verifier.params_are_valid(params_list) {
+func anys VTime verifier.params_are_valid(anys VTime params_list) {
   pick(params_list): params {
     if verifier.str_list_is_valid(params) != true {
       return false
@@ -1004,7 +1026,7 @@ func verifier.params_are_valid(params_list) {
   return true
 }
 
-func verifier.functions_are_valid(functions) {
+func anys VTime verifier.functions_are_valid(anys VTime functions) {
   if len(functions) != 4 {
     return false
   }
@@ -1047,7 +1069,7 @@ func verifier.functions_are_valid(functions) {
   return true
 }
 
-func verifier.library_manifest_is_valid(manifest) {
+func anys VTime verifier.library_manifest_is_valid(anys VTime manifest) {
   if len(manifest) != 2 {
     return false
   }
@@ -1109,7 +1131,7 @@ func verifier.library_manifest_is_valid(manifest) {
   return verifier.values_are_unique(names)
 }
 
-func verifier.loaded_image_is_valid(loaded) {
+func anys VTime verifier.loaded_image_is_valid(anys VTime loaded) {
   if len(loaded) != 3 {
     if len(loaded) != 4 {
       return false

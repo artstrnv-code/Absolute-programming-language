@@ -1,11 +1,12 @@
 use apl_core::{
-    Assignment, AssignmentOperator, BinaryOperator, ElseIfBranch, Expression, FunctionDecl,
+    Assignment, AssignmentOperator, BinaryOperator, ElseIfBranch, Expression, FunctionContract, FunctionDecl,
     IfStatement, ListDecl, ListElement, MatchCase, MatchPattern, MatchStatement, PickStatement,
     Program, ProtectionLevel, Statement, UnaryOperator, VTimeDecl, Value, ValueType, VariableDecl,
     VariableKind, WhileStatement,
 };
 
-const MAGIC: &[u8; 8] = b"APLIR001";
+const MAGIC_V1: &[u8; 8] = b"APLIR001";
+const MAGIC_V2: &[u8; 8] = b"APLIR002";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IrError {
@@ -19,14 +20,17 @@ pub enum IrError {
 
 pub fn encode_program(program: &Program) -> Result<Vec<u8>, IrError> {
     let mut writer = Writer { bytes: Vec::new() };
-    writer.bytes.extend_from_slice(MAGIC);
+    writer.bytes.extend_from_slice(MAGIC_V2);
     writer.statements(&program.statements)?;
     Ok(writer.bytes)
 }
 
 pub fn decode_program(bytes: &[u8]) -> Result<Program, IrError> {
-    let mut reader = Reader { bytes, cursor: 0 };
-    if reader.take(MAGIC.len())? != MAGIC {
+    let mut reader = Reader { bytes, cursor: 0, contracts: false };
+    let magic = reader.take(MAGIC_V2.len())?;
+    if magic == MAGIC_V2 {
+        reader.contracts = true;
+    } else if magic != MAGIC_V1 {
         return Err(IrError::InvalidMagic);
     }
     let statements = reader.statements()?;
@@ -136,6 +140,10 @@ impl Writer {
                 self.len(function.params.len())?;
                 for param in &function.params {
                     self.string(param)?;
+                }
+                self.function_contract(function.return_contract);
+                for contract in &function.param_contracts {
+                    self.function_contract(*contract);
                 }
                 self.statements(&function.body)
             }
@@ -373,6 +381,10 @@ impl Writer {
                 self.u8(12);
                 self.expression(expression)
             }
+            Expression::Unpack(expression) => {
+                self.u8(13);
+                self.expression(expression)
+            }
         }
     }
 
@@ -438,6 +450,25 @@ impl Writer {
         }
     }
 
+    fn function_contract(&mut self, contract: FunctionContract) {
+        self.u8(match contract.value_type {
+            None => 0,
+            Some(ValueType::Int) => 1,
+            Some(ValueType::Float) => 2,
+            Some(ValueType::Bool) => 3,
+            Some(ValueType::Str) => 4,
+            Some(ValueType::Bytes) => 5,
+            Some(ValueType::Json) => 6,
+            Some(ValueType::List) => 7,
+        });
+        self.u8(match contract.protection {
+            None => 0,
+            Some(ProtectionLevel::Av) => 1,
+            Some(ProtectionLevel::Asv) => 2,
+            Some(ProtectionLevel::Sasv) => 3,
+        });
+    }
+
     fn option_protection(&mut self, protection: Option<ProtectionLevel>) {
         match protection {
             Some(protection) => {
@@ -491,6 +522,7 @@ impl Writer {
         self.u8(match value {
             UnaryOperator::Negate => 0,
             UnaryOperator::Not => 1,
+            UnaryOperator::FromEnd => 2,
         });
     }
 
@@ -517,6 +549,7 @@ impl Writer {
 struct Reader<'a> {
     bytes: &'a [u8],
     cursor: usize,
+    contracts: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -688,11 +721,41 @@ impl<'a> Reader<'a> {
         for _ in 0..param_count {
             params.push(self.string()?);
         }
+        let return_contract = if self.contracts {
+            self.function_contract()?
+        } else {
+            FunctionContract::anys_vtime()
+        };
+        let mut param_contracts = Vec::with_capacity(param_count);
+        for _ in 0..param_count {
+            param_contracts.push(if self.contracts {
+                self.function_contract()?
+            } else {
+                FunctionContract::anys_vtime()
+            });
+        }
         Ok(FunctionDecl {
             name,
             params,
+            param_contracts,
+            return_contract,
             body: self.statements()?,
         })
+    }
+
+    fn function_contract(&mut self) -> Result<FunctionContract, IrError> {
+        let value_type = match self.u8()? {
+            0 => None,
+            1 => Some(ValueType::Int), 2 => Some(ValueType::Float), 3 => Some(ValueType::Bool),
+            4 => Some(ValueType::Str), 5 => Some(ValueType::Bytes), 6 => Some(ValueType::Json),
+            7 => Some(ValueType::List), tag => return Err(IrError::InvalidTag { kind: "FunctionContractType", tag }),
+        };
+        let protection = match self.u8()? {
+            0 => None,
+            1 => Some(ProtectionLevel::Av), 2 => Some(ProtectionLevel::Asv), 3 => Some(ProtectionLevel::Sasv),
+            tag => return Err(IrError::InvalidTag { kind: "FunctionContractProtection", tag }),
+        };
+        Ok(FunctionContract { value_type, protection })
     }
 
     fn if_statement(&mut self) -> Result<IfStatement, IrError> {
@@ -802,6 +865,7 @@ impl<'a> Reader<'a> {
             }),
             11 => Ok(Expression::SelfCheck(self.string()?)),
             12 => Ok(Expression::Grouped(Box::new(self.expression()?))),
+            13 => Ok(Expression::Unpack(Box::new(self.expression()?))),
             tag => Err(IrError::InvalidTag {
                 kind: "Expression",
                 tag,
@@ -917,6 +981,7 @@ impl<'a> Reader<'a> {
         match self.u8()? {
             0 => Ok(UnaryOperator::Negate),
             1 => Ok(UnaryOperator::Not),
+            2 => Ok(UnaryOperator::FromEnd),
             tag => Err(IrError::InvalidTag {
                 kind: "UnaryOperator",
                 tag,
@@ -965,6 +1030,8 @@ mod tests {
             Statement::FunctionDecl(FunctionDecl {
                 name: "apl.id".to_owned(),
                 params: vec!["value".to_owned()],
+                param_contracts: vec![FunctionContract::anys(ValueType::Int)],
+                return_contract: FunctionContract::exact(ValueType::Int, ProtectionLevel::Asv),
                 body: vec![Statement::Return(Expression::Variable("value".to_owned()))],
             }),
             Statement::Expression(Expression::Call {

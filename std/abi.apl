@@ -26,8 +26,18 @@ AVInt abi.PROTECTION_ASV = 1
 AVInt abi.PROTECTION_SASV = 2
 
 # Append only: APLABI1 images encode each builtin by its index in this table.
-List abi.BUILTINS = ["get", "split", "join", "contains", "pow", "add", "len", "ord", "char", "pop", "int", "float", "bool", "str", "bytes", "json", "set", "timer_start", "timer_stop", "timer_elapsed", "now_utc", "raw_malloc", "raw_load", "raw_mark", "raw_free", "raw_where", "raw_read", "raw_write", "raw_call", "raw_scope_enter", "raw_scope_exit", "raw_scope_leave", "windows_available", "windows_load_library", "windows_get_procedure", "windows_call", "windows_close_library", "windows_last_error", "windows_utf16", "windows_message_box", "windows_create_window", "windows_show_window", "windows_destroy_window", "windows_run_message_loop", "windows_pump_messages", "windows_next_event", "windows_create_control", "windows_set_window_text", "windows_window_text", "windows_move_window", "windows_selection", "windows_set_selection", "windows_replace_selection", "windows_line_count", "windows_set_text_color", "windows_find_text", "windows_set_background_color", "windows_set_text_bold", "windows_can_undo", "windows_undo", "windows_can_redo", "windows_clear_history", "windows_event_mask", "windows_set_event_mask", "windows_first_visible_line", "windows_scroll_lines", "windows_focus", "sha1", "sha256", "sha512", "sha3_384", "windows_set_text_font", "windows_redo", "windows_run_process", "windows_open_file_dialog", "windows_save_file_dialog", "windows_create_menu", "windows_append_menu_item", "windows_append_submenu", "windows_append_menu_separator", "windows_set_menu", "windows_set_menu_item_enabled", "windows_set_menu_item_checked", "windows_destroy_menu", "windows_wait_event", "windows_load_icon", "windows_set_window_icon", "windows_destroy_icon", "windows_set_deferred_close", "windows_create_accelerators", "windows_set_accelerators", "windows_destroy_accelerators", "windows_start_process", "windows_poll_process", "windows_wait_process", "windows_terminate_process", "windows_load_resource_icon", "windows_create_callback", "windows_next_callback", "windows_destroy_callback", "windows_set_timer", "windows_kill_timer", "windows_enable_window", "windows_invalidate_window", "windows_client_size", "windows_set_minimum_size"]
-List abi.UNARY_OPERATORS = ["-", "not"]
+List abi.BUILTINS = ["get", "split", "join", "contains", "pow", "add", "len", "ord", "char", "pop", "int", "float", "bool", "str", "bytes", "json", "set", "timer_start", "timer_stop", "timer_elapsed", "now_utc", "raw_malloc", "raw_load", "raw_mark", "raw_free", "raw_where", "raw_read", "raw_write", "raw_call", "raw_scope_enter", "raw_scope_exit", "raw_scope_leave", "windows_available", "windows_load_library", "windows_get_procedure", "windows_call", "windows_close_library", "windows_last_error", "windows_utf16", "windows_message_box", "windows_create_window", "windows_show_window", "windows_destroy_window", "windows_run_message_loop", "windows_pump_messages", "windows_next_event", "windows_create_control", "windows_set_window_text", "windows_window_text", "windows_move_window", "windows_selection", "windows_set_selection", "windows_replace_selection", "windows_line_count", "windows_set_text_color", "windows_find_text", "windows_set_background_color", "windows_set_text_bold", "windows_can_undo", "windows_undo", "windows_can_redo", "windows_clear_history", "windows_event_mask", "windows_set_event_mask", "windows_first_visible_line", "windows_scroll_lines", "windows_focus", "sha1", "sha256", "sha512", "sha3_384", "windows_set_text_font", "windows_redo", "windows_run_process", "windows_open_file_dialog", "windows_save_file_dialog", "windows_create_menu", "windows_append_menu_item", "windows_append_submenu", "windows_append_menu_separator", "windows_set_menu", "windows_set_menu_item_enabled", "windows_set_menu_item_checked", "windows_destroy_menu", "windows_wait_event", "windows_load_icon", "windows_set_window_icon", "windows_destroy_icon", "windows_set_deferred_close", "windows_create_accelerators", "windows_set_accelerators", "windows_destroy_accelerators", "windows_start_process", "windows_poll_process", "windows_wait_process", "windows_terminate_process", "windows_load_resource_icon", "windows_create_callback", "windows_next_callback", "windows_destroy_callback", "windows_set_timer", "windows_kill_timer", "windows_enable_window", "windows_invalidate_window", "windows_client_size", "windows_set_minimum_size", "del"]
+add(abi.BUILTINS, "fs_read")
+add(abi.BUILTINS, "fs_read_bytes")
+add(abi.BUILTINS, "fs_write")
+add(abi.BUILTINS, "fs_append")
+add(abi.BUILTINS, "fs_write_bytes")
+add(abi.BUILTINS, "fs_exists")
+add(abi.BUILTINS, "fs_remove")
+add(abi.BUILTINS, "windows_retire_handle")
+add(abi.BUILTINS, "raw_write_le")
+
+List abi.UNARY_OPERATORS = ["-", "not", "^"]
 List abi.BINARY_OPERATORS = ["==", "!=", ">", "<", ">=", "<=", "and", "or", "+", "-", "*", "/", "**", "%"]
 List abi.ASSIGN_OPERATORS = ["=", "+=", "-=", "*=", "/=", "%="]
 
@@ -79,7 +89,7 @@ List abi.OPCODE_NAMES = [
   "LOOP_CHECK", "LOOP_EXIT", "PICK_ENTER", "PICK_NEXT", "PICK_EXIT", "ERR_RETURN"
 ]
 
-func abi.index_of(values, value) {
+func anys VTime abi.index_of(anys VTime values, anys VTime value) {
   VTime index = 0
 
   while (index < len(values)) (-1) {
@@ -93,7 +103,7 @@ func abi.index_of(values, value) {
   return -1
 }
 
-func abi.target(target_name) {
+func anys VTime abi.target(anys VTime target_name) {
   pick(abi.TARGETS): target {
     if get(target, 1) == target_name {
       return target
@@ -103,21 +113,21 @@ func abi.target(target_name) {
   return NONE
 }
 
-func abi.target_is_valid(target) {
+func anys VTime abi.target_is_valid(anys VTime target) {
   return abi.index_of(abi.TARGETS, target) >= 0
 }
 
-func abi.state(pool, code) {
+func anys VTime abi.state(anys VTime pool, anys VTime code) {
   return [pool, code]
 }
 
-func abi.emit(state, instruction) {
+func anys VTime abi.emit(anys VTime state, anys VTime instruction) {
   VTime code = get(state, 1)
   add(code, instruction)
   return abi.state(get(state, 0), code)
 }
 
-func abi.intern(state, entry) {
+func anys VTime abi.intern(anys VTime state, anys VTime entry) {
   VTime pool = get(state, 0)
   VTime index = abi.index_of(pool, entry)
 
@@ -130,11 +140,11 @@ func abi.intern(state, entry) {
   return [abi.state(next_pool, get(state, 1)), len(next_pool) - 1]
 }
 
-func abi.intern_name(state, name) {
+func anys VTime abi.intern_name(anys VTime state, anys VTime name) {
   return abi.intern(state, [abi.POOL_NAME, name])
 }
 
-func abi.literal_entry(kind, value) {
+func anys VTime abi.literal_entry(anys VTime kind, anys VTime value) {
   if kind == parser.EXPR_INT {
     return [abi.POOL_INT, value]
   }
@@ -150,7 +160,7 @@ func abi.literal_entry(kind, value) {
   return [abi.POOL_BOOL, value]
 }
 
-func abi.protection_id(protection) {
+func anys VTime abi.protection_id(anys VTime protection) {
   if protection == "AV" {
     return abi.PROTECTION_AV
   }
@@ -166,7 +176,7 @@ func abi.protection_id(protection) {
   return -1
 }
 
-func abi.lower_name_refs(names, state) {
+func anys VTime abi.lower_name_refs(anys VTime names, anys VTime state) {
   VTime refs = []
 
   pick(names): name {
@@ -178,7 +188,7 @@ func abi.lower_name_refs(names, state) {
   return [state, refs]
 }
 
-func abi.lower_targets(targets, state) {
+func anys VTime abi.lower_targets(anys VTime targets, anys VTime state) {
   VTime refs = []
 
   pick(targets): target {
@@ -194,7 +204,7 @@ func abi.lower_targets(targets, state) {
   return [state, refs]
 }
 
-func abi.lower_instruction(instruction, state) {
+func anys VTime abi.lower_instruction(anys VTime instruction, anys VTime state) {
   VTime opcode = native.opcode(instruction)
 
   if opcode == native.OP_CONST {
@@ -334,7 +344,7 @@ func abi.lower_instruction(instruction, state) {
   return state
 }
 
-func abi.lower_code(code, state) {
+func anys VTime abi.lower_code(anys VTime code, anys VTime state) {
   pick(code): instruction {
     state = abi.lower_instruction(instruction, state)
   }
@@ -342,7 +352,7 @@ func abi.lower_code(code, state) {
   return state
 }
 
-func abi.lower_functions(functions, state) {
+func anys VTime abi.lower_functions(anys VTime functions, anys VTime state) {
   VTime lowered = []
 
   pick(functions): function {
@@ -358,7 +368,7 @@ func abi.lower_functions(functions, state) {
   return [state, lowered]
 }
 
-func abi.lower_image_report(low_image, target_name) {
+func anys VTime abi.lower_image_report(anys VTime low_image, anys VTime target_name) {
   if native.image_is_valid(low_image) != true {
     return [vm.FLOW_FAIL, "invalid low IR image"]
   }
@@ -401,7 +411,7 @@ func abi.lower_image_report(low_image, target_name) {
   return [vm.FLOW_OK, image]
 }
 
-func abi.lower_encoded_report(encoded, target_name) {
+func anys VTime abi.lower_encoded_report(anys VTime encoded, anys VTime target_name) {
   VTime decoded = native.decode_image_report(encoded)
 
   if get(decoded, 0) != vm.FLOW_OK {
@@ -417,15 +427,15 @@ func abi.lower_encoded_report(encoded, target_name) {
   return abi.encode_image_report(get(lowered, 1))
 }
 
-func abi.nonnegative_int(value) {
+func anys VTime abi.nonnegative_int(anys VTime value) {
   return (verifier.is_int(value)) and (value >= 0)
 }
 
-func abi.id_is_valid(value, count) {
+func anys VTime abi.id_is_valid(anys VTime value, anys VTime count) {
   return (abi.nonnegative_int(value)) and (value < count)
 }
 
-func abi.pool_entry_is_valid(entry) {
+func anys VTime abi.pool_entry_is_valid(anys VTime entry) {
   if native.is_list(entry) != true {
     return false
   }
@@ -460,7 +470,7 @@ func abi.pool_entry_is_valid(entry) {
   return false
 }
 
-func abi.pool_is_valid(pool) {
+func anys VTime abi.pool_is_valid(anys VTime pool) {
   if native.is_list(pool) != true {
     return false
   }
@@ -482,7 +492,7 @@ func abi.pool_is_valid(pool) {
   return true
 }
 
-func abi.pool_ref_is(pool, ref, kind) {
+func anys VTime abi.pool_ref_is(anys VTime pool, anys VTime ref, anys VTime kind) {
   if abi.id_is_valid(ref, len(pool)) != true {
     return false
   }
@@ -490,11 +500,11 @@ func abi.pool_ref_is(pool, ref, kind) {
   return get(get(pool, ref), 0) == kind
 }
 
-func abi.name_ref_is_valid(pool, ref) {
+func anys VTime abi.name_ref_is_valid(anys VTime pool, anys VTime ref) {
   return abi.pool_ref_is(pool, ref, abi.POOL_NAME)
 }
 
-func abi.instruction_is_valid(instruction, pool, function_arities) {
+func anys VTime abi.instruction_is_valid(anys VTime instruction, anys VTime pool, anys VTime function_arities) {
   if native.is_list(instruction) != true {
     return false
   }
@@ -556,7 +566,7 @@ func abi.instruction_is_valid(instruction, pool, function_arities) {
       return false
     }
 
-    if (abi.nonnegative_int(arg_count) != true) or (verifier.builtin_arity(get(abi.BUILTINS, builtin_id)) != arg_count) {
+    if (abi.nonnegative_int(arg_count) != true) or (verifier.builtin_accepts_arity(get(abi.BUILTINS, builtin_id), arg_count) != true) {
       return false
     }
 
@@ -578,7 +588,7 @@ func abi.instruction_is_valid(instruction, pool, function_arities) {
 
     VTime builtin_name = get(abi.BUILTINS, builtin_id)
 
-    if ((builtin_name == "add") or (builtin_name == "pop")) or (builtin_name == "set") {
+    if (((builtin_name == "add") or (builtin_name == "pop")) or (builtin_name == "set")) or (builtin_name == "del") {
       if get(targets, 0) == -1 {
         return false
       }
@@ -650,7 +660,7 @@ func abi.instruction_is_valid(instruction, pool, function_arities) {
   return false
 }
 
-func abi.target_label(instruction) {
+func anys VTime abi.target_label(anys VTime instruction) {
   VTime opcode = get(instruction, 0)
 
   if (opcode == abi.OP_JUMP) or (opcode == abi.OP_JUMP_IF_FALSE) {
@@ -668,7 +678,7 @@ func abi.target_label(instruction) {
   return NONE
 }
 
-func abi.stack_requirement(instruction) {
+func anys VTime abi.stack_requirement(anys VTime instruction) {
   VTime opcode = get(instruction, 0)
 
   if (opcode == abi.OP_UNARY) or (opcode == abi.OP_TAG) {
@@ -704,7 +714,7 @@ func abi.stack_requirement(instruction) {
   return 0
 }
 
-func abi.stack_production(instruction) {
+func anys VTime abi.stack_production(anys VTime instruction) {
   VTime opcode = get(instruction, 0)
   VTime producers = [abi.OP_CONST, abi.OP_NONE, abi.OP_INPUT, abi.OP_SECRET_INPUT, abi.OP_LOAD, abi.OP_SELF, abi.OP_UNARY, abi.OP_BINARY, abi.OP_CALL_BUILTIN, abi.OP_CALL_SLOT, abi.OP_LIST, abi.OP_INDEX, abi.OP_SLICE, abi.OP_TAG]
 
@@ -715,12 +725,12 @@ func abi.stack_production(instruction) {
   return 0
 }
 
-func abi.ends_stack_expression(opcode) {
+func anys VTime abi.ends_stack_expression(anys VTime opcode) {
   VTime boundaries = [abi.OP_DECLARE, abi.OP_DECLARE_LIST, abi.OP_DECLARE_VTIME, abi.OP_ASSIGN, abi.OP_INFO_ASSIGN, abi.OP_DROP, abi.OP_SECRETUP, abi.OP_OUT, abi.OP_STOP, abi.OP_FAIL, abi.OP_ERR_RETURN, abi.OP_RETURN, abi.OP_LABEL, abi.OP_JUMP, abi.OP_JUMP_IF_FALSE, abi.OP_SCOPE_ENTER, abi.OP_SCOPE_EXIT, abi.OP_UNWIND_JUMP, abi.OP_LOOP_ENTER, abi.OP_LOOP_CHECK, abi.OP_LOOP_EXIT, abi.OP_PICK_ENTER, abi.OP_PICK_NEXT, abi.OP_PICK_EXIT]
   return checker.value_exists(boundaries, opcode)
 }
 
-func abi.code_stack_is_valid(code) {
+func anys VTime abi.code_stack_is_valid(anys VTime code) {
   VTime depth = 0
 
   pick(code): instruction {
@@ -742,7 +752,7 @@ func abi.code_stack_is_valid(code) {
   return depth == 0
 }
 
-func abi.code_is_valid(code, pool, function_arities) {
+func anys VTime abi.code_is_valid(anys VTime code, anys VTime pool, anys VTime function_arities) {
   if native.is_list(code) != true {
     return false
   }
@@ -778,7 +788,7 @@ func abi.code_is_valid(code, pool, function_arities) {
   return abi.code_stack_is_valid(code)
 }
 
-func abi.functions_are_valid(functions, pool) {
+func anys VTime abi.functions_are_valid(anys VTime functions, anys VTime pool) {
   if native.is_list(functions) != true {
     return false
   }
@@ -846,7 +856,7 @@ func abi.functions_are_valid(functions, pool) {
   return true
 }
 
-func abi.function_arities(functions) {
+func anys VTime abi.function_arities(anys VTime functions) {
   VTime arities = []
 
   pick(functions): function {
@@ -856,7 +866,7 @@ func abi.function_arities(functions) {
   return arities
 }
 
-func abi.image_is_valid(image) {
+func anys VTime abi.image_is_valid(anys VTime image) {
   if native.is_list(image) != true {
     return false
   }
@@ -896,7 +906,7 @@ func abi.image_is_valid(image) {
   return verifier.library_manifest_is_valid(get(image, 5))
 }
 
-func abi.encode_image_report(image) {
+func anys VTime abi.encode_image_report(anys VTime image) {
   if abi.image_is_valid(image) != true {
     return [vm.FLOW_FAIL, "invalid native ABI image"]
   }
@@ -905,7 +915,7 @@ func abi.encode_image_report(image) {
   return [vm.FLOW_OK, join([abi.HEADER, payload], "")]
 }
 
-func abi.decode_image_report(encoded) {
+func anys VTime abi.decode_image_report(anys VTime encoded) {
   VTime header_size = len(abi.HEADER)
 
   if len(encoded) < header_size {
@@ -935,11 +945,11 @@ func abi.decode_image_report(encoded) {
   return [vm.FLOW_OK, image]
 }
 
-func abi.pool_value(pool, ref) {
+func anys VTime abi.pool_value(anys VTime pool, anys VTime ref) {
   return get(get(pool, ref), 1)
 }
 
-func abi.describe_code(code, indent) {
+func anys VTime abi.describe_code(anys VTime code, anys VTime indent) {
   VTime parts = []
   VTime index = 0
 
@@ -952,7 +962,7 @@ func abi.describe_code(code, indent) {
   return join(parts, "")
 }
 
-func abi.describe_image_report(encoded) {
+func anys VTime abi.describe_image_report(anys VTime encoded) {
   VTime decoded = abi.decode_image_report(encoded)
 
   if get(decoded, 0) != vm.FLOW_OK {

@@ -1,4 +1,4 @@
-func random._normalize_seed(value) {
+func anys VTime random._normalize_seed(anys VTime value) {
   VTime __random_seed = std::int(value)
   if __random_seed == NONE {
     return NONE
@@ -14,7 +14,7 @@ func random._normalize_seed(value) {
   return __random_seed
 }
 
-func random._step(seed) {
+func anys VTime random._step(anys VTime seed) {
   VTime __random_state = random._normalize_seed(seed)
   if __random_state == NONE {
     return NONE
@@ -22,7 +22,7 @@ func random._step(seed) {
   return (__random_state * 48271) % 2147483647
 }
 
-func random._draw_integer(seed, minimum, maximum) {
+func anys VTime random._draw_integer(anys VTime seed, anys VTime minimum, anys VTime maximum) {
   VTime __random_minimum = std::int(minimum)
   VTime __random_maximum = std::int(maximum)
   if __random_minimum == NONE {
@@ -64,7 +64,7 @@ func random._draw_integer(seed, minimum, maximum) {
   return [__random_value, __random_state]
 }
 
-func random.integer(seed, minimum, maximum) {
+func anys VTime random.integer(anys VTime seed, anys VTime minimum, anys VTime maximum) {
   VTime __random_integer_draw = random._draw_integer(seed, minimum, maximum)
   if __random_integer_draw == NONE {
     return NONE
@@ -72,7 +72,7 @@ func random.integer(seed, minimum, maximum) {
   return __random_integer_draw[0]
 }
 
-func random.boolean(seed) {
+func anys VTime random.boolean(anys VTime seed) {
   VTime __random_bool_draw = random._draw_integer(seed, 0, 1)
   if __random_bool_draw == NONE {
     return NONE
@@ -80,7 +80,7 @@ func random.boolean(seed) {
   return __random_bool_draw[0] == 1
 }
 
-func random.rfloat(seed, minimum, maximum) {
+func anys VTime random.rfloat(anys VTime seed, anys VTime minimum, anys VTime maximum) {
   VTime __random_minimum = std::float(minimum)
   VTime __random_maximum = std::float(maximum)
   if __random_minimum == NONE {
@@ -102,7 +102,7 @@ func random.rfloat(seed, minimum, maximum) {
   return __random_minimum + ((__random_maximum - __random_minimum) * __random_unit)
 }
 
-func random.choose(seed, variants) {
+func anys VTime random.choose(anys VTime seed, anys VTime variants) {
   VTime __random_count = std::len(variants)
   if __random_count == NONE {
     return NONE
@@ -118,7 +118,7 @@ func random.choose(seed, variants) {
   return variants[__random_index]
 }
 
-func random.shuffle(seed, variants) {
+func anys VTime random.shuffle(anys VTime seed, anys VTime variants) {
   VTime __random_count = std::len(variants)
   if __random_count == NONE {
     return NONE
@@ -153,7 +153,7 @@ func random.shuffle(seed, variants) {
   return __random_shuffle_output
 }
 
-func random.sample(seed, variants, count) {
+func anys VTime random.sample(anys VTime seed, anys VTime variants, anys VTime count) {
   VTime __random_sample_list_count = std::len(variants)
   VTime __random_sample_count = std::int(count)
   if __random_sample_list_count == NONE {

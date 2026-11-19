@@ -4,7 +4,7 @@
 # fails if the caller already has the timer running. Replace the seed source
 # with OS CSPRNG output before treating this API as safe.
 # The result is public VTime; callers must store it in ASVInt when needed.
-func crypto.safe_rand_int(minimum, maximum) {
+func anys VTime crypto.safe_rand_int(anys VTime minimum, anys VTime maximum) {
   VTime __crypto_minimum = std::int(minimum)
   VTime __crypto_maximum = std::int(maximum)
   if (__crypto_minimum == NONE) {
@@ -54,23 +54,23 @@ func crypto.safe_rand_int(minimum, maximum) {
   return __crypto_result
 }
 
-func crypto.sha1(data) {
+func anys VTime crypto.sha1(anys VTime data) {
   return std::sha1(std::bytes(data))
 }
 
-func crypto.sha256(data) {
+func anys VTime crypto.sha256(anys VTime data) {
   return std::sha256(std::bytes(data))
 }
 
-func crypto.sha512(data) {
+func anys VTime crypto.sha512(anys VTime data) {
   return std::sha512(std::bytes(data))
 }
 
-func crypto.sha3_384(data) {
+func anys VTime crypto.sha3_384(anys VTime data) {
   return std::sha3_384(std::bytes(data))
 }
 
-func crypto._hex(bytes_value) {
+func anys VTime crypto._hex(anys VTime bytes_value) {
   VTime alphabet = "0123456789abcdef"
   VTime __crypto_hex_result = ""
   VTime __crypto_hex_index = 0
@@ -86,18 +86,18 @@ func crypto._hex(bytes_value) {
   return __crypto_hex_result
 }
 
-func crypto.sha1_hex(data) {
+func anys VTime crypto.sha1_hex(anys VTime data) {
   return crypto._hex(crypto.sha1(data))
 }
 
-func crypto.sha256_hex(data) {
+func anys VTime crypto.sha256_hex(anys VTime data) {
   return crypto._hex(crypto.sha256(data))
 }
 
-func crypto.sha512_hex(data) {
+func anys VTime crypto.sha512_hex(anys VTime data) {
   return crypto._hex(crypto.sha512(data))
 }
 
-func crypto.sha3_384_hex(data) {
+func anys VTime crypto.sha3_384_hex(anys VTime data) {
   return crypto._hex(crypto.sha3_384(data))
 }

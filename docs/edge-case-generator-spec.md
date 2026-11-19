@@ -66,29 +66,37 @@ This EBNF is intentionally compact. `expr` details are in section 4.
 
 ```ebnf
 program       = { top_level } ;
-top_level     = composition | declaration | function | struct | class | main ;
+top_level     = composition | declaration | function | dll_function | struct | class | main ;
 attribute     = "@" ("marked" | "collector" | "flee") ;
 attributed    = attribute { attribute } (function | main | while_statement) ;
 
-composition   = "include" ">>" IDENT
+composition   = "include" ">>" (IDENT | STRING)
               | "exclude" STRING "<<" IDENT
               | "using" "namespace" IDENT
               | "nc" IDENT { "," IDENT } ;
 
 main          = "AVInt" "std::main" "(" ")" block ;
-function      = "func" IDENT "(" [ IDENT { "," IDENT } ] ")" block ;
+function      = "func" function_contract IDENT "(" [ parameter { "," parameter } ] ")" block ;
+function_contract = ABS_TYPE | "List" | "anys" value_type ;
+parameter     = function_contract SIMPLE_IDENT ;
+value_type    = "VTime" | "Int" | "Float" | "Bool" | "Str" | "Bytes" | "Json" | "List" ;
+dll_function  = "DLLfunc" dll_contract QUALIFIED_IDENT "(" [ dll_parameter { "," dll_parameter } ] ")" ;
+dll_parameter = dll_contract SIMPLE_IDENT ;
+dll_contract  = function_contract | ABI_TYPE ;
+ABI_TYPE      = "Int" | "I8" | "U8" | "I16" | "U16" | "I32" | "U32"
+              | "I64" | "U64" | "Ptr" | "Size" | "Bool" | "Void" ;
 
 class         = "class" SIMPLE_IDENT "{" class_body "}" ;
 class_body    = [ inheritance ] { class_exclusion | class_field | class_method } ;
 inheritance   = "class::inheritance" STRING ;
 class_exclusion = "class::exclude" STRING "method" ">>" SIMPLE_IDENT ;
 class_field   = (ABS_TYPE | "VTime" | "List") SIMPLE_IDENT "=" expr ;
-class_method  = [ "override" ] "func" SIMPLE_IDENT
-                "(" [ SIMPLE_IDENT { "," SIMPLE_IDENT } ] ")" block ;
+class_method  = [ "override" ] function ;
 class_instance = SIMPLE_IDENT SIMPLE_IDENT "=" call ;
 
-struct        = "struct" SIMPLE_IDENT "{" { struct_field } "}" ;
+struct        = "struct" SIMPLE_IDENT "{" { struct_field } [ struct_unpack ] "}" ;
 struct_field  = (ABS_TYPE | "List" | SIMPLE_IDENT) SIMPLE_IDENT "=" expr ;
+struct_unpack = "unpack" "Arg" "{" { SIMPLE_IDENT "=" SIMPLE_IDENT } "}" ;
 struct_instance = SIMPLE_IDENT SIMPLE_IDENT "=" expr ;
 
 declaration   = ABS_TYPE IDENT "=" expr
@@ -132,6 +140,7 @@ ASSIGN_OP     = "=" | "+=" | "-=" | "*=" | "/=" | "%=" ;
 ABS_TYPE      = PROTECTION ("Int" | "Float" | "Bool" | "Str" | "Bytes" | "Json") ;
 PROTECTION    = "AV" | "ASV" | "SASV" ;
 SIMPLE_IDENT  = (ASCII_LETTER | "_") { ASCII_LETTER | DIGIT | "_" } ;
+QUALIFIED_IDENT = SIMPLE_IDENT "::" SIMPLE_IDENT ;
 ```
 
 Notes:
@@ -140,7 +149,10 @@ Notes:
   contain declarations, functions, and composition directives.
 - `std::main` takes no parameters and must definitely return public `AVInt`.
 - Module source compiled with `emit-module` has no `std::main` requirement.
-- Function parameters are scoped `VTime` values. Function results are dynamic.
+- Functions have explicit input and output contracts. `anys T` accepts every
+  secrecy level for `T`; `anys VTime` is the fully dynamic bootstrap form.
+  A generic function result is tainted with the highest actual argument
+  secrecy at its call site.
 - A `while` limit is an integer expression evaluated once at loop entry. Its
   resulting value must be `-1` or nonnegative.
 - `while else` runs only when the condition is false before the first
@@ -156,6 +168,9 @@ Notes:
   code, terminates the whole program, and propagates through nested calls.
 - Assignment targets are names, not index expressions. Use `std::set` for list
   element replacement.
+- A DLL `include` is a simple filename such as `"user32.dll"`; it is not a
+  general path import. A `DLLfunc` has no body and its namespace must equal the
+  included DLL stem.
 
 ### Classes
 
@@ -192,6 +207,11 @@ Notes:
   Direct `out structure` is a compile error.
 - A structure surface may cross `.aplmod`; an untyped function result assigned
   to a structure variable is validated by its runtime tag.
+- A structure may define one `unpack Arg` map. `$value` is accepted only as the
+  sole argument of a call; the map names must exactly match the target
+  function's parameters. The compiler orders the field reads by the target
+  signature, not by map declaration order. Modules built before parameter-name
+  metadata cannot be unpack targets.
 
 ### Raw Memory
 
@@ -200,7 +220,7 @@ Notes:
 - Public calls are `memory::malloc(size)`, `load(address, size, permissions,
   abi)`, `mark(pointer)`, parameterless `free()`, `where(source, selector)`,
   `read(pointer, offset, count)`, `write(pointer, offset, bytes)`, and
-  `call(pointer, arguments)`.
+  `write_le(pointer, offset, value, width)`, and `call(pointer, arguments)`.
 - Descriptors are `["APL_PTR_1", id, address, origin]`. IDs never repeat.
   Bare numbers may be IDs or exact addresses; an address with multiple
   historical identities is ambiguous and rejected.
@@ -211,7 +231,20 @@ Notes:
   marked, collector, flee. Continue does not close a loop scope; break and a
   return leaving it do. Obvious marked-pointer returns are compile errors.
 - Callable loads require `x` plus `[convention, argument_types, result_type]`.
-  The current ABI accepts up to six Int arguments and an Int result.
+  Current ABI types are Int/I8/U8/I16/U16/I32/U32/I64/U64/Ptr/Size/Bool and
+  result-only Void. Windows Win64 accepts up to sixteen integer/pointer
+  arguments; the SysV bootstrap path currently accepts six.
+
+### DLL Imports
+
+- `DLLfunc` ABI `Bool` returns become public APL Bool (`0 -> false`, nonzero
+  -> true); Bool arguments lower exactly as `false -> 0`, `true -> 1`.
+- ABI `Ptr` results become public Int. A Ptr argument may be a tracked
+  descriptor, null `0`, or a previously returned opaque Windows handle. The
+  bootstrap runtime cannot yet prove the provenance of nonzero integer handles,
+  so generated tests must not treat arbitrary numeric pointers as safe input.
+- Secret values may not cross a DLL boundary. Floats, vectors, strings, and
+  aggregate-by-value ABI signatures remain invalid.
 
 ## 4. Expressions And Precedence
 
@@ -248,9 +281,14 @@ index_or_slice = expr
   must be parenthesized, and nested logical combinations must be grouped to
   state their order explicitly. Valid examples: `(x < 4) and (y != 0)` and
   `((x < 4) and (y != 0)) or (ready)`.
-- Indexes and slice bounds/steps are integers; negative indexes and negative
-  steps are implemented. A zero step is invalid at runtime.
-- `**` exponent must be an integer. Base may be Int or Float.
+- Indexes are nonnegative integers or `^expr`, where the Int expression counts
+  from the end (`^1` last; `^0` missing). Plain negative indexes return NONE.
+  Slice bounds also accept `^n`, with `^0` as the end boundary; plain negative
+  bounds return NONE. Bounds clamp to the sequence. Negative steps reverse
+  traversal; a zero step is invalid at runtime.
+- `**` accepts Int or Float base and exponent. An Int exponent preserves the
+  base type; a Float exponent returns Float. Complex numbers are not supported:
+  a non-real/NaN Float-power result is NONE.
 - Integer overflow and integer division/remainder by zero are runtime errors.
 - `=self=` is a variable integrity predicate returning Bool.
 - Statement-form `name++` and `name--` lower to `name += 1` and `name -= 1`.
@@ -296,7 +334,9 @@ std::bool(value)      -> Bool
 std::str(value)       -> Str
 std::bytes(value)     -> Bytes
 std::json(value)      -> Json
-std::get(list, int)   -> VTime
+std::get(list, index) -> VTime
+std::get(list, index, fallback) -> VTime; fallback is eager, only for missing
+std::del(named_list, index) -> VTime; mutates target, shifts later values
 std::pop(named_list)  -> VTime; mutates target
 std::split(str, str)  -> List
 std::join(list, str)  -> Str
@@ -306,7 +346,7 @@ std::ord(str)         -> Int
 std::char(int)        -> Str
 std::pow(int|float, int) -> same numeric base type
 std::add(named_list, value[:protection])          statement only
-std::set(named_list, int, value[:protection])     statement only
+std::set(named_list, index, value[:protection])   statement only
 ```
 
 Arity is exact. Calls with missing/trailing commas or extra arguments fail.
@@ -389,7 +429,8 @@ for syntax it claims to lower; the portable CLI is the current primary oracle.
 - i64 min/max, overflow, zero division/remainder, power boundaries.
 - Float lexical boundaries, conversions, negative zero, large magnitudes.
 - Empty/Unicode/NUL/escaped strings and malformed escapes.
-- Empty/nested/tagged/secret lists; negative indexes; all slice omissions.
+- Empty/nested/tagged/secret lists; plain-negative and from-end indexes; all
+  slice omissions, from-end bounds, zero step, and invalid mutation indexes.
 - Protection propagation through calls, `VTime`, lists, `get/pop/add/set`.
 - Scope shadowing, duplicate names, recursion, early return, escaped flow.
 - Match subject side effects, multiple values, inclusive range boundaries,

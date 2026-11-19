@@ -1,4 +1,4 @@
-func con.print(values, sep, end) {
+func anys VTime con.print(anys VTime values, anys VTime sep, anys VTime end) {
   VTime count = std::len(values)
   VTime index = 0
 
@@ -14,7 +14,7 @@ func con.print(values, sep, end) {
   out end
 }
 
-func con.wait_in(prompt) {
+func anys VTime con.wait_in(anys VTime prompt) {
   out prompt
   out "\n"
 
@@ -26,7 +26,7 @@ func con.wait_in(prompt) {
   return value
 }
 
-func con.lower_char(value) {
+func anys VTime con.lower_char(anys VTime value) {
   VTime code = std::ord(value)
 
   if (code >= 65) and (code <= 90) {
@@ -52,7 +52,7 @@ func con.lower_char(value) {
   return value
 }
 
-func con.upper_char(value) {
+func anys VTime con.upper_char(anys VTime value) {
   VTime code = std::ord(value)
 
   if (code >= 97) and (code <= 122) {
@@ -78,7 +78,7 @@ func con.upper_char(value) {
   return value
 }
 
-func con.lower(value) {
+func anys VTime con.lower(anys VTime value) {
   VTime result = ""
   VTime index = 0
 
@@ -90,7 +90,7 @@ func con.lower(value) {
   return result
 }
 
-func con.upper(value) {
+func anys VTime con.upper(anys VTime value) {
   VTime result = ""
   VTime index = 0
 
@@ -102,7 +102,7 @@ func con.upper(value) {
   return result
 }
 
-func con.title(value) {
+func anys VTime con.title(anys VTime value) {
   VTime result = ""
   VTime index = 0
   VTime word_start = true
@@ -128,19 +128,19 @@ func con.title(value) {
   return result
 }
 
-func con.split(value, separator) {
+func anys VTime con.split(anys VTime value, anys VTime separator) {
   return std::split(value, separator)
 }
 
-func con.join(values, separator) {
+func anys VTime con.join(anys VTime values, anys VTime separator) {
   return std::join(values, separator)
 }
 
-func con.contains(value, needle) {
+func anys VTime con.contains(anys VTime value, anys VTime needle) {
   return std::contains(value, needle)
 }
 
-func con.replace(value, target, replacement) {
+func anys VTime con.replace(anys VTime value, anys VTime target, anys VTime replacement) {
   VTime value_length = std::len(value)
   VTime target_length = std::len(target)
   VTime result = ""
