@@ -1,6 +1,6 @@
 # Implementation Status
 
-Updated: 2026-11-07.
+Updated: 2026-11-27.
 
 ## Implemented
 
@@ -112,23 +112,25 @@ Updated: 2026-11-07.
   currently depend on ASV/SASV values even when their bodies have observable
   public effects. The checker must not choose rejection or program-counter
   tainting until that language contract is agreed.
-- The Windows module exports editable `WindowConfig` and `ControlConfig`
-  classes through class-aware `.aplmod` metadata. Generic child creation is
-  implemented together with editor-grade RichEdit formatting, fonts, undo,
-  event masks, scrolling, focus, search, synchronous/asynchronous process
-  capture and cancellation, configured native open/save file dialogs, stable
-  owned native menus, owned
-  external icons, owned accelerator tables, blocking decoded event retrieval,
-  an overridable `WindowApplication` loop, and linked PE build metadata with an
-  optional application icon. Four statically typed Win32 callback endpoints
-  queue foreign invocations without reentering the VM; direct synchronous APL
-  function callbacks remain. Its current FFI supports integer/pointer
-  signatures only and uses a fixed sixteen-argument bootstrap dispatcher.
+- The Windows implementation is split between `windows` (typed DLL imports,
+  constants, and capability operations) and `winABS` (APL wrappers and editable
+  `WindowConfig`/`ControlConfig` classes). It includes generic child creation,
+  RichEdit formatting, fonts, undo, event masks, scrolling, focus, search,
+  process capture and interactive stdin, native file dialogs, menus, icons,
+  accelerators, callback queues, and backbuffer drawing. APL callback events
+  are consumed by explicit wait functions; synchronous reentry into arbitrary
+  APL functions and a polymorphic `WindowApplication` dispatcher are not part
+  of the current DLL-based layer. The Win64 FFI currently supports
+  integer/pointer signatures only and uses a fixed sixteen-argument bootstrap
+  dispatcher.
   Owned window timers now feed `WM_TIMER` through the decoded event queue, and
   window/control enable plus invalidation operations cover Studio debounce and
   repaint orchestration without exposing raw HWNDs. Client-area queries and
   owned minimum-size constraints provide resize/layout state without exposing
-  `RECT` or `MINMAXINFO` pointers.
+  `RECT` or `MINMAXINFO` pointers. The APL `winABS` layer redraws text, lines,
+  rectangles, ellipses, and polygons through a temporary backbuffer; polygon
+  point arrays stay inside a scoped raw-memory buffer. Timed event waits let
+  applications poll running processes while keeping their window responsive.
 
 ## Open Regressions
 

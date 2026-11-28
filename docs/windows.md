@@ -21,7 +21,7 @@ tables translate keys in every blocking and nonblocking message-loop path.
 `WindowApplication` supplies an overridable APL event-dispatch loop, including
 subclasses declared outside the precompiled Windows module. Native builds embed
 APL build metadata and may embed an application icon. Low-level callback
-endpoints are available for four fixed Win32 signatures; synchronous reentry
+endpoints are available in five modes over four fixed Win32 signatures; synchronous reentry
 into an APL function remains a later VM/runtime layer.
 
 Window identities also expose the control-state operations needed by an
@@ -42,9 +42,9 @@ by `WindowEvent.is_timer(timer_id)`. `WindowApplication` routes them to
 `WindowEvent.is_paint()`, and routed by `WindowApplication` to
 `on_paint(raw)`. This is an asynchronous notification delivered after
 `DefWindowProcW` has validated the update region. It is not a live
-`BeginPaint`/`EndPaint` context and must not be treated as an `HDC`. A future
-renderer can use the notification to present an owned backbuffer without
-letting a temporary native drawing capability escape into APL.
+`BeginPaint`/`EndPaint` context and must not be treated as an `HDC`. The current
+APL `winABS::paint_backbuffer_*` helpers redraw through a temporary `GetDC`
+after this notification; they do not retain the HDC or callback message data.
 
 `windows::client_size(window)` returns the current drawable client area as
 `[width, height]`. `windows::set_minimum_size(window, width, height)` installs
@@ -109,10 +109,11 @@ match table is not the final arbitrary-signature FFI.
 
 `windows::create_callback(kind, result)` creates a runtime-owned executable
 capability with a statically typed Win32 trampoline. Supported kinds are
-`CALLBACK_WNDPROC`, `CALLBACK_ENUM_WINDOWS`, `CALLBACK_TIMER`, and
-`CALLBACK_THREAD`. Their signatures are, respectively:
+`CALLBACK_WNDPROC`, `CALLBACK_WNDPROC_DEFAULT`, `CALLBACK_ENUM_WINDOWS`,
+`CALLBACK_TIMER`, and `CALLBACK_THREAD`. Their signatures are, respectively:
 
 ```text
+(Ptr, U32, U64, I64) -> I64
 (Ptr, U32, U64, I64) -> I64
 (Ptr, I64) -> I32
 (Ptr, U32, U64, U32) -> Void
@@ -120,16 +121,39 @@ capability with a statically typed Win32 trampoline. Supported kinds are
 ```
 
 The descriptor can be passed wherever a Win32 API expects that callback type.
-Each native invocation queues its public integer arguments and immediately
-returns the fixed `result`; timer callbacks require zero because their result is
-`Void`. `windows::next_callback(callback)` removes the oldest argument list or
-returns `NONE`. `ForeignCallback(kind, result)` wraps the same lifecycle.
+Pass result `0` for `CALLBACK_WNDPROC_DEFAULT`; its return value comes from
+`DefWindowProcW`.
+Each native invocation queues its public integer arguments. `CALLBACK_WNDPROC`,
+`CALLBACK_ENUM_WINDOWS`, `CALLBACK_TIMER`, and `CALLBACK_THREAD` then return the
+configured fixed result; timer callbacks require zero because their result is
+`Void`. `CALLBACK_WNDPROC_DEFAULT` instead calls `DefWindowProcW` synchronously
+and returns its result, while still queueing the copied arguments for later APL
+handling. This keeps native message pointers valid for the default procedure
+and provides ordinary Win32 behavior without reentering the VM. Queued `lparam`
+values are integers and may refer to native data whose lifetime ended when the
+callback returned; APL must not treat them as durable pointers.
+`windows::next_callback(callback)` removes the oldest argument list or returns
+`NONE`. `ForeignCallback(kind, result)` wraps the same lifecycle.
+
+Window-procedure callback events normally have the four fields
+`[hwnd, message, wparam, lparam]`. When the message is `WM_NOTIFY` with the
+RichEdit `EN_SELCHANGE` code, the callback copies the notification while it is
+still valid and queues ten fields:
+`[hwnd, WM_NOTIFY, wparam, 0, source_hwnd, control_id, code, cpMin, cpMax,
+seltyp]`. The pointer field is zero because the original `SELCHANGE` pointer
+expires when the native callback returns. `winABS::rich_edit_selection_change`
+decodes that event to `[control_hwnd, control_id, start, finish, selection_type]`.
+Enable the notification with `EM_SETEVENTMASK` and `ENM_SELCHANGE`. The
+notification carries the new range when the caret moves or the selection
+changes, as defined by [Microsoft's `EN_SELCHANGE` reference](https://learn.microsoft.com/en-us/windows/win32/controls/en-selchange).
 
 `windows::destroy_callback(callback)` revokes the raw-memory capability and
 retires its trampoline permanently. A DLL retaining the old address therefore
 receives zero rather than reaching freed state or a later callback. Each kind
 currently has 64 process-lifetime slots, and each live endpoint buffers at most
-4096 pending invocations before reporting overflow. Callback pointers are owned
+4096 pending invocations before reporting overflow. Adjacent `WM_MOUSEMOVE`
+events for the same window are coalesced to the newest pointer position; button,
+keyboard, and other callback events retain their order. Callback pointers are owned
 by the runtime and cannot be revoked through ordinary `memory::mark`.
 
 The endpoint deliberately does not reenter the APL VM. Synchronous APL-function
@@ -158,6 +182,17 @@ wrapper instead of pretending that queued dispatch is synchronous.
   `[running, exit_code, stdout, stderr]`; while the process is running,
   `exit_code` is `NONE` and the two strings contain the output accumulated so
   far. `ProcessSnapshot(raw)` exposes those values as named fields.
+- `windows::start_interactive_process(program, arguments, working_directory)`
+  starts a hidden child with stdin left open. `windows::write_process_stdin`
+  sends UTF-8 text without closing the pipe, allowing a caller to answer
+  repeated `wait-in` prompts. Each call waits until the OS pipe write finishes;
+  it returns false if the child has stopped accepting input. This avoids
+  reporting success merely because text was queued for a background writer.
+  `windows::close_process_stdin(process)` sends EOF and returns false if the
+  pipe was already closed. `windows::wait_process(process)` closes stdin before
+  waiting, so a child blocked until EOF can finish. The finite-input
+  `start_process` keeps its existing behavior and closes stdin after queuing
+  the provided text.
 - `windows::wait_process(process)` waits for an asynchronous process and
   returns the ordinary process-result list. `windows::terminate_process` stops
   it and returns the same shape. Both operations consume the identity, so a
@@ -238,6 +273,11 @@ wrapper instead of pretending that queued dispatch is synchronous.
   blocks in one checked `GetMessageW`/`TranslateMessage`/`DispatchMessageW`
   step until a public event exists. It returns `NONE` only after `WM_QUIT`, so
   APL window loops can sleep instead of polling `pump_messages()`.
+- `winABS::wait_callback_timeout(callback, milliseconds)` waits for a callback
+  event while leaving time for periodic work such as child-process polling.
+  It returns `[1, arguments]` for a callback, `[2, NONE]` on timeout,
+  `[0, NONE]` on `WM_QUIT`, or `[-1, error_code]` for an invalid timeout or a
+  Win32 wait failure.
 - `WindowEvent(raw)` provides named `window`, `message`, `wparam`, `lparam`,
   `source`, `code`, and `control_id` fields over a value returned by
   `next_event()`. Its `is_message`, `is_from`, `is_command`, and
@@ -302,9 +342,9 @@ wrapper instead of pretending that queued dispatch is synchronous.
   common Win32 widths. `qword` covers the nonnegative half representable by
   APL `Int`; values above signed 64-bit range need a future unsigned value type.
 - `windows::bool(value)` returns Win32 `TRUE` or `FALSE`.
-- `WindowConfig` supplies editable `title`, `width`, `height`, optional
-  `minimum_width`/`minimum_height`, icon, and accelerator identity fields plus
-  a `create()` method. It is a high-level
+- `WindowConfig` supplies editable `title`, `width`, `height`, initial `x`/`y`,
+  Win32 `style`/`extended_style`, optional `minimum_width`/`minimum_height`,
+  icon, and accelerator identity fields plus a `create()` method. It is a high-level
   configuration object and avoids
   repeating the low-level creation arguments at every call site.
 - `ControlConfig` supplies editable class, text, numeric ID, position, size,
@@ -315,8 +355,9 @@ wrapper instead of pretending that queued dispatch is synchronous.
 Common message-box flags and result constants are provided under `windows::`.
 The captured message constants currently include `WM_DESTROY`, `WM_MOVE`,
 `WM_SIZE`, `WM_CLOSE`, `WM_NOTIFY`, `WM_COMMAND`, keyboard/character messages,
-and primary mouse-button/move messages. Unknown and internal messages continue
-directly to `DefWindowProcW` without filling the APL queue.
+primary mouse-button/move messages, and vertical/horizontal mouse-wheel
+messages. Unknown and internal messages continue directly to `DefWindowProcW`
+without filling the APL queue.
 Common decoded notification constants include `BN_CLICKED`, `EN_CHANGE`,
 `EN_UPDATE`, and `EN_SELCHANGE`.
 `DWORD`, `WORD`, and related values intentionally remain ordinary APL integers;
@@ -393,8 +434,21 @@ been replaced by two APL libraries with an explicit boundary:
   presentation.
 
 Both libraries are shipped as APL source and compiled to `.aplmod` with the
-normal library builder. `winABS` depends on `windows` and `raw_memory`;
+normal library builder. `winABS` depends on `windows`, `raw_memory`, and
+`classes`;
 include order in application source does not matter.
+
+`winABS::WindowConfig` and `winABS::ControlConfig` are editable APL classes.
+Set their public fields, then call `create()` or `create(parent)`. They return
+the stable window and control identities used by the high-level event, menu,
+timer, and text APIs.
+`WindowConfig` supports a title, initial size and position, raw Win32 window
+styles, minimum size, and optional icon and accelerator identities. Its
+position defaults to `CW_USEDEFAULT`, and its style defaults to
+`WS_OVERLAPPEDWINDOW`; `windows::` exposes common `WS_*` and `WS_EX_*` flags
+for composing custom styles. Both style fields accept unsigned 32-bit values
+stored in APL `Int`. `ControlConfig` supports its class, text, numeric ID,
+position, dimensions, style, and extended style.
 
 ## Low-Level `windows`
 
@@ -417,46 +471,253 @@ DLLfunc Bool gdi32::BitBlt(
   Ptr source, I32 source_x, I32 source_y, U32 raster_operation)
 ```
 
+The `windows.WM_*` constants include basic paint, close, resize, command,
+keyboard, left/middle/right mouse-button, mouse-move, vertical/horizontal
+wheel, and mouse-capture-change messages used by the callback examples. Wheel
+events preserve their native screen coordinates in
+`lparam`; `winABS::mouse_wheel_position` converts them to a window's client
+coordinates. Common virtual-key constants are available as `windows.VK_*`
+for editing/navigation keys, digits, Latin letters, and F1–F12, including
+`VK_RETURN`, `VK_ESCAPE`, `VK_LEFT`, `VK_A`, and `VK_F5`.
+
 `Bool` is normalized at the ABI boundary: a returned zero becomes `false` and
 any nonzero value becomes `true`. For an argument, APL `false` and `true` are
-lowered precisely to machine `0` and `1`. A `Ptr` parameter accepts a tracked
-raw-memory descriptor, the explicit null value `0`, or an opaque integer
-handle returned by another Win32 function. The current bootstrap ABI cannot
-yet distinguish a handle from an arbitrary integer: low-level callers must
-therefore never manufacture numeric pointer values. `memory::call` itself
-remains stricter and accepts only a registered executable capability.
+lowered precisely to machine `0` and `1`. A non-null `Ptr` result becomes an
+opaque APL capability descriptor; a `Ptr` parameter accepts only a live
+descriptor or the explicit null value `0`. A made-up nonzero integer is
+rejected before it reaches a DLL. After the owning Win32 API releases an OS
+resource, call `windows::retire(handle)` to revoke its APL capability.
+`memory::call` remains restricted to a registered executable capability.
 
 Currently declared imports cover the first practical slice:
 
 - Kernel32: process ID, errors, monotonic tick count, sleep, module handles,
   library/handle teardown, and process exit.
-- User32: `MessageBoxW`, `CreateWindowExW`, window show/update/destroy,
-  `IsWindow`, basic message functions, and window device contexts.
-- GDI32: compatible DCs and bitmaps, solid brushes, object selection and
-  deletion, `BitBlt`, `PatBlt`, and `SetPixel`.
+- User32: `MessageBoxW`, `CreateWindowExW`, `RegisterClassExW`,
+  `UnregisterClassW`, window show/update/destroy, client rectangles, enabled
+  state and keyboard focus, client invalidation, text reads and updates, password-character
+  queries, coordinate conversion, menus and keyboard accelerators,
+  `IsWindow`, message functions, and window device contexts.
+- GDI32: compatible DCs and bitmaps, solid brushes and pens, object selection
+  and deletion, `BitBlt`, `PatBlt`, `Ellipse`, `Polygon`, `SetPixel`, batched lines, and UTF-16 text
+  output with explicit text color and transparent background mode.
+- Comdlg32: `GetOpenFileNameW`, `GetSaveFileNameW`, and
+  `CommDlgExtendedError`; `OPENFILENAMEW` is assembled inside `winABS`.
 
-The source is intentionally incomplete rather than fabricating a broad API
-from the former Rust wrapper. Callback-driven custom window classes and a
-fully APL-owned message loop are the next larger step; they require a safe,
-synchronous callback contract.
+The source is intentionally incomplete. The bootstrap message loop is written
+in APL. A `WNDPROC_DEFAULT` endpoint now queues messages while synchronously
+delegating to `DefWindowProcW`, providing a safe starting point for custom
+classes and APL-side event handling. Handlers that need to compute the native
+return value still require synchronous VM reentry.
 
 ## High-Level `winABS`
 
 `winABS` keeps convenience at the APL layer. It provides:
 
-- `winABS::wide_ptr(text)` - caller-scoped NUL-terminated UTF-16 pointer;
+- `winABS::wide_ptr(text)` - caller-scoped NUL-terminated UTF-16 pointer, or
+  `NONE` if its temporary buffer cannot be allocated or written;
 - `winABS::create_surface(title, width, height)` - a bootstrap top-level
   window using the built-in `STATIC` class;
+- `winABS::register_window_class(name, callback)`,
+  `winABS::create_callback_surface(...)`, and
+  `winABS::unregister_window_class(name)` - a custom Win32 class backed by an
+  owned `CALLBACK_WNDPROC_DEFAULT` endpoint;
+- `winABS::create_label(parent, text, x, y, width, height)`,
+  `winABS::create_edit(...)`, `winABS::create_multiline_edit(...)`,
+  `winABS::create_rich_edit(...)`,
+  `winABS::create_readonly_multiline_edit(...)`,
+  `winABS::create_password_edit(...)`, and `winABS::create_button(...)` -
+  common child controls with standard class and visibility/tab-stop styles;
+- `winABS::create_checkbox(parent, text, x, y, width, height)`,
+  `winABS::is_checked(control)`, and `winABS::set_checked(control, checked)` -
+  create and query an automatically toggling checkbox without exposing its
+  Win32 button style or `BM_GETCHECK`/`BM_SETCHECK` messages;
+- `winABS::create_dropdown(parent, x, y, width, height)`,
+  `dropdown_add_item(control, text)`, `dropdown_delete_item(control, index)`,
+  `dropdown_clear(control)`, `dropdown_count(control)`,
+  `dropdown_selection(control)`, and `dropdown_select(control, index)` -
+  manage a non-editable combo box. Selection indices are zero-based; `-1`
+  means no selection, and `dropdown_add_item` returns the inserted index or a
+  negative Win32 error result. Deleting a missing index returns `false`;
+  `dropdown_clear` removes every item. `winABS.CBN_SELCHANGE` names its
+  `WM_COMMAND` selection-change notification;
+- `winABS::create_list_box(parent, x, y, width, height)`,
+  `list_box_add_item(control, text)`, `list_box_delete_item(control, index)`,
+  `list_box_clear(control)`, `list_box_count(control)`,
+  `list_box_selection(control)`, and `list_box_select(control, index)` -
+  manage a single-selection list box. Indices are zero-based, `-1` clears the
+  selection, and `winABS.LBN_SELCHANGE` names its selection notification;
+- `winABS::command_identifier(event)`, `command_notification(event)`,
+  `command_source_address(event)`, `command_from(event, control)`, and
+  `command_matches(event, control, notification)` - decode a queued
+  `WM_COMMAND` event and compare its source address with an opaque control
+  identity. `is_menu_command(event, id)` recognizes menu commands without
+  requiring application code to split the packed `wParam` fields;
+- `winABS::client_size(window)` - returns the client width and height as
+  `[width, height]`, keeping the native `RECT` layout inside the library;
+- `winABS::window_bounds(window)` - returns screen position and outer size as
+  `[left, top, width, height]`;
+- `winABS::set_bounds(window, x, y, width, height)` - move and resize a window
+  without changing its z-order or activating it;
+- `winABS::invalidate(window, erase_background)` - schedule `WM_PAINT` for the
+  full client area. The rectangle stays inside the wrapper; the next queued
+  paint event can redraw current APL state without exposing a native pointer;
+- `winABS::focus(control)` and `winABS::set_enabled(control, enabled)` - set
+  keyboard focus and toggle input for a window or child control;
+- `winABS::set_visible(window, visible)` - show or hide a window and verify
+  its resulting visibility;
+- `winABS::post_quit(exit_code)` - post `WM_QUIT` to the current thread after
+  checking that the exit code fits Win32 `I32`;
+- `winABS::release_callback_surface(window)` - destroy a live callback-created
+  surface or retire its stale capability after Windows has already destroyed it;
+- `winABS::release_callback_menu_surface(window, menu)` - detach and release a
+  menu with its callback surface, accounting for Windows destroying an attached
+  native menu when its owner window closes;
+- `winABS::create_menu()`, `append_menu_item(menu, id, label)`,
+  `append_menu_separator(menu)`, and `attach_menu(window, menu)` - build and
+  attach a standard top-level menu;
+- `winABS::add_menu_item(window, menu, id, label)` - append a command to an
+  attached menu and redraw the menu bar, so it can be called from a command
+  handler while the event loop is running;
+- `winABS::set_menu_item_enabled(window, menu, id, enabled)` and
+  `set_menu_item_checked(window, menu, id, checked)` - update a menu command
+  by its 16-bit ID and redraw the window menu bar. A missing command returns
+  `false`;
+- `winABS::detach_menu(window)` and `destroy_menu(menu)` - detach the menu
+  before destroying its native handle;
+- `winABS::create_accelerator_table(entries)` and
+  `destroy_accelerator_table(table)` - create and release a Win32 accelerator
+  table from `[virtual_key, command_id, modifiers]` records. Keys and command
+  IDs must be in `1..65535`; modifiers may combine `FNOINVERT`, `FSHIFT`,
+  `FCONTROL`, and `FALT` by addition;
+- `winABS::open_file_dialog(owner, title, filter, initial_dir, default_ext)`
+  and `winABS::save_file_dialog(...)` - return `[selected, path, error_code]`;
+  `default_ext` supplies the extension used when the user omits one;
+  `filter` uses NUL-separated description/pattern pairs, with the final extra
+  NUL added by the wrapper. Cancellation returns `selected == false` and
+  `error_code == 0`;
+- `winABS::set_text(control, text)` - updates a window or control caption;
+- `winABS::get_text(control)` - reads ordinary text into an APL string while
+  preserving its runtime secrecy; password-style edit controls return an empty
+  string instead of exposing their contents;
+- `winABS::rich_edit_get_text(control)` - reads all text from a RichEdit control
+  using its reported UTF-16 length to size the temporary buffer. The call is
+  bounded by Win32's `GETTEXTEX.cb` byte limit and available memory; password
+  controls return an empty string;
+- `winABS::rich_edit_get_range_text(control, first, finish)` - reads the
+  half-open UTF-16 range `[first, finish)` from a RichEdit control. A call is
+  limited to 1,048,576 UTF-16 code units, so callers can request bounded slices
+  instead of allocating a second copy of the entire document. `finish` may
+  extend past the current document; only available text is returned. Password
+  controls return an empty string;
+- `winABS::edit_set_selection(control, first, last)`,
+  `edit_get_selection(control)`,
+  `edit_replace_selection(control, text, can_undo)`, `edit_select_all`,
+  `edit_undo`, `edit_can_undo`, `edit_can_redo`, `edit_redo`,
+  `edit_clear_history`, `edit_cut`, `edit_copy`, `edit_paste`, and `edit_clear` - operate
+  on built-in edit controls. Selection offsets count UTF-16 code units;
+  `last = -1` means the end of the text. Clipboard commands report whether the
+  message was sent to a live window, not whether the clipboard changed;
+  `edit_clear_history` empties both undo and redo buffers;
+- `winABS::edit_line_count(control)`,
+  `edit_first_visible_line(control)`, and `edit_scroll_lines(control, lines)` -
+  query logical/display lines and scroll a multiline Edit or RichEdit control.
+  Visible-line indices are zero-based; RichEdit line counts include soft wraps;
+- `winABS::edit_line_from_char(control, position)`,
+  `edit_line_index(control, line)`, and `edit_line_length(control, position)` -
+  query the line mapping maintained by Edit or RichEdit. Offsets and lengths
+  count UTF-16 code units; returned line numbers are zero-based;
+- `winABS::edit_position_from_char(control, position)` returns
+  `[zero_based_line, zero_based_column]`; `edit_caret_position(control)` maps
+  the active selection end to the same pair. These let an editor update a
+  line/column status display without rescanning the document;
+- `winABS::rich_edit_set_text_color(control, first, last, color)`,
+  `rich_edit_set_background_color(control, first, last, color)`,
+  `rich_edit_set_bold(control, first, last, enabled)`,
+  `rich_edit_set_italic(control, first, last, enabled)`,
+  `rich_edit_set_underline(control, first, last, enabled)`, and
+  `rich_edit_set_font(control, first, last, face, points)` - format a RichEdit
+  range without leaving the user's selection changed. Font faces are limited to
+  31 UTF-16 code units; `last = -1` means through the end of the document;
+- `winABS::rich_edit_get_event_mask(control)` and
+  `rich_edit_set_event_mask(control, mask)` - inspect or replace the RichEdit
+  notification mask. `EM_SETEVENTMASK` returns the previous mask; set
+  `windows.ENM_CHANGE` to receive text-change notifications through `WM_COMMAND`,
+  or `windows.ENM_SELCHANGE` to receive selection changes through `WM_NOTIFY`;
+- `winABS::rich_edit_selection_change(event)` - decode the copied
+  `WM_NOTIFY`/`EN_SELCHANGE` event as `[control_hwnd, control_id, start, finish,
+  selection_type]`;
+- `winABS::rich_edit_find_text(control, text, start, finish, match_case,
+  whole_word)` - searches forward and returns `[start, end]` in UTF-16 code
+  units, or `NONE`; `finish = -1` searches to the end;
+- `winABS::rich_edit_replace_all(control, search_text, replacement,
+  match_case, whole_word)` - replaces forward, non-overlapping matches through
+  the end of the document and returns `[complete, replacement_count]`. An empty
+  search term is rejected. The search resumes after inserted UTF-16 units, so a
+  replacement containing the search term is not repeatedly replaced. On a
+  native or allocation failure, `complete` is false and the count reports any
+  replacements already made; those earlier edits are not rolled back;
 - `winABS::show(window)` and `winABS::destroy(window)`;
+- `winABS::wait_until_closed(window)` - dispatches the ordinary User32 queue
+  until a bootstrap surface is closed with its title-bar button;
+- `winABS::wait_callback(callback)` - blocks for a message and returns
+  `[1, [hwnd, message, wparam, lparam]]`; returns `[0, NONE]` on `WM_QUIT` and
+  `[-1, NONE]` on a `GetMessageW` failure;
+- `winABS::wait_callback_accelerated(callback, window, table)` - the same
+  blocking event step, but runs `TranslateAcceleratorW` before ordinary message
+  dispatch. A translated shortcut arrives in APL as a `WM_COMMAND` event;
+- `winABS::mouse_position(event)` decodes signed client coordinates from mouse
+  events; `winABS::key_code(event)` extracts the key or character code from
+  keyboard events. Both return `NONE` for unrelated messages;
+- `winABS::mouse_button(event)` decodes left, middle, and right button events
+  as `["left" | "middle" | "right", pressed]`, or returns `NONE` for other
+  messages;
+- `winABS::mouse_wheel_delta(event)` returns the signed high-word delta for
+  `WM_MOUSEWHEEL` and `WM_MOUSEHWHEEL`; one standard wheel notch is 120 units.
+  It returns `NONE` for unrelated messages. Wheel-event `lparam` coordinates
+  are screen coordinates, unlike the client coordinates returned by
+  `mouse_position`;
+- `winABS::mouse_wheel_position(window, event)` converts wheel-event screen
+  coordinates to the given window's client coordinates and returns `[x, y]`;
+  invalid windows or unrelated events return `NONE`;
+- `winABS::capture_mouse(window)` captures pointer input for the current
+  thread's window during drags and verifies the resulting owner;
+  `winABS::release_mouse_capture(window)` releases capture only when that
+  window still owns it. Call the latter on button-up and on cancellation paths.
+  `WM_CAPTURECHANGED` is queued when Windows transfers capture; its pointer
+  value is cleared from `lparam` before APL receives the event;
 - `winABS::rgb(red, green, blue)` - a Win32 `COLORREF` value;
+- `winABS::paint_backbuffer_text(window, width, height, background, x, y,
+  text, color)` - draws one UTF-16 string over a solid backbuffer, then presents
+  it with one `BitBlt`;
 - `winABS::paint_backbuffer_color(window, width, height, color)` - fill and
   present through a compatible memory DC;
 - `winABS::paint_backbuffer_cross(window, width, height, background, color)`
   - a minimal visible drawing proof using the same backbuffer path.
 - `winABS::paint_backbuffer_rectangles(window, width, height, background, rectangles)`
   - paints `[x, y, width, height, COLORREF]` records in one backbuffer pass.
+- `winABS::paint_backbuffer_lines(window, width, height, background, lines)`
+  - paints `[x1, y1, x2, y2, COLORREF, pen_width]` records in one backbuffer
+  pass. Coordinates outside the surface are clipped; widths are limited to 1–64.
 
-Every temporary DC, bitmap, and brush is reselected/deleted before return.
+`winABS::paint_backbuffer_ellipses(window, width, height, background, ellipses)`
+paints `[left, top, right, bottom, fill_COLORREF, outline_COLORREF, pen_width]`
+records into one backbuffer and presents them with one `BitBlt`. Bounds must be
+signed 32-bit coordinates with `right > left` and `bottom > top`; colors must
+fit `COLORREF`, and outline widths are limited to 1–64. Invalid records fail
+before their values reach GDI.
+
+`winABS::paint_backbuffer_polygons(window, width, height, background, polygons)`
+paints `[fill_COLORREF, outline_COLORREF, pen_width, [[x, y], ...]]` records
+in one backbuffer pass. Each polygon has 3–4096 signed 32-bit points; a call
+accepts at most 256 polygons, and outline widths are limited to 1–64. The
+wrapper validates every record before creating GDI resources, packs points
+into one bounded temporary Win32 `POINT` buffer, reuses it for each shape, and
+releases it when the call returns. It exposes no native pointer or structure
+layout.
+
+Every temporary DC, bitmap, brush, and pen is reselected/deleted before return, and
+the corresponding opaque capabilities are retired after successful release.
 The fill helper uses `CreateSolidBrush` plus `PatBlt`, so the number of foreign
 calls is fixed rather than proportional to the number of pixels.
 
@@ -464,7 +725,7 @@ calls is fixed rather than proportional to the number of pixels.
 include >> winABS
 
 AVInt std::main() {
-  AVInt surface = winABS::create_surface("APL backbuffer", 480, 320)
+  VTime surface = winABS::create_surface("APL backbuffer", 480, 320)
   if surface == 0 {
     return(ERR=["CreateWindowExW failed"][1])
   }
@@ -484,9 +745,141 @@ The full source is [windows_backbuffer.apl](../examples/windows_backbuffer.apl).
 It passes `apl --check`, `apl run`, and `apl compile-native`; the produced
 native executable has also been run successfully on Windows.
 
+[windows_wait_until_closed.apl](../examples/windows_wait_until_closed.apl)
+uses the same bootstrap `STATIC` surface but keeps it alive through
+`GetMessageW`/`DispatchMessageW` until the user closes it. `winABS` owns the
+temporary 64-bit `MSG` buffer, so application code never needs to construct a
+Win32 structure just to run this first message loop.
+
+[windows_callback_backbuffer.apl](../examples/windows_callback_backbuffer.apl)
+registers an APL-owned window class, receives queued window-procedure events,
+and redraws its backbuffer whenever `WM_PAINT` arrives. The callback delegates
+to `DefWindowProcW` before returning to Windows; the APL event loop handles the
+copied message only after native dispatch has completed. On `WM_DESTROY`, the
+example posts `WM_QUIT` and releases the class and callback capabilities.
+
+[windows_backbuffer_text.apl](../examples/windows_backbuffer_text.apl) follows
+the same redraw path and renders a UTF-16 label over a solid backbuffer using
+`winABS::paint_backbuffer_text`.
+
+[windows_edit_text.apl](../examples/windows_edit_text.apl) creates an edit
+control and a button. It identifies the button's `WM_COMMAND` notification by
+the source HWND, reads the current RichEdit contents with
+`winABS::rich_edit_get_text`, and shows the resulting APL string.
+
+[windows_edit_commands.apl](../examples/windows_edit_commands.apl) demonstrates
+selection, replacement, undo, and clipboard commands on a RichEdit control.
+`winABS::create_rich_edit` loads `Msftedit.dll` on first use and keeps it loaded
+for the process lifetime. `rich_edit_get_text` asks RichEdit for the document
+length before allocating a UTF-16 buffer; the whole document is returned in one
+call, so documents larger than Win32's `GETTEXTEX.cb` byte limit are not
+supported. Character color and bold ranges use `CHARFORMAT2W`. The range
+offsets are UTF-16 code units, matching RichEdit's messages.
+
+[windows_rich_edit_ranges.apl](../examples/windows_rich_edit_ranges.apl) reads
+a RichEdit document in bounded ranges. Range boundaries are UTF-16 code-unit
+offsets; a range that cuts through a surrogate pair is decoded with the same
+U+FFFD replacement policy as other malformed UTF-16 input.
+
+[windows_rich_edit_selection.apl](../examples/windows_rich_edit_selection.apl)
+enables `ENM_SELCHANGE` and updates a status label from the copied selection
+range, without dereferencing Win32's temporary notification pointer in APL.
+
+[windows_rich_edit_position.apl](../examples/windows_rich_edit_position.apl)
+uses selection notifications to display one-based line and column numbers
+while the underlying offsets remain UTF-16 code units.
+
+[windows_rich_edit_format.apl](../examples/windows_rich_edit_format.apl)
+sets a monospace face, then applies color and bold styles to selected ranges
+without moving the caret.
+
+[windows_rich_edit_change.apl](../examples/windows_rich_edit_change.apl)
+enables `ENM_CHANGE` and updates a line counter from RichEdit text-change
+notifications.
+
+[windows_rich_edit_find.apl](../examples/windows_rich_edit_find.apl) searches a
+RichEdit range and selects the returned UTF-16 match range.
+
+[windows_rich_edit_replace_all.apl](../examples/windows_rich_edit_replace_all.apl)
+replaces all whole-word matches and reports the replacement count in a status
+label.
+
+[windows_controls.apl](../examples/windows_controls.apl) puts the convenience
+controls together: a multiline editor, a read-only output area, focus on the
+editor, and a button which copies edited text into the output area.
+
+[windows_config.apl](../examples/windows_config.apl) builds a managed window
+and label by editing APL configuration objects field by field.
+
+[windows_menu.apl](../examples/windows_menu.apl) builds and attaches a menu,
+handles its `WM_COMMAND` IDs, and explicitly detaches and destroys the menu
+when the window closes.
+
+[windows_menu_state.apl](../examples/windows_menu_state.apl) enables a menu
+item from one command branch and toggles its check mark from another.
+
+[windows_process_timeout.apl](../examples/windows_process_timeout.apl) polls an
+asynchronous child process while periodically dispatching Windows messages
+through `winABS::wait_callback_timeout`.
+
+[windows_accelerators.apl](../examples/windows_accelerators.apl) translates F5
+and Ctrl+S into `WM_COMMAND` events while a child control owns keyboard focus.
+
+[windows_mouse_coordinates.apl](../examples/windows_mouse_coordinates.apl)
+shows signed client coordinates from `WM_LBUTTONDOWN` using
+`winABS::mouse_position`.
+
+[windows_mouse_wheel.apl](../examples/windows_mouse_wheel.apl) reports signed
+vertical and horizontal wheel deltas from captured window messages.
+
+[windows_file_dialog.apl](../examples/windows_file_dialog.apl) shows both the
+high-level Open and Save dialogs. Its filter uses embedded NUL separators,
+the Save dialog defaults to `.apl`, and results distinguish selection,
+cancellation, and a common-dialog error.
+
+`wait_until_closed` returns `0` after window destruction or `WM_QUIT`, and
+`-1` for a null window or a `GetMessageW` failure. Destruction retires the APL
+handle. `WM_QUIT` only stops dispatch: a still-live window remains the caller's
+responsibility to destroy. Forged or already-retired handles are runtime
+errors. The helper dispatches the calling thread's queue and is currently
+intended for a single bootstrap surface on that thread.
+
+Drawing helpers present one frame. On a bootstrap `STATIC` surface, restoring
+or resizing can erase it until the application redraws. A callback-backed
+custom class can instead redraw from its queued `WM_PAINT` event, as shown in
+the example. Child controls on such a window send queued `WM_COMMAND` messages;
+their `lparam` is an opaque integer address and must only be compared with
+known control handles, never dereferenced. Text reads copy native text into a
+temporary tracked buffer, decode UTF-16 surrogate pairs, replace malformed
+pairs with U+FFFD, and release the buffer before return. The public `get_text`
+returns an empty string when `EM_GETPASSWORDCHAR` reports password masking;
+otherwise it preserves the runtime secrecy of the returned text.
+
+The loop handles the three documented `GetMessageW` outcomes separately;
+`TranslateMessage` returning zero is ordinary untranslated-message behavior.
+See [GetMessageW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getmessagew)
+and [TranslateMessage](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-translatemessage).
+
 [windows_rectangles.apl](../examples/windows_rectangles.apl) is the first
 small 2D example. It draws three rectangles in one backbuffer presentation and
 also passes portable and native execution on Windows.
+
+[windows_lines.apl](../examples/windows_lines.apl) adds batched line drawing
+with separate colors and pen widths, presented through one `BitBlt`.
+
+[windows_ellipses.apl](../examples/windows_ellipses.apl) adds filled ellipses
+with independent outline colors and widths, presented in one backbuffer pass.
+
+[windows_polygons.apl](../examples/windows_polygons.apl) adds filled concave and
+convex polygons with APL-owned point lists and one backbuffer presentation.
+
+[windows_redraw.apl](../examples/windows_redraw.apl) changes drawing state from
+a mouse-click event, invalidates the client area, and redraws from the next
+queued `WM_PAINT` event.
+
+[windows_layout.apl](../examples/windows_layout.apl) uses `WM_SIZE`,
+`winABS::client_size`, and `winABS::set_bounds` to keep RichEdit source, input,
+and output panes fitted to the resized client area.
 
 ## Build
 
@@ -501,7 +894,13 @@ For a single local edit, build `windows` before `winABS`:
 ```powershell
 .\target\debug\apl.exe build-lib .\libraries\windows.apl .\build\libraries\windows.aplmod
 .\target\debug\apl.exe build-lib .\libraries\winABS.apl .\build\libraries\winABS.aplmod
+Copy-Item .\libraries\windows.metadata.toml .\build\libraries\
+Copy-Item .\libraries\winABS.metadata.toml .\build\libraries\
 ```
+
+Keep metadata beside the modules when staging or distributing them. In
+particular, `winABS.metadata.toml` declares its transitive dependencies;
+copying only `.aplmod` files omits those dependencies during linking.
 
 `build/libraries` is the development artifact directory searched by the local
 CLI before legacy source-adjacent modules, so a rebuilt module cannot be

@@ -918,6 +918,9 @@ func anys VTime vm.is_builtin_call(anys VTime name) {
   if ((((name == "windows_close_library") or (name == "windows_retire_handle")) or (name == "windows_last_error")) or (name == "windows_utf16")) or (name == "windows_message_box") {
     return true
   }
+  if name == "windows_create_window_configured" {
+    return true
+  }
   if (((name == "windows_create_window") or (name == "windows_show_window")) or (name == "windows_destroy_window")) or (name == "windows_run_message_loop") {
     return true
   }
@@ -946,6 +949,9 @@ func anys VTime vm.is_builtin_call(anys VTime name) {
     return true
   }
   if (((name == "windows_start_process") or (name == "windows_poll_process")) or (name == "windows_wait_process")) or (name == "windows_terminate_process") {
+    return true
+  }
+  if (((name == "windows_start_interactive_process") or (name == "windows_write_process_stdin")) or (name == "windows_close_process_stdin")) {
     return true
   }
   if (name == "windows_open_file_dialog") or (name == "windows_save_file_dialog") {
@@ -1319,6 +1325,9 @@ func anys VTime vm.call_builtin(anys VTime name, anys VTime arg_exprs, anys VTim
   if name == "windows_create_window" {
     return vm.expr_ok(std::windows_create_window(get(args, 0), get(args, 1), get(args, 2)), env, output, "AV")
   }
+  if name == "windows_create_window_configured" {
+    return vm.expr_ok(std::windows_create_window_configured(get(args, 0), get(args, 1), get(args, 2), get(args, 3), get(args, 4), get(args, 5), get(args, 6)), env, output, "AV")
+  }
   if name == "windows_show_window" {
     return vm.expr_ok(std::windows_show_window(get(args, 0)), env, output, "AV")
   }
@@ -1375,6 +1384,15 @@ func anys VTime vm.call_builtin(anys VTime name, anys VTime arg_exprs, anys VTim
   }
   if name == "windows_start_process" {
     return vm.expr_ok(std::windows_start_process(get(args, 0), get(args, 1), get(args, 2), get(args, 3)), env, output, "AV")
+  }
+  if name == "windows_start_interactive_process" {
+    return vm.expr_ok(std::windows_start_interactive_process(get(args, 0), get(args, 1), get(args, 2)), env, output, "AV")
+  }
+  if name == "windows_write_process_stdin" {
+    return vm.expr_ok(std::windows_write_process_stdin(get(args, 0), get(args, 1)), env, output, "AV")
+  }
+  if name == "windows_close_process_stdin" {
+    return vm.expr_ok(std::windows_close_process_stdin(get(args, 0)), env, output, "AV")
   }
   if name == "windows_poll_process" {
     return vm.expr_ok(std::windows_poll_process(get(args, 0)), env, output, "AV")

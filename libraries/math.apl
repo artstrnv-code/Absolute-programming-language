@@ -305,3 +305,36 @@ func anys VTime math.acos(anys VTime value) {
 func anys VTime math.actg(anys VTime value) {
   return math::pi() / 2.0 - math::atan(value)
 }
+
+func anys VTime math.modul(anys VTime num, anys VTime t){
+  VTime __math_modul_num = std::int(num)
+  VTime __math_modul_divisor = std::int(t)
+  if (__math_modul_num == NONE) or (__math_modul_divisor == NONE) or (__math_modul_divisor == 0) {
+    return NONE
+  }
+  return __math_modul_num % __math_modul_divisor
+}
+
+func anys VTime math.S10_at_Sx(anys VTime num, AVInt target) {
+  VTime __math_base_value = std::int(num)
+  if (__math_base_value == NONE) or (__math_base_value < 0) or (target < 2) or (target > 36) {
+    return NONE
+  }
+  if __math_base_value == 0 {
+    return "0"
+  }
+
+  VTime __math_base_alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+  VTime __math_base_result = ""
+  while (__math_base_value > 0) (64) {
+    VTime __math_base_digit = math::modul(__math_base_value, target)
+    if __math_base_digit == NONE {
+      return NONE
+    }
+    __math_base_result = __math_base_alphabet[__math_base_digit] + __math_base_result
+    __math_base_value = std::int(__math_base_value / target)
+  } limit {
+    return NONE
+  }
+  return __math_base_result
+}

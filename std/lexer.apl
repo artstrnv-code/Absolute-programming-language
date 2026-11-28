@@ -53,6 +53,27 @@ func anys VTime lexer.is_quote(anys VTime value) {
   return ord(value) == 34
 }
 
+# Directional-format characters can make the visible source disagree with its
+# actual order (the Trojan Source class of attacks). They are never meaningful
+# APL syntax, including inside comments and string literals, so reject them at
+# the lexical boundary instead of treating them as identifier text.
+func anys VTime lexer.is_forbidden_source_character(anys VTime value) {
+  VTime code = ord(value)
+  if code == 1564 {
+    return true
+  }
+  if ((code == 8206) or (code == 8207)) {
+    return true
+  }
+  if ((code >= 8234) and (code <= 8238)) {
+    return true
+  }
+  if ((code >= 8294) and (code <= 8297)) {
+    return true
+  }
+  return false
+}
+
 func anys VTime lexer.is_single_symbol(anys VTime value) {
   pick(lexer.SINGLE_SYMBOLS): symbol {
     if symbol == value {
@@ -213,6 +234,14 @@ func anys VTime lexer.tokenize_core(anys VTime source, anys VTime include_offset
   while (index < len(source)) (-1) {
     VTime ch = source[index]
 
+    if lexer.is_forbidden_source_character(ch) {
+      add(tokens, lexer.make_token(lexer.TOKEN_ERROR, "unexpected character: bidirectional control"))
+      if include_offsets {
+        add(offsets, index)
+      }
+      return [tokens, offsets]
+    }
+
     if ch == "#" {
       if len(chars) > 0 {
         VTime text = join(chars, "")
@@ -224,6 +253,13 @@ func anys VTime lexer.tokenize_core(anys VTime source, anys VTime include_offset
       }
 
       while ((index < len(source)) and (lexer.is_line_end(source[index]) == false)) (-1) {
+        if lexer.is_forbidden_source_character(source[index]) {
+          add(tokens, lexer.make_token(lexer.TOKEN_ERROR, "unexpected character: bidirectional control"))
+          if include_offsets {
+            add(offsets, index)
+          }
+          return [tokens, offsets]
+        }
         index += 1
       }
 
@@ -301,6 +337,13 @@ func anys VTime lexer.tokenize_core(anys VTime source, anys VTime include_offset
       VTime text_chars = []
 
       while ((index < len(source)) and (lexer.is_quote(source[index]) == false)) (-1) {
+        if lexer.is_forbidden_source_character(source[index]) {
+          add(tokens, lexer.make_token(lexer.TOKEN_ERROR, "unexpected character: bidirectional control"))
+          if include_offsets {
+            add(offsets, index)
+          }
+          return [tokens, offsets]
+        }
         if source[index] == char(92) {
           VTime escape_index = index
           index += 1

@@ -6,7 +6,9 @@ This is a compact current reference, not a future-language proposal.
 
 Identifiers use ASCII letters, digits, and `_`; the first character cannot be
 a digit. Strings may contain Unicode. `#` starts a comment through the end of
-the line.
+the line. Bidirectional formatting controls are rejected everywhere in source,
+including comments and strings: this prevents invisible right-to-left source
+rewriting such as RLO (`U+202E`).
 
 APL has no semicolons. A statement ends at a newline or at end of file. Several
 statements cannot be placed on one line. A block body starts on the line after
@@ -258,6 +260,9 @@ func anys VTime echo(anys VTime value) {
 }
 ```
 
+Functions may call themselves directly or indirectly. Every recursive path
+therefore needs an explicit terminating case, usually a `return` in an `if`.
+
 An exact parameter contract is verified when the function is invoked. For an
 `anys` function, the returned value receives the highest secrecy level of the
 actual arguments; this prevents a generic helper from laundering a secret into
@@ -378,20 +383,21 @@ call.
 `DLLfunc` accepts legacy public `AVInt`/`AVBool` contracts and exact integer
 ABI declarations: `Int`, `I8`, `U8`, `I16`, `U16`, `I32`, `U32`, `I64`, `U64`,
 `Ptr`, `Size`, `Bool`, and result-only `Void`. These are valid only in a `DLLfunc`
-signature; ordinary APL code still uses `AVInt` and `AVBool`. Integer and
-pointer results become `AVInt`, ABI `Bool` becomes `AVBool`, and a `Void` call
-evaluates to public integer zero if it is used as an expression. `Size` is the
+signature; ordinary APL code still uses `AVInt` and `AVBool`. Integer results
+become `AVInt`; a non-null pointer result becomes an opaque `VTime` capability
+descriptor (while null remains `0`); ABI `Bool` becomes `AVBool`; and a `Void`
+call evaluates to public integer zero if it is used as an expression. `Size` is the
 target's unsigned pointer-width value. Arguments are range-checked before the
 foreign call. ABI `Bool` arguments are normalized directly (`false` to `0`,
 `true` to `1`); this is deliberately separate from `std::int`, which does not
 generally turn Boolean text into an integer.
 
-`Ptr` arguments accept either a tracked raw-memory descriptor, `0` for null,
-or an opaque integer handle previously returned by a Windows API. The current
-bootstrap ABI cannot yet distinguish a handle from a made-up integer, so low-
-level code must never manufacture nonzero numeric pointer values. Direct
-`memory::call` remains capability-only and requires a registered executable
-descriptor.
+`Ptr` arguments accept a live tracked raw-memory or opaque-handle descriptor,
+or `0` for null. A made-up nonzero integer is rejected before it reaches the
+foreign function. After the owning API has released a returned OS handle,
+`windows::retire(handle)` revokes its APL capability; any later use is a
+runtime error. Direct `memory::call` remains capability-only and requires a
+registered executable descriptor.
 
 Float, string, aggregate-by-value, and vector ABI signatures remain rejected:
 the current raw boundary only implements integer/pointer register calling

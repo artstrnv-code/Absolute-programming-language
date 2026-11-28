@@ -3,8 +3,8 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
-    time::{SystemTime, UNIX_EPOCH},
+    process::{Command, Output, Stdio},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 struct TestProject {
@@ -82,6 +82,22 @@ fn apl() -> Command {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../apl_native_runtime"),
     );
     command
+}
+
+// A broken message pump must fail the test instead of waiting forever for UI.
+fn run_bounded(command: &mut Command) -> Output {
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped())
+        .stderr(Stdio::piped()).spawn().unwrap();
+    let started = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > Duration::from_secs(90) {
+            child.kill().unwrap();
+            let output = child.wait_with_output().unwrap();
+            panic!("message loop timed out: {}", String::from_utf8_lossy(&output.stderr));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output().unwrap()
 }
 
 fn minimal_icon() -> Vec<u8> {
@@ -338,9 +354,94 @@ AVInt std::main() {
   out winABS::paint_backbuffer_cross(0, 16, 16, 0, 1) == false
   out ":"
   out winABS::paint_backbuffer_rectangles(0, 16, 16, 0, []) == false
+  out ":"
+  out winABS::wait_until_closed(0) == -1
   return 0
 }
 "#;
+
+const WINDOWS_HANDLE_ROUNDTRIP_PROGRAM: &str = r#"include >> windows
+
+AVInt std::main() {
+  VTime device = user32::GetDC(0)
+  if device == 0 {
+    return(ERR=["GetDC failed"][1])
+  }
+  AVInt released = user32::ReleaseDC(0, device)
+  if released == 0 {
+    return(ERR=["ReleaseDC failed"][2])
+  }
+  out windows::retire(device)
+  return 0
+}
+"#;
+
+const FORGED_WINDOWS_POINTER_PROGRAM: &str = r#"include >> windows
+
+AVInt std::main() {
+  out user32::IsWindow(1234)
+  return 0
+}
+"#;
+
+const WINDOWS_MESSAGE_LOOP_PROGRAM: &str = r#"include >> winABS
+
+AVInt std::main() {
+  AVInt probe_stale = input
+  VTime window = winABS::create_surface("APL message-loop test", 160, 120)
+  if window == 0 {
+    return(ERR=["create failed"][1])
+  }
+  # WM_NULL exercises a message for which TranslateMessage returns false.
+  if user32::PostMessageW(window, 0, 0, 0) != true {
+    return(ERR=["post null failed"][2])
+  }
+  if user32::PostMessageW(window, windows::WM_CLOSE, 0, 0) != true {
+    return(ERR=["post close failed"][3])
+  }
+  out winABS::wait_until_closed(window)
+  if probe_stale == 1 {
+    out user32::IsWindow(window)
+    return 1
+  }
+  VTime second = winABS::create_surface("APL quit test", 160, 120)
+  if second == 0 {
+    return(ERR=["second create failed"][4])
+  }
+  user32::PostQuitMessage(0)
+  out ":"
+  out winABS::wait_until_closed(second)
+  out ":"
+  out winABS::destroy(second)
+  return 0
+}
+"#;
+
+#[test]
+fn message_loop_closes_and_rejects_stale_handles_portable_and_native() {
+    let project = TestProject::new();
+    project.build_module();
+    let source = project.write_program("message_loop.apl", WINDOWS_MESSAGE_LOOP_PROGRAM);
+    let portable = run_bounded(apl().arg("run").arg(&source).args(["--", "-1", "0"]));
+    assert!(portable.status.success(), "{}", String::from_utf8_lossy(&portable.stderr));
+    assert_eq!(String::from_utf8(portable.stdout).unwrap(), "0:0:true");
+    let stale = run_bounded(apl().arg("run").arg(&source).args(["--", "-1", "1"]));
+    assert!(!stale.status.success(), "retired window was accepted");
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("is unloaded"),
+        "{}", String::from_utf8_lossy(&stale.stderr));
+
+    let package = project.path("native_message_loop");
+    let compiled = apl().arg("compile-native").arg(&source).arg(&package).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let executable = package.join("target/debug/message_loop_compiled_native.exe");
+    let native = run_bounded(Command::new(&executable).args(["-1", "0"]));
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(String::from_utf8(native.stdout).unwrap(), "0:0:true");
+    let stale = run_bounded(Command::new(&executable).args(["-1", "1"]));
+    assert!(!stale.status.success(), "native execution accepted a retired window");
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("is unloaded"),
+        "{}", String::from_utf8_lossy(&stale.stderr));
+}
 
 #[test]
 fn explicit_windows_dll_layer_runs_through_portable_and_native_paths() {
@@ -359,7 +460,7 @@ fn explicit_windows_dll_layer_runs_through_portable_and_native_paths() {
         "{}",
         String::from_utf8_lossy(&portable.stderr)
     );
-    let expected = "true:false:16755250:true:true:true";
+    let expected = "true:true:16755250:true:true:true:true";
     assert_eq!(String::from_utf8(portable.stdout).unwrap(), expected);
 
     let package = project.path("native_package");
@@ -386,6 +487,44 @@ fn explicit_windows_dll_layer_runs_through_portable_and_native_paths() {
         String::from_utf8_lossy(&native.stderr)
     );
     assert_eq!(String::from_utf8(native.stdout).unwrap(), expected);
+}
+
+#[test]
+fn win32_pointer_results_are_opaque_capabilities() {
+    let project = TestProject::new();
+    project.build_module();
+    let roundtrip = project.write_program(
+        "windows_handle_roundtrip.apl",
+        WINDOWS_HANDLE_ROUNDTRIP_PROGRAM,
+    );
+    let portable = apl()
+        .current_dir(&project.root)
+        .arg("run")
+        .arg(&roundtrip)
+        .output()
+        .unwrap();
+    assert!(
+        portable.status.success(),
+        "{}",
+        String::from_utf8_lossy(&portable.stderr)
+    );
+    assert_eq!(String::from_utf8(portable.stdout).unwrap(), "true");
+
+    let forged = project.write_program(
+        "forged_windows_pointer.apl",
+        FORGED_WINDOWS_POINTER_PROGRAM,
+    );
+    let rejected = apl()
+        .current_dir(&project.root)
+        .arg("run")
+        .arg(&forged)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr)
+            .contains("foreign Ptr argument must be a live pointer/handle descriptor or 0")
+    );
 }
 
 #[test]

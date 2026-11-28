@@ -31,13 +31,15 @@ counter and tainting effects performed under it.
    RichEdit text/search, foreground/background/bold formatting with preserved
    undo, fonts, notification masks, scrolling, and focus. Menus, external
    icons, accelerators, configured file dialogs, synchronous/asynchronous
-    process capture and cancellation, and an overridable `WindowApplication`
+    process capture, cancellation, and streaming stdin, plus an overridable `WindowApplication`
     loop are also implemented. Native PE metadata and configurable application
     icons are linked into generated executables. Fixed WNDPROC, enumeration,
     timer, and thread callback endpoints are capability-gated and queued;
     owned window timers, control enablement, client invalidation, client-size
-    queries, and minimum-size constraints are also available for Studio
-    orchestration. Synchronous callback dispatch into
+    queries, minimum-size constraints, batched backbuffer drawing for text,
+    lines, rectangles, ellipses, and polygons, keyboard
+    accelerators, decoded mouse-wheel input, and scoped mouse capture for drag
+    handling are also available for GUI orchestration. Synchronous callback dispatch into
     arbitrary APL functions remains.
 5. After the Windows acceptance layer, remove the Rust bridge from the
    APL-written compiler path, then implement the Linux system backend.

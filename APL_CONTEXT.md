@@ -7,17 +7,113 @@ preserved in `docs/history/APL_CONTEXT-bootstrap-2026-10-25.md`.
 ## Current Phase
 
 APL is in the Windows system-library phase after stabilization of classes,
-copied structures, and raw memory. The initial open P0 regressions are closed.
-The DLL/typed Win64 call foundation, default window creation, pointer-free
-message dispatch, editable window/control configurations, editor-grade
-RichEdit support, menus, icons, accelerators, dialogs, synchronous processes,
-asynchronous process streaming/cancellation, and the overridable
-`WindowApplication` loop are implemented. Native builds also link APL metadata
-and an optional application icon. Fixed Win32 callback trampolines can safely
-queue WNDPROC, enumeration, timer, and thread invocations. Remaining Windows
-work is synchronous callback dispatch into arbitrary APL functions. Owned
-client-size queries and minimum-size constraints now cover the first
-resize/layout contract needed by an APL-written Studio.
+copied structures, and raw memory. The active API is now split into explicit
+`DLLfunc` imports in `libraries/windows.apl` and APL conveniences in
+`libraries/winABS.apl`. It covers a bootstrap STATIC window, UTF-16 buffers,
+common child controls, text access with password masking checks, custom window
+classes, queued WNDPROC_DEFAULT messages, WM_PAINT backbuffer redraws, resource
+retirement, an APL message loop, and basic GDI backbuffer drawing for shapes and
+UTF-16 text. Basic edit selection, replacement, undo, and clipboard commands
+are now exposed through `winABS`, along with RichEdit selection/line queries,
+scroll control, event masks, Unicode search, undo/redo, and character formatting
+for editor work. Direct synchronous reentry into arbitrary APL callbacks
+remains unfinished.
+
+The APL layer now creates `RICHEDIT50W` and supports standard selection,
+replacement, undo/redo, clipboard messages, color/background/bold/italic/
+underline/font formatting, selection and visible-line queries, change
+notifications, Unicode search, a length-aware whole-document UTF-16 read, and
+bounded UTF-16 range reads through `EM_GETTEXTRANGE`. The whole-document read
+still uses one `GETTEXTEX` call and is limited by its DWORD byte count and
+available memory; asynchronous child-process management remains Rust-backed.
+`winABS::rich_edit_replace_all` now replaces non-overlapping forward matches,
+advances by the replacement's UTF-16 length, and returns both completion state
+and the number of edits already applied. Its example demonstrates whole-word
+replacement in a RichEdit control.
+The Windows process API now also has an interactive stdin path: start a child
+with its pipe open, write lines as prompts arrive, and send EOF explicitly.
+Each write now reports completion from the pipe writer (or reports a closed
+pipe) instead of treating an enqueued chunk as delivered;
+`windows_interactive_process.apl` demonstrates two sequential input writes.
+`winABS::wait_callback_timeout` now gives an APL callback loop a finite wait
+before it polls asynchronous process output, avoiding both busy-spinning and
+an indefinitely blocked message wait. It dispatches pending messages and
+returns explicit callback, timeout, quit, or Win32-error statuses.
+`examples/windows_process_timeout.apl` demonstrates timed process polling with
+message dispatch between checks.
+`winABS` now exports editable `WindowConfig` and `ControlConfig` classes with
+`create` methods over the stable host-managed window and control identities.
+`WindowConfig` also accepts initial position, Win32 style, and extended-style
+values; `examples/windows_config.apl` demonstrates the fields.
+`winABS` also exposes checkbox state helpers, a non-editable dropdown, and a
+single-selection list box. Both string controls provide add/delete/clear,
+count, and selection operations. `winABS` also decodes queued `WM_COMMAND`
+fields and compares a control's opaque identity to its event source.
+`examples/windows_dropdown.apl` demonstrates handling `CBN_SELCHANGE` and
+updating a label without unpacking raw Win32 fields in application code.
+Custom WNDPROC callback queues copy RichEdit `EN_SELCHANGE` fields before the
+temporary `WM_NOTIFY` structure expires; APL can consume the stable range via
+`winABS::rich_edit_selection_change`.
+See `docs/windows.md` for the active boundary.
+
+The previously reported DLL-module compiler hang was not reproduced as a
+failure: the full debug build finished in about 28 seconds and produced the
+same artifact as release. The staged message-loop example's `invalid loaded
+image` was caused by missing `winABS.metadata.toml`, which left dependencies
+out of the link; restoring metadata made `--check` pass.
+On 2026-11-26, a separate portable-package mismatch was fixed: its CLI predated
+the current Windows callback modules. Rebuilding the CLI and refreshing
+`dist/package/apl.exe` restored the `WNDPROC_DEFAULT` callback kind.
+The portable native compiler also had stale copies of `apl_native_runtime`,
+`apl_crypto`, `apl_raw_memory`, and `apl_windows`; refreshing those sources made
+`compile-native windows_menu.apl` link successfully from the packaged CLI.
+On 2026-11-26, RichEdit gained a length-aware whole-document reader; its
+`windows` and `winABS` modules were rebuilt and synchronized to the build,
+examples, and portable-package library folders. Both `apl --check examples/windows_edit_text.apl`
+and a clean-target `apl compile-native examples/windows_menu.apl` succeeded. A
+previous run using the shared interactive Cargo target reported unresolved
+crate APIs; its `windows_menu_compiled_native` cache directory was cleared so
+the next `apl run windows_menu.apl` rebuilds those dependencies.
+The same APL surface now exposes selection, visible-line, scrolling, font, and
+RichEdit event-mask operations, Unicode forward search with case and whole-word
+flags, range background colors, underline/italic formatting, and undo/redo
+controls. `windows_rich_edit_change.apl`, `windows_rich_edit_find.apl`, and
+`windows_rich_edit_format.apl` compile against the refreshed modules and
+demonstrate change notifications, search selection, and character formatting.
+`windows_rich_edit_ranges.apl` demonstrates bounded range reads. The `winABS`
+module must be built against a current `raw_memory.aplmod`; the older November 5
+artifact triggered a checker runtime error while building `winABS`.
+On 2026-11-26, callback-backed windows gained a copied `EN_SELCHANGE` payload
+so APL can update caret/selection state without dereferencing transient Win32
+notification pointers. `windows_rich_edit_selection.apl` demonstrates it.
+The `windows`/`winABS` menu API also exposes checked and enabled command state
+through direct User32 imports; `windows_menu_state.apl` demonstrates changing
+both states from APL event branches.
+Mouse-wheel messages are now copied into the window event queue, and
+`winABS::mouse_wheel_delta` decodes signed vertical or horizontal deltas.
+`windows_mouse_wheel.apl` demonstrates the event path.
+Left, middle, and right button events now share the same coordinate decoder;
+`winABS` also verifies mouse capture ownership before release, with a drag
+example in `windows_mouse_coordinates.apl`. Capture-loss events are queued with
+their raw HWND cleared so drag state can be reset without exposing a foreign
+window handle.
+The GDI backbuffer now includes batched filled ellipses with separate outline
+color and width, plus filled polygons built from APL point lists and a scoped
+temporary `POINT` buffer. `winABS::invalidate(window, erase)` schedules a full-client
+`WM_PAINT` without exposing a `RECT`; `windows_redraw.apl` changes drawing state
+from a mouse event and redraws on the queued paint event. The polygon, ellipse,
+and redraw examples pass `apl --check`. Refreshed `windows.aplmod` and
+`winABS.aplmod` are
+synchronized across the six existing development, examples, release, and
+portable-package library directories.
+Common `windows.VK_*` virtual-key constants now cover editing/navigation keys,
+digits, Latin letters, and F1–F12; the accelerator example uses `VK_F5` and
+`VK_S` instead of numeric key codes.
+
+`examples/windows_layout.apl` demonstrates an editor-style resizable layout:
+`WM_SIZE` updates the source, input, and output RichEdit controls through
+`winABS::client_size` and `winABS::set_bounds`. The example passes
+`apl --check`; live GUI resize behavior has not yet been exercised here.
 
 Current priorities:
 
@@ -121,10 +217,11 @@ and initial-condition `while else`, plus non-catchable
   capabilities. The bootstrap Win64 dispatcher supports typed integer/pointer
   signatures with up to sixteen arguments; aggregate/callback FFI remains
   unfinished.
-- Windows also owns menu, icon, and accelerator identities. The exported
-  `WindowApplication` class routes blocking decoded events through overridable
-  handlers, and application-defined subclasses retain polymorphism across the
-  `.aplmod` boundary.
+- Windows also owns menu, icon, and accelerator identities. The APL `winABS`
+  layer supplies `WindowConfig` and `ControlConfig` plus menu, control, and
+  drawing helpers. Callback events are consumed as queued argument lists;
+  there is no shipped `WindowApplication` dispatcher in the current DLL-based
+  layer.
 - A sibling `<source>.build.toml` can declare a Windows `.ico`. Native packages
   link it as group icon resource 1 together with `APL_BUILD_METADATA`; the
   runtime exposes it through `windows::load_resource_icon`.

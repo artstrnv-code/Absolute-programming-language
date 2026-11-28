@@ -14,6 +14,10 @@ add(checker.STANDARD_EXPORTS, "fs_write_bytes")
 add(checker.STANDARD_EXPORTS, "fs_exists")
 add(checker.STANDARD_EXPORTS, "fs_remove")
 add(checker.STANDARD_EXPORTS, "windows_retire_handle")
+add(checker.STANDARD_EXPORTS, "windows_start_interactive_process")
+add(checker.STANDARD_EXPORTS, "windows_write_process_stdin")
+add(checker.STANDARD_EXPORTS, "windows_close_process_stdin")
+add(checker.STANDARD_EXPORTS, "windows_create_window_configured")
 
 func anys VTime checker.entry_name(anys VTime entry) {
   return get(entry, 0)
@@ -913,6 +917,9 @@ func anys VTime checker.builtin_arity(anys VTime name) {
   if (name == "windows_message_box") or (name == "windows_create_window") {
     return 3
   }
+  if name == "windows_create_window_configured" {
+    return 7
+  }
   if name == "windows_get_procedure" {
     return 4
   }
@@ -948,6 +955,15 @@ func anys VTime checker.builtin_arity(anys VTime name) {
   }
   if (name == "windows_run_process") or (name == "windows_start_process") {
     return 4
+  }
+  if name == "windows_start_interactive_process" {
+    return 3
+  }
+  if name == "windows_write_process_stdin" {
+    return 2
+  }
+  if name == "windows_close_process_stdin" {
+    return 1
   }
   if ((name == "windows_poll_process") or (name == "windows_wait_process")) or (name == "windows_terminate_process") {
     return 1
@@ -1393,6 +1409,12 @@ func anys VTime checker.call_result_type(anys VTime name, anys VTime args, anys 
   if (((name == "windows_set_timer") or (name == "windows_kill_timer")) or (name == "windows_enable_window")) or (name == "windows_invalidate_window") {
     return "Bool"
   }
+  if (name == "windows_write_process_stdin") or (name == "windows_close_process_stdin") {
+    return "Bool"
+  }
+  if (name == "windows_start_process") or (name == "windows_start_interactive_process") {
+    return "Int"
+  }
   if name == "windows_client_size" {
     return "List"
   }
@@ -1428,6 +1450,9 @@ func anys VTime checker.call_result_type(anys VTime name, anys VTime args, anys 
   }
   if name == "windows_utf16" {
     return "Bytes"
+  }
+  if name == "windows_create_window_configured" {
+    return "Int"
   }
   if ((((((name == "windows_load_library") or (name == "windows_call")) or (name == "windows_last_error")) or (name == "windows_message_box")) or (name == "windows_create_window")) or (name == "windows_run_message_loop")) or (name == "windows_line_count") {
     return "Int"
@@ -2547,6 +2572,19 @@ func anys VTime checker.validate_builtin_argument_types(anys VTime expression, a
     }
     return checker.fail(names, "windows::create_window(title, width, height) requires Str, Int, and Int")
   }
+  if name == "windows_create_window_configured" {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Str") != true {
+      return checker.fail(names, "windows::create_window_configured requires Str title and six Int options")
+    }
+    VTime index = 1
+    while (index < 7) (-1) {
+      if checker.type_allows(checker.expr_type(get(args, index), names), "Int") != true {
+        return checker.fail(names, "windows::create_window_configured requires Str title and six Int options")
+      }
+      index += 1
+    }
+    return checker.validate_public_expressions(args, names, "windows::create_window_configured")
+  }
   if (name == "windows_show_window") or (name == "windows_destroy_window") {
     if checker.type_allows(checker.expr_type(get(args, 0), names), "Int") {
       return checker.validate_public_expression(get(args, 0), names, name)
@@ -2695,6 +2733,33 @@ func anys VTime checker.validate_builtin_argument_types(anys VTime expression, a
       return checker.fail(names, "windows::start_process working_directory must be Str")
     }
     return checker.validate_public_expressions(args, names, "windows::start_process")
+  }
+  if name == "windows_start_interactive_process" {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Str") != true {
+      return checker.fail(names, "windows::start_interactive_process program must be Str")
+    }
+    if checker.type_allows(checker.expr_type(get(args, 1), names), "List") != true {
+      return checker.fail(names, "windows::start_interactive_process arguments must be List")
+    }
+    if checker.type_allows(checker.expr_type(get(args, 2), names), "Str") != true {
+      return checker.fail(names, "windows::start_interactive_process working_directory must be Str")
+    }
+    return checker.validate_public_expressions(args, names, "windows::start_interactive_process")
+  }
+  if name == "windows_write_process_stdin" {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Int") != true {
+      return checker.fail(names, "windows::write_process_stdin process must be Int")
+    }
+    if checker.type_allows(checker.expr_type(get(args, 1), names), "Str") != true {
+      return checker.fail(names, "windows::write_process_stdin text must be Str")
+    }
+    return checker.validate_public_expressions(args, names, "windows::write_process_stdin")
+  }
+  if name == "windows_close_process_stdin" {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Int") != true {
+      return checker.fail(names, "windows::close_process_stdin process must be Int")
+    }
+    return checker.validate_public_expressions(args, names, "windows::close_process_stdin")
   }
   if ((name == "windows_poll_process") or (name == "windows_wait_process")) or (name == "windows_terminate_process") {
     if checker.type_allows(checker.expr_type(get(args, 0), names), "Int") != true {

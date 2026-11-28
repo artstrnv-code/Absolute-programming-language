@@ -36,6 +36,10 @@ add(abi.BUILTINS, "fs_exists")
 add(abi.BUILTINS, "fs_remove")
 add(abi.BUILTINS, "windows_retire_handle")
 add(abi.BUILTINS, "raw_write_le")
+add(abi.BUILTINS, "windows_create_window_configured")
+add(abi.BUILTINS, "windows_start_interactive_process")
+add(abi.BUILTINS, "windows_write_process_stdin")
+add(abi.BUILTINS, "windows_close_process_stdin")
 
 List abi.UNARY_OPERATORS = ["-", "not", "^"]
 List abi.BINARY_OPERATORS = ["==", "!=", ">", "<", ">=", "<=", "and", "or", "+", "-", "*", "/", "**", "%"]

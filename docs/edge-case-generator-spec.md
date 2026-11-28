@@ -54,7 +54,10 @@ range       = ".." ;
 
 - Whitespace, including newline, separates tokens but is otherwise not syntax.
 - There are no semicolons.
-- Identifiers are ASCII-only. String contents may be Unicode.
+- Identifiers are ASCII-only. String contents may be Unicode, except that all
+  bidirectional formatting controls (`U+061C`, `U+200E..U+200F`,
+  `U+202A..U+202E`, `U+2066..U+2069`) are lexical errors everywhere, including
+  comments and strings.
 - A float requires digits on both sides of `.`.
 - Unknown escapes and unterminated strings are parse errors.
 - `::` is a namespace separator in names and two slice delimiters in `[::]`.
@@ -239,10 +242,10 @@ Notes:
 
 - `DLLfunc` ABI `Bool` returns become public APL Bool (`0 -> false`, nonzero
   -> true); Bool arguments lower exactly as `false -> 0`, `true -> 1`.
-- ABI `Ptr` results become public Int. A Ptr argument may be a tracked
-  descriptor, null `0`, or a previously returned opaque Windows handle. The
-  bootstrap runtime cannot yet prove the provenance of nonzero integer handles,
-  so generated tests must not treat arbitrary numeric pointers as safe input.
+- A non-null ABI `Ptr` result becomes an opaque `VTime` capability descriptor;
+  null remains the public integer `0`. A `Ptr` argument may be a live tracked
+  descriptor or explicit null `0`. A nonzero integer must be rejected before
+  the DLL call, including in generated negative tests.
 - Secret values may not cross a DLL boundary. Floats, vectors, strings, and
   aggregate-by-value ABI signatures remain invalid.
 
@@ -428,11 +431,13 @@ for syntax it claims to lower; the portable CLI is the current primary oracle.
 
 - i64 min/max, overflow, zero division/remainder, power boundaries.
 - Float lexical boundaries, conversions, negative zero, large magnitudes.
-- Empty/Unicode/NUL/escaped strings and malformed escapes.
+- Empty/Unicode/NUL/escaped strings and malformed escapes; every rejected
+  bidirectional control in code, comments, and strings.
 - Empty/nested/tagged/secret lists; plain-negative and from-end indexes; all
   slice omissions, from-end bounds, zero step, and invalid mutation indexes.
 - Protection propagation through calls, `VTime`, lists, `get/pop/add/set`.
-- Scope shadowing, duplicate names, recursion, early return, escaped flow.
+- Scope shadowing, duplicate names, finite direct/indirect recursion with an
+  early return, local containers in recursive calls, and escaped flow.
 - Match subject side effects, multiple values, inclusive range boundaries,
   optional/default cases, and no fallthrough.
 - Loop limits `-2`, `-1`, `0`, `1`; initial false, later false, exhaustion,

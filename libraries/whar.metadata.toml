@@ -1,0 +1,5 @@
+format = 1
+name = "whar"
+namespace = "whar"
+description = "declare programming"
+dependencies = [classes]

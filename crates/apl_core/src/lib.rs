@@ -1552,6 +1552,7 @@ impl Checker {
             | "windows_utf16"
             | "windows_message_box"
             | "windows_create_window"
+            | "windows_create_window_configured"
             | "windows_show_window"
             | "windows_destroy_window"
             | "windows_run_message_loop"
@@ -1571,6 +1572,9 @@ impl Checker {
             | "windows_set_text_font"
             | "windows_run_process"
             | "windows_start_process"
+            | "windows_start_interactive_process"
+            | "windows_write_process_stdin"
+            | "windows_close_process_stdin"
             | "windows_poll_process"
             | "windows_wait_process"
             | "windows_terminate_process"
@@ -1640,7 +1644,8 @@ impl Checker {
                     | "windows_destroy_menu"
                     | "windows_poll_process"
                     | "windows_wait_process"
-                    | "windows_terminate_process" => 1,
+                    | "windows_terminate_process"
+                    | "windows_close_process_stdin" => 1,
                     "windows_next_callback" | "windows_destroy_callback" => 1,
                     "windows_destroy_icon"
                     | "windows_create_accelerators"
@@ -1650,7 +1655,8 @@ impl Checker {
                     | "windows_set_window_text"
                     | "windows_set_event_mask"
                     | "windows_scroll_lines"
-                    | "windows_set_menu" => 2,
+                    | "windows_set_menu"
+                    | "windows_write_process_stdin" => 2,
                     "windows_set_window_icon"
                     | "windows_set_deferred_close"
                     | "windows_kill_timer"
@@ -1666,7 +1672,9 @@ impl Checker {
                     | "windows_set_menu_item_enabled"
                     | "windows_set_menu_item_checked"
                     | "windows_set_timer"
-                    | "windows_set_minimum_size" => 3,
+                    | "windows_set_minimum_size"
+                    | "windows_start_interactive_process" => 3,
+                    "windows_create_window_configured" => 7,
                     "windows_load_icon" | "windows_load_resource_icon" => 3,
                     "windows_get_procedure"
                     | "windows_set_text_color"
@@ -1742,7 +1750,9 @@ impl Checker {
                     | "windows_invalidate_window"
                     | "windows_set_minimum_size"
                     | "windows_set_accelerators"
-                    | "windows_destroy_accelerators" => ValueType::Bool,
+                    | "windows_destroy_accelerators"
+                    | "windows_write_process_stdin"
+                    | "windows_close_process_stdin" => ValueType::Bool,
                     "windows_get_procedure"
                     | "windows_create_callback"
                     | "windows_selection"
@@ -2603,6 +2613,7 @@ const STANDARD_EXPORTS: &[&str] = &[
     "windows_utf16",
     "windows_message_box",
     "windows_create_window",
+    "windows_create_window_configured",
     "windows_show_window",
     "windows_destroy_window",
     "windows_run_message_loop",
@@ -2657,6 +2668,9 @@ const STANDARD_EXPORTS: &[&str] = &[
     "windows_focus",
     "windows_find_text",
     "windows_start_process",
+    "windows_start_interactive_process",
+    "windows_write_process_stdin",
+    "windows_close_process_stdin",
     "windows_poll_process",
     "windows_wait_process",
     "windows_terminate_process",

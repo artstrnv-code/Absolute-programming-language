@@ -1531,6 +1531,28 @@ pub unsafe extern "C" fn apl_rt_builtin_windows_create_window(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_windows_create_window_configured(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 7, |context, args| {
+        let title = native_str(&args[0], "windows::create_window_configured title")?;
+        Ok(Value::new(
+            Data::Int(context.windows.create_window_configured(
+                &title,
+                native_int(&args[1], "windows::create_window_configured width")?,
+                native_int(&args[2], "windows::create_window_configured height")?,
+                native_int(&args[3], "windows::create_window_configured x")?,
+                native_int(&args[4], "windows::create_window_configured y")?,
+                native_int(&args[5], "windows::create_window_configured style")?,
+                native_int(&args[6], "windows::create_window_configured extended_style")?,
+            )?),
+            Protection::Av,
+        ))
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn apl_rt_builtin_windows_load_icon(
     context: *mut NativeContext,
     _targets: *const *const AbiRecord,
@@ -2229,6 +2251,54 @@ pub unsafe extern "C" fn apl_rt_builtin_windows_start_process(
             &native_str(&args[3], "windows::start_process working_directory")?,
         )?;
         Ok(Value::new(Data::Int(process), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_windows_start_interactive_process(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 3, |context, args| {
+        let process = context.windows.start_interactive_process(
+            &native_str(&args[0], "windows::start_interactive_process program")?,
+            &native_string_list(&args[1], "windows::start_interactive_process arguments")?,
+            &native_str(
+                &args[2],
+                "windows::start_interactive_process working_directory",
+            )?,
+        )?;
+        Ok(Value::new(Data::Int(process), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_windows_write_process_stdin(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 2, |context, args| {
+        let written = context.windows.write_process_stdin(
+            native_int(&args[0], "windows::write_process_stdin process")?,
+            &native_str(&args[1], "windows::write_process_stdin text")?,
+        )?;
+        Ok(Value::new(Data::Bool(written), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_windows_close_process_stdin(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 1, |context, args| {
+        let closed = context
+            .windows
+            .close_process_stdin(native_int(
+                &args[0],
+                "windows::close_process_stdin process",
+            )?)?;
+        Ok(Value::new(Data::Bool(closed), Protection::Av))
     })
 }
 
@@ -3299,7 +3369,11 @@ pub unsafe extern "C" fn apl_rt_declare_list(
         if !matches!(value.data, Data::List(_)) {
             return Err("list declaration received non-list value".to_owned());
         }
-        context.lists.insert(name, value);
+        // Lists follow lexical scopes just like VTime values.  Keeping them
+        // in a process-wide map made every recursive frame named `items`
+        // overwrite the same list and caused exponential growth while calls
+        // returned.
+        context.declare_vtime(name, value);
         Ok(())
     })
 }

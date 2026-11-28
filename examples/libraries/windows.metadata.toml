@@ -1,0 +1,5 @@
+format = 1
+name = "windows"
+namespace = "windows"
+description = "Low-level explicit Win32 DLL imports and constants."
+dependencies = []

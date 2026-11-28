@@ -44,6 +44,7 @@ pub struct CallbackRegistration {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CallbackKind {
     WindowProcedure,
+    WindowProcedureDefault,
     EnumWindows,
     Timer,
     Thread,
@@ -53,6 +54,7 @@ impl CallbackKind {
     fn parse(value: &str) -> Result<Self, String> {
         match value {
             "WNDPROC" => Ok(Self::WindowProcedure),
+            "WNDPROC_DEFAULT" => Ok(Self::WindowProcedureDefault),
             "ENUM_WINDOWS" => Ok(Self::EnumWindows),
             "TIMER" => Ok(Self::Timer),
             "THREAD" => Ok(Self::Thread),
@@ -62,7 +64,9 @@ impl CallbackKind {
 
     fn signature(self) -> (Vec<String>, String) {
         let (arguments, result): (&[&str], &str) = match self {
-            Self::WindowProcedure => (&["Ptr", "U32", "U64", "I64"], "I64"),
+            Self::WindowProcedure | Self::WindowProcedureDefault => {
+                (&["Ptr", "U32", "U64", "I64"], "I64")
+            }
             Self::EnumWindows => (&["Ptr", "I64"], "I32"),
             Self::Timer => (&["Ptr", "U32", "U64", "U32"], "Void"),
             Self::Thread => (&["Ptr"], "U32"),
@@ -76,6 +80,11 @@ impl CallbackKind {
     fn validate_result(self, result: i64) -> Result<i64, String> {
         match self {
             Self::WindowProcedure => Ok(result),
+            Self::WindowProcedureDefault if result == 0 => Ok(0),
+            Self::WindowProcedureDefault => Err(
+                "WNDPROC_DEFAULT callback result must be 0; DefWindowProcW supplies the result"
+                    .to_owned(),
+            ),
             Self::EnumWindows => i32::try_from(result)
                 .map(i64::from)
                 .map_err(|_| "ENUM_WINDOWS callback result must fit I32".to_owned()),
@@ -281,15 +290,46 @@ impl WindowsHost {
     }
 
     pub fn create_window(&mut self, title: &str, width: i64, height: i64) -> Result<i64, String> {
+        self.create_window_configured(
+            title,
+            width,
+            height,
+            i32::MIN as i64,
+            i32::MIN as i64,
+            0x00cf_0000,
+            0,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_window_configured(
+        &mut self,
+        title: &str,
+        width: i64,
+        height: i64,
+        x: i64,
+        y: i64,
+        style: i64,
+        extended_style: i64,
+    ) -> Result<i64, String> {
         let width = i32::try_from(width)
             .map_err(|_| "window width must fit a signed 32-bit value".to_owned())?;
         let height = i32::try_from(height)
             .map_err(|_| "window height must fit a signed 32-bit value".to_owned())?;
+        let x =
+            i32::try_from(x).map_err(|_| "window x must fit a signed 32-bit value".to_owned())?;
+        let y =
+            i32::try_from(y).map_err(|_| "window y must fit a signed 32-bit value".to_owned())?;
+        let style = u32::try_from(style)
+            .map_err(|_| "window style must fit an unsigned 32-bit value".to_owned())?;
+        let extended_style = u32::try_from(extended_style)
+            .map_err(|_| "window extended style must fit an unsigned 32-bit value".to_owned())?;
         if width <= 0 || height <= 0 {
             return Err("window width and height must be positive".to_owned());
         }
         let id = self.allocate_id()?;
-        let handle = platform::create_window(title, width, height)?;
+        let handle =
+            platform::create_window_configured(title, width, height, x, y, style, extended_style)?;
         self.windows.insert(
             id,
             Window {
@@ -388,6 +428,36 @@ impl WindowsHost {
         let process = platform::start_process(program, arguments, input, working_directory)?;
         self.processes.insert(id, process);
         Ok(id)
+    }
+
+    pub fn start_interactive_process(
+        &mut self,
+        program: &str,
+        arguments: &[String],
+        working_directory: &str,
+    ) -> Result<i64, String> {
+        if program.is_empty() {
+            return Err("process program must not be empty".to_owned());
+        }
+        let id = self.allocate_id()?;
+        let process = platform::start_interactive_process(program, arguments, working_directory)?;
+        self.processes.insert(id, process);
+        Ok(id)
+    }
+
+    pub fn write_process_stdin(&mut self, process: i64, text: &str) -> Result<bool, String> {
+        self.processes
+            .get_mut(&process)
+            .ok_or_else(|| format!("unknown Windows process identity `{process}`"))?
+            .write_stdin(text)
+    }
+
+    pub fn close_process_stdin(&mut self, process: i64) -> Result<bool, String> {
+        Ok(self
+            .processes
+            .get_mut(&process)
+            .ok_or_else(|| format!("unknown Windows process identity `{process}`"))?
+            .close_stdin())
     }
 
     pub fn poll_process(&mut self, process: i64) -> Result<ProcessSnapshot, String> {
@@ -1250,7 +1320,7 @@ impl WindowsHost {
             else {
                 continue;
             };
-            self.events.push_back(WindowEvent {
+            let captured = WindowEvent {
                 window,
                 message: i64::from(event.message),
                 wparam: event.wparam as i64,
@@ -1264,7 +1334,18 @@ impl WindowsHost {
                     .unwrap_or(0),
                 code: i64::from(event.code),
                 control_id: event.control_id as i64,
-            });
+            };
+            if captured.message == 0x0200 {
+                if let Some(previous) = self.events.back_mut() {
+                    if previous.window == captured.window
+                        && previous.message == captured.message
+                    {
+                        *previous = captured;
+                        continue;
+                    }
+                }
+            }
+            self.events.push_back(captured);
         }
     }
 }
@@ -1393,12 +1474,12 @@ mod platform {
         ffi::CString,
         fmt,
         io::{ErrorKind, Read, Write},
-        mem::zeroed,
+        mem::{size_of, zeroed, MaybeUninit},
         os::windows::{io::AsRawHandle, process::CommandExt},
         process::{Child, Command, ExitStatus, Stdio},
         ptr::{null, null_mut},
         sync::{
-            mpsc::{self, Receiver},
+            mpsc::{self, Receiver, Sender, SyncSender},
             Arc, Mutex, OnceLock,
         },
         thread,
@@ -1413,7 +1494,7 @@ mod platform {
     type LResult = isize;
 
     const CALLBACK_SLOTS_PER_KIND: usize = 64;
-    const CALLBACK_KIND_COUNT: usize = 4;
+    const CALLBACK_KIND_COUNT: usize = 5;
     const CALLBACK_QUEUE_LIMIT: usize = 4096;
 
     type WindowCallback = unsafe extern "system" fn(Handle, u32, WParam, LParam) -> LResult;
@@ -1454,9 +1535,10 @@ mod platform {
     fn callback_kind_index(kind: CallbackKind) -> usize {
         match kind {
             CallbackKind::WindowProcedure => 0,
-            CallbackKind::EnumWindows => 1,
-            CallbackKind::Timer => 2,
-            CallbackKind::Thread => 3,
+            CallbackKind::WindowProcedureDefault => 1,
+            CallbackKind::EnumWindows => 2,
+            CallbackKind::Timer => 3,
+            CallbackKind::Thread => 4,
         }
     }
 
@@ -1484,6 +1566,22 @@ mod platform {
                 .queue
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let coalescible_mouse_move = matches!(
+                kind,
+                CallbackKind::WindowProcedure | CallbackKind::WindowProcedureDefault
+            ) && arguments.get(1) == Some(&(i64::from(WM_MOUSEMOVE)));
+            if coalescible_mouse_move {
+                if let Some(previous) = queue.events.back_mut() {
+                    if previous.first() == arguments.first()
+                        && previous.get(1) == arguments.get(1)
+                    {
+                        // Mouse movement reports current pointer state. Keep the
+                        // newest adjacent position instead of queueing stale ones.
+                        *previous = arguments;
+                        return;
+                    }
+                }
+            }
             if queue.events.len() == CALLBACK_QUEUE_LIMIT {
                 queue.overflowed = true;
             } else {
@@ -1491,6 +1589,73 @@ mod platform {
             }
         }));
         result
+    }
+
+    fn window_callback_arguments(
+        window: Handle,
+        message: u32,
+        wparam: WParam,
+        lparam: LParam,
+    ) -> Vec<i64> {
+        let mut arguments = vec![
+            window as usize as i64,
+            i64::from(message),
+            wparam as i64,
+            lparam as i64,
+        ];
+        if message != WM_NOTIFY || lparam == 0 {
+            return arguments;
+        }
+
+        // WM_NOTIFY carries a pointer whose lifetime ends with this native
+        // callback. Copy only the SELCHANGE payload that APL currently uses;
+        // ReadProcessMemory makes malformed caller-posted notifications fail
+        // cleanly instead of dereferencing an arbitrary address.
+        let Some(header) = (unsafe { read_current_process::<NotificationHeader>(lparam) }) else {
+            return arguments;
+        };
+        if header.code != EN_SELCHANGE {
+            return arguments;
+        }
+        let Some(selection) = (unsafe { read_current_process::<SelectionChangeNotification>(lparam) }) else {
+            return arguments;
+        };
+        if selection.header.code != EN_SELCHANGE {
+            return arguments;
+        }
+
+        // Do not expose the expired notification pointer for this event.
+        arguments[3] = 0;
+        arguments.extend([
+            selection.header.source as usize as i64,
+            selection.header.control_id as i64,
+            i64::from(selection.header.code),
+            i64::from(selection.range_min),
+            i64::from(selection.range_max),
+            i64::from(selection.selection_type),
+        ]);
+        arguments
+    }
+
+    unsafe fn read_current_process<T>(address: LParam) -> Option<T> {
+        if address == 0 {
+            return None;
+        }
+        let mut output = MaybeUninit::<T>::uninit();
+        let mut bytes_read = 0usize;
+        let copied = unsafe {
+            ReadProcessMemory(
+                GetCurrentProcess(),
+                address as *const core::ffi::c_void,
+                output.as_mut_ptr().cast(),
+                size_of::<T>(),
+                &mut bytes_read,
+            )
+        };
+        if copied == 0 || bytes_read != size_of::<T>() {
+            return None;
+        }
+        Some(unsafe { output.assume_init() })
     }
 
     unsafe extern "system" fn window_callback<const SLOT: usize>(
@@ -1502,13 +1667,25 @@ mod platform {
         dispatch_callback(
             CallbackKind::WindowProcedure,
             SLOT,
-            vec![
-                window as usize as i64,
-                i64::from(message),
-                wparam as i64,
-                lparam as i64,
-            ],
+            window_callback_arguments(window, message, wparam, lparam),
         ) as LResult
+    }
+
+    unsafe extern "system" fn window_callback_default<const SLOT: usize>(
+        window: Handle,
+        message: u32,
+        wparam: WParam,
+        lparam: LParam,
+    ) -> LResult {
+        dispatch_callback(
+            CallbackKind::WindowProcedureDefault,
+            SLOT,
+            window_callback_arguments(window, message, wparam, lparam),
+        );
+        // Keep the Win32 contract synchronous: the default procedure can
+        // inspect pointer-backed message parameters only while this callback
+        // is on the native stack. APL receives the copied integer event later.
+        unsafe { DefWindowProcW(window, message, wparam, lparam) }
     }
 
     unsafe extern "system" fn enum_windows_callback<const SLOT: usize>(
@@ -1617,6 +1794,8 @@ mod platform {
 
     const WINDOW_CALLBACKS: [WindowCallback; CALLBACK_SLOTS_PER_KIND] =
         callback_array!(window_callback);
+    const WINDOW_CALLBACKS_DEFAULT: [WindowCallback; CALLBACK_SLOTS_PER_KIND] =
+        callback_array!(window_callback_default);
     const ENUM_WINDOWS_CALLBACKS: [EnumWindowsCallback; CALLBACK_SLOTS_PER_KIND] =
         callback_array!(enum_windows_callback);
     const TIMER_CALLBACKS: [TimerCallback; CALLBACK_SLOTS_PER_KIND] =
@@ -1627,6 +1806,7 @@ mod platform {
     fn callback_address(kind: CallbackKind, slot: usize) -> usize {
         match kind {
             CallbackKind::WindowProcedure => WINDOW_CALLBACKS[slot] as usize,
+            CallbackKind::WindowProcedureDefault => WINDOW_CALLBACKS_DEFAULT[slot] as usize,
             CallbackKind::EnumWindows => ENUM_WINDOWS_CALLBACKS[slot] as usize,
             CallbackKind::Timer => TIMER_CALLBACKS[slot] as usize,
             CallbackKind::Thread => THREAD_CALLBACKS[slot] as usize,
@@ -1706,6 +1886,7 @@ mod platform {
     pub struct AsyncProcess {
         job: Option<JobObject>,
         child: Child,
+        stdin_sender: Option<Sender<(Vec<u8>, SyncSender<Result<bool, String>>)>>,
         input_writer: Option<JoinHandle<Result<(), String>>>,
         stdout_reader: Option<JoinHandle<Result<(), String>>>,
         stderr_reader: Option<JoinHandle<Result<(), String>>>,
@@ -1747,6 +1928,7 @@ mod platform {
         }
 
         pub fn terminate(&mut self) -> Result<(), String> {
+            self.stdin_sender.take();
             if self.exit_code.is_some() {
                 return Ok(());
             }
@@ -1764,7 +1946,30 @@ mod platform {
                 .terminate(1)
         }
 
+        pub fn write_stdin(&mut self, text: &str) -> Result<bool, String> {
+            let Some(sender) = &self.stdin_sender else {
+                return Ok(false);
+            };
+            if text.is_empty() {
+                return Ok(true);
+            }
+            let (completion_sender, completion_receiver) = mpsc::sync_channel(0);
+            sender
+                .send((text.as_bytes().to_vec(), completion_sender))
+                .map_err(|_| "child process stdin is closed".to_owned())?;
+            completion_receiver
+                .recv()
+                .map_err(|_| "child process stdin writer stopped unexpectedly".to_owned())?
+        }
+
+        pub fn close_stdin(&mut self) -> bool {
+            self.stdin_sender.take().is_some()
+        }
+
         pub fn finish(mut self) -> Result<ProcessOutput, String> {
+            // Waiting is also an explicit end-of-input boundary. Without this,
+            // children which wait for EOF could never finish through wait().
+            self.stdin_sender.take();
             let exit_code = match self.exit_code {
                 Some(exit_code) => exit_code,
                 None => exit_code(
@@ -1931,6 +2136,7 @@ mod platform {
     const WM_QUIT: u32 = 0x0012;
     const WM_GETMINMAXINFO: u32 = 0x0024;
     const WM_NOTIFY: u32 = 0x004e;
+    const EN_SELCHANGE: u32 = 0x0702;
     const WM_SETICON: u32 = 0x0080;
     const WM_COMMAND: u32 = 0x0111;
     const WM_TIMER: u32 = 0x0113;
@@ -1940,9 +2146,13 @@ mod platform {
     const WM_MOUSEMOVE: u32 = 0x0200;
     const WM_LBUTTONDOWN: u32 = 0x0201;
     const WM_LBUTTONUP: u32 = 0x0202;
+    const WM_MBUTTONDOWN: u32 = 0x0207;
+    const WM_MBUTTONUP: u32 = 0x0208;
     const WM_RBUTTONDOWN: u32 = 0x0204;
     const WM_RBUTTONUP: u32 = 0x0205;
-    const WS_OVERLAPPEDWINDOW: u32 = 0x00cf_0000;
+    const WM_MOUSEWHEEL: u32 = 0x020a;
+    const WM_MOUSEHWHEEL: u32 = 0x020e;
+    const WM_CAPTURECHANGED: u32 = 0x0215;
 
     thread_local! {
         static WINDOW_COUNT: Cell<usize> = const { Cell::new(0) };
@@ -2032,6 +2242,14 @@ mod platform {
         source: Handle,
         control_id: usize,
         code: u32,
+    }
+
+    #[repr(C)]
+    struct SelectionChangeNotification {
+        header: NotificationHeader,
+        range_min: i32,
+        range_max: i32,
+        selection_type: u16,
     }
 
     #[repr(C)]
@@ -2179,6 +2397,14 @@ mod platform {
         fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
         fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
         fn CloseHandle(object: Handle) -> i32;
+        fn GetCurrentProcess() -> Handle;
+        fn ReadProcessMemory(
+            process: Handle,
+            base: *const core::ffi::c_void,
+            buffer: *mut core::ffi::c_void,
+            size: usize,
+            bytes_read: *mut usize,
+        ) -> i32;
     }
 
     #[link(name = "user32")]
@@ -2299,7 +2525,7 @@ mod platform {
                     window: window as usize,
                     message,
                     wparam,
-                    lparam: if matches!(message, WM_COMMAND | WM_NOTIFY) {
+                    lparam: if matches!(message, WM_COMMAND | WM_NOTIFY | WM_CAPTURECHANGED) {
                         0
                     } else {
                         lparam
@@ -2354,8 +2580,13 @@ mod platform {
                 | WM_MOUSEMOVE
                 | WM_LBUTTONDOWN
                 | WM_LBUTTONUP
+                | WM_MBUTTONDOWN
+                | WM_MBUTTONUP
                 | WM_RBUTTONDOWN
                 | WM_RBUTTONUP
+                | WM_MOUSEWHEEL
+                | WM_MOUSEHWHEEL
+                | WM_CAPTURECHANGED
         )
     }
 
@@ -2579,6 +2810,24 @@ mod platform {
         input: &str,
         working_directory: &str,
     ) -> Result<AsyncProcess, String> {
+        start_process_with_stdin(program, arguments, input, working_directory, false)
+    }
+
+    pub fn start_interactive_process(
+        program: &str,
+        arguments: &[String],
+        working_directory: &str,
+    ) -> Result<AsyncProcess, String> {
+        start_process_with_stdin(program, arguments, "", working_directory, true)
+    }
+
+    fn start_process_with_stdin(
+        program: &str,
+        arguments: &[String],
+        input: &str,
+        working_directory: &str,
+        keep_stdin_open: bool,
+    ) -> Result<AsyncProcess, String> {
         let job = JobObject::new()?;
         let mut command = Command::new(program);
         command
@@ -2599,7 +2848,7 @@ mod platform {
             let _ = child.wait();
             return Err(error);
         }
-        let mut stdin = child
+        let stdin = child
             .stdin
             .take()
             .ok_or_else(|| "failed to open child process stdin".to_owned())?;
@@ -2611,20 +2860,53 @@ mod platform {
             .stderr
             .take()
             .ok_or_else(|| "failed to open child process stderr".to_owned())?;
-        let input = input.as_bytes().to_vec();
+        let (stdin_sender, stdin_receiver) = mpsc::channel::<(
+            Vec<u8>,
+            SyncSender<Result<bool, String>>,
+        )>();
         let input_writer = thread::spawn(move || -> Result<(), String> {
-            match stdin.write_all(&input) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
-                Err(error) => Err(format!("failed to write child process stdin: {error}")),
+            let mut stdin = stdin;
+            while let Ok((input, completion)) = stdin_receiver.recv() {
+                let outcome = match stdin.write_all(&input) {
+                    Ok(()) => Ok(true),
+                    Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(false),
+                    Err(error) => Err(format!("failed to write child process stdin: {error}")),
+                };
+                let should_stop = !matches!(&outcome, Ok(true));
+                let writer_error = outcome.as_ref().err().cloned();
+                let _ = completion.send(outcome);
+                if let Some(error) = writer_error {
+                    return Err(error);
+                }
+                if should_stop {
+                    return Ok(());
+                }
             }
+            Ok(())
         });
+        if !input.is_empty() {
+            let (completion_sender, completion_receiver) = mpsc::sync_channel(0);
+            if stdin_sender
+                .send((input.as_bytes().to_vec(), completion_sender))
+                .is_err()
+            {
+                return Err("failed to queue child process stdin".to_owned());
+            }
+            drop(completion_receiver);
+        }
+        let stdin_sender = if keep_stdin_open {
+            Some(stdin_sender)
+        } else {
+            drop(stdin_sender);
+            None
+        };
         let (stdout_receiver, stdout_reader) = spawn_reader(stdout, "stdout");
         let (stderr_receiver, stderr_reader) = spawn_reader(stderr, "stderr");
 
         Ok(AsyncProcess {
             job: Some(job),
             child,
+            stdin_sender,
             input_writer: Some(input_writer),
             stdout_reader: Some(stdout_reader),
             stderr_reader: Some(stderr_reader),
@@ -2683,18 +2965,25 @@ mod platform {
         status.code().map(i64::from).unwrap_or(-1)
     }
 
-    pub fn create_window(title: &str, width: i32, height: i32) -> Result<usize, String> {
+    pub fn create_window_configured(
+        title: &str,
+        width: i32,
+        height: i32,
+        x: i32,
+        y: i32,
+        style: u32,
+        extended_style: u32,
+    ) -> Result<usize, String> {
         let (instance, class_name) = register_window_class()?;
         let title = wide(title, "window title")?;
-        let use_default = 0x8000_0000_u32 as i32;
         let window = unsafe {
             CreateWindowExW(
-                0,
+                extended_style,
                 class_name.as_ptr(),
                 title.as_ptr(),
-                WS_OVERLAPPEDWINDOW,
-                use_default,
-                use_default,
+                style,
+                x,
+                y,
                 width,
                 height,
                 null_mut(),
@@ -3713,6 +4002,14 @@ mod platform {
             Err(unavailable())
         }
 
+        pub fn write_stdin(&mut self, _text: &str) -> Result<bool, String> {
+            Err(unavailable())
+        }
+
+        pub fn close_stdin(&mut self) -> bool {
+            false
+        }
+
         pub fn terminate(&mut self) -> Result<(), String> {
             Err(unavailable())
         }
@@ -3788,7 +4085,23 @@ mod platform {
         Err(unavailable())
     }
 
-    pub fn create_window(_title: &str, _width: i32, _height: i32) -> Result<usize, String> {
+    pub fn start_interactive_process(
+        _program: &str,
+        _arguments: &[String],
+        _working_directory: &str,
+    ) -> Result<AsyncProcess, String> {
+        Err(unavailable())
+    }
+
+    pub fn create_window_configured(
+        _title: &str,
+        _width: i32,
+        _height: i32,
+        _x: i32,
+        _y: i32,
+        _style: u32,
+        _extended_style: u32,
+    ) -> Result<usize, String> {
         Err(unavailable())
     }
 

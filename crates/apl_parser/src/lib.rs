@@ -1786,6 +1786,14 @@ fn tokenize(source: &str) -> Result<Tokenized, ParseError> {
     while cursor < source.len() {
         let ch = source[cursor..].chars().next().unwrap();
 
+        if is_forbidden_source_character(ch) {
+            return Err(parse_error_at(
+                source,
+                cursor,
+                "unexpected character: bidirectional control",
+            ));
+        }
+
         if ch == '\n' || ch == '\r' {
             cursor += ch.len_utf8();
             if ch == '\r' && source[cursor..].starts_with('\n') {
@@ -1811,7 +1819,15 @@ fn tokenize(source: &str) -> Result<Tokenized, ParseError> {
                 && !source[cursor..].starts_with('\n')
                 && !source[cursor..].starts_with('\r')
             {
-                cursor += source[cursor..].chars().next().unwrap().len_utf8();
+                let comment_ch = source[cursor..].chars().next().unwrap();
+                if is_forbidden_source_character(comment_ch) {
+                    return Err(parse_error_at(
+                        source,
+                        cursor,
+                        "unexpected character: bidirectional control",
+                    ));
+                }
+                cursor += comment_ch.len_utf8();
             }
             continue;
         }
@@ -1922,6 +1938,13 @@ fn read_string(source: &str, start: usize) -> Result<(String, usize), ParseError
 
     while cursor < source.len() {
         let ch = source[cursor..].chars().next().unwrap();
+        if is_forbidden_source_character(ch) {
+            return Err(parse_error_at(
+                source,
+                cursor,
+                "unexpected character: bidirectional control",
+            ));
+        }
         if ch == '"' {
             return Ok((value, cursor + 1));
         }
@@ -2063,6 +2086,13 @@ fn read_symbol(source: &str, cursor: usize) -> Result<(Symbol, usize), ParseErro
     };
 
     Ok((symbol, cursor + ch.len_utf8()))
+}
+
+fn is_forbidden_source_character(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 fn parse_error_at(source: &str, offset: usize, message: impl Into<String>) -> ParseError {
@@ -2327,6 +2357,18 @@ AVInt std::main() {
         assert_eq!(error.line, 2);
         assert_eq!(error.column, 4);
         assert_eq!(error.offset, 31);
+    }
+
+    #[test]
+    fn rejects_bidirectional_controls_in_code_comments_and_strings() {
+        for source in [
+            "AVInt value = 1\u{202e}2",
+            "# note \u{202e}\nAVInt value = 1",
+            "AVStr text = \"safe \u{202e} text\"",
+        ] {
+            let error = parse_program(source).unwrap_err();
+            assert_eq!(error.message, "unexpected character: bidirectional control");
+        }
     }
 
     #[test]

@@ -111,3 +111,38 @@ AVInt std::main() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "true".repeat(22));
 }
+
+#[test]
+fn math_library_converts_decimal_values_to_bases_two_through_thirty_six() {
+    let project = TestProject::new();
+    project.build_math_module();
+    let program = project.write_program(
+        r#"include >> math
+AVInt std::main() {
+  out math::modul(35, 6) == 5
+  out math::modul(8, 0) == NONE
+  out math::S10_at_Sx(0, 36) == "0"
+  out math::S10_at_Sx(35, 36) == "Z"
+  out math::S10_at_Sx(36, 36) == "10"
+  out math::S10_at_Sx(255, 16) == "FF"
+  out math::S10_at_Sx(10, 2) == "1010"
+  out math::S10_at_Sx(-1, 16) == NONE
+  out math::S10_at_Sx(10, 1) == NONE
+  return 0
+}
+"#,
+    );
+
+    let output = apl()
+        .current_dir(&project.root)
+        .arg("run")
+        .arg(&program)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "true".repeat(9));
+}

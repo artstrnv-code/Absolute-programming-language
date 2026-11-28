@@ -50,7 +50,8 @@ does not embed APL Studio.
 The current Input pane supplies a finite prepared input stream. Programs that
 wait for later input, including `wait-in`, can receive EOF instead of remaining
 interactive. This is a known Studio limitation rather than the intended
-language behavior.
+language behavior. The Windows library now supports a live child-process stdin
+pipe; the current Studio runner has not been migrated to use it yet.
 
 Planned Studio input keeps the runtime input channel open, streams output while
 the program is running, submits individual lines from the Input pane, supports

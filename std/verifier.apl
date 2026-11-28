@@ -150,6 +150,9 @@ func anys VTime verifier.builtin_arity(anys VTime name) {
   if (name == "windows_message_box") or (name == "windows_create_window") {
     return 3
   }
+  if name == "windows_create_window_configured" {
+    return 7
+  }
   if name == "windows_get_procedure" {
     return 4
   }
@@ -185,6 +188,15 @@ func anys VTime verifier.builtin_arity(anys VTime name) {
   }
   if (name == "windows_run_process") or (name == "windows_start_process") {
     return 4
+  }
+  if name == "windows_start_interactive_process" {
+    return 3
+  }
+  if name == "windows_write_process_stdin" {
+    return 2
+  }
+  if name == "windows_close_process_stdin" {
+    return 1
   }
   if ((name == "windows_poll_process") or (name == "windows_wait_process")) or (name == "windows_terminate_process") {
     return 1

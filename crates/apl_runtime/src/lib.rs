@@ -1556,8 +1556,9 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     .iter()
                     .map(|element| self.eval_list_element(element))
                     .collect::<Result<Vec<_>, _>>()?;
-                self.lists
-                    .insert(decl.name.clone(), RuntimeValue::list(values));
+                // A List declared in a function belongs to that invocation,
+                // not to a global name table shared by recursive calls.
+                self.declare_vtime(decl.name.clone(), RuntimeValue::list(values));
                 Ok(Flow::None)
             }
             StatementOp::VTimeDecl(decl) => {
@@ -1981,6 +1982,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             Ok(RuntimeValue::none(protection))
         }
     }
+    #[inline(never)]
     fn eval_call(
         &mut self,
         name: &str,
@@ -1992,6 +1994,106 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             return Ok(value.convert(value_type));
         }
 
+        if let Some(function) = self
+            .program
+            .and_then(|program| program.functions.get(name))
+            .cloned()
+        {
+            return self.eval_user_function(name, function, args);
+        }
+
+        self.eval_builtin_call(name, args, arg_forms)
+    }
+
+    // Keep this separate from the builtin dispatcher.  A user call can recurse,
+    // while the builtin match below has a very large stack frame in debug
+    // builds.  Holding that frame per recursive call used to overflow the
+    // bootstrap compiler thread long before a finite APL recursion completed.
+    #[inline(never)]
+    fn eval_user_function(
+        &mut self,
+        name: &str,
+        function: CompiledFunction,
+        args: Vec<RuntimeValue>,
+    ) -> Result<RuntimeValue, RuntimeError> {
+        let error_context = match (name, args.first().map(|value| &value.data)) {
+            ("vm.call_func_slot", Some(RuntimeData::Int(slot))) => {
+                format!("vm.call_func_slot[{slot}]")
+            }
+            _ => name.to_owned(),
+        };
+        // User function calls are protection-polymorphic: regardless
+        // of which branch produced the value, their result carries the
+        // strongest protection of the supplied arguments.
+        let call_protection = args
+            .iter()
+            .map(RuntimeValue::effective_protection)
+            .max()
+            .unwrap_or(ProtectionLevel::Av);
+        for (index, (value, contract)) in args.iter().zip(&function.param_contracts).enumerate() {
+            if let Some(value_type) = contract.value_type {
+                if !matches!(value.data, RuntimeData::None) && !value.matches_type(value_type) {
+                    return Err(RuntimeError::Message(format!(
+                        "contract mismatch `{name}` argument {}: expected {}, got {}",
+                        index + 1,
+                        format!("{value_type:?}"),
+                        value.data.type_name()
+                    )));
+                }
+            }
+            if let Some(protection) = contract.protection {
+                if value.effective_protection() != protection {
+                    return Err(RuntimeError::Message(format!(
+                        "contract protection mismatch `{name}` argument {}: expected {protection}, got {}",
+                        index + 1,
+                        value.effective_protection()
+                    )));
+                }
+            }
+        }
+        let debugging = self.debug_hook.is_some();
+        if debugging {
+            self.call_stack.push(error_context.clone());
+        }
+        let result = self.with_scope(|runtime| {
+            for (param, value) in function.params.iter().zip(args) {
+                runtime.declare_vtime(param.clone(), value);
+            }
+            match runtime.exec_active_block(function.body)? {
+                Flow::Return(value) => {
+                    if let Some(value_type) = function.return_contract.value_type {
+                        if !matches!(value.data, RuntimeData::None) && !value.matches_type(value_type) {
+                            return Err(RuntimeError::Message(format!(
+                                "contract mismatch `{name}` return: expected {}, got {}",
+                                format!("{value_type:?}"),
+                                value.data.type_name()
+                            )));
+                        }
+                    }
+                    Ok(value.with_protection(call_protection))
+                },
+                Flow::None | Flow::Stop => Ok(RuntimeValue::none(call_protection)),
+                Flow::Break => {
+                    Err(RuntimeError::Message("break escaped function".to_owned()))
+                }
+                Flow::Continue => Err(RuntimeError::Message(
+                    "continue escaped function".to_owned(),
+                )),
+            }
+        });
+        if debugging {
+            self.call_stack.pop();
+        }
+        result.map_err(|error| error.in_function(&error_context))
+    }
+
+    #[inline(never)]
+    fn eval_builtin_call(
+        &mut self,
+        name: &str,
+        args: Vec<RuntimeValue>,
+        arg_forms: &[ExpressionForm],
+    ) -> Result<RuntimeValue, RuntimeError> {
         match name {
             "windows_available" => Ok(RuntimeValue::new(
                 RuntimeData::Bool(self.windows.available()),
@@ -2206,6 +2308,25 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 let window = self
                     .windows
                     .create_window(&title, width, height)
+                    .map_err(RuntimeError::Message)?;
+                Ok(RuntimeValue::new(
+                    RuntimeData::Int(window),
+                    ProtectionLevel::Av,
+                ))
+            }
+            "windows_create_window_configured" => {
+                let title = runtime_str(&args[0], "windows::create_window_configured title")?;
+                let window = self
+                    .windows
+                    .create_window_configured(
+                        &title,
+                        runtime_int(&args[1], "windows::create_window_configured width")?,
+                        runtime_int(&args[2], "windows::create_window_configured height")?,
+                        runtime_int(&args[3], "windows::create_window_configured x")?,
+                        runtime_int(&args[4], "windows::create_window_configured y")?,
+                        runtime_int(&args[5], "windows::create_window_configured style")?,
+                        runtime_int(&args[6], "windows::create_window_configured extended_style")?,
+                    )
                     .map_err(RuntimeError::Message)?;
                 Ok(RuntimeValue::new(
                     RuntimeData::Int(window),
@@ -2755,6 +2876,52 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     .map_err(RuntimeError::Message)?;
                 Ok(RuntimeValue::new(
                     RuntimeData::Int(process),
+                    ProtectionLevel::Av,
+                ))
+            }
+            "windows_start_interactive_process" => {
+                let process = self
+                    .windows
+                    .start_interactive_process(
+                        &runtime_str(&args[0], "windows::start_interactive_process program")?,
+                        &runtime_string_list(
+                            &args[1],
+                            "windows::start_interactive_process arguments",
+                        )?,
+                        &runtime_str(
+                            &args[2],
+                            "windows::start_interactive_process working_directory",
+                        )?,
+                    )
+                    .map_err(RuntimeError::Message)?;
+                Ok(RuntimeValue::new(
+                    RuntimeData::Int(process),
+                    ProtectionLevel::Av,
+                ))
+            }
+            "windows_write_process_stdin" => {
+                let written = self
+                    .windows
+                    .write_process_stdin(
+                        runtime_int(&args[0], "windows::write_process_stdin process")?,
+                        &runtime_str(&args[1], "windows::write_process_stdin text")?,
+                    )
+                    .map_err(RuntimeError::Message)?;
+                Ok(RuntimeValue::new(
+                    RuntimeData::Bool(written),
+                    ProtectionLevel::Av,
+                ))
+            }
+            "windows_close_process_stdin" => {
+                let closed = self
+                    .windows
+                    .close_process_stdin(runtime_int(
+                        &args[0],
+                        "windows::close_process_stdin process",
+                    )?)
+                    .map_err(RuntimeError::Message)?;
+                Ok(RuntimeValue::new(
+                    RuntimeData::Bool(closed),
                     ProtectionLevel::Av,
                 ))
             }
@@ -3371,83 +3538,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 };
                 Ok(data.map(|data| RuntimeValue::new(data, protection)).unwrap_or_else(|| RuntimeValue::none(protection)))
             }
-            _ => {
-                let Some(function) = self
-                    .program
-                    .and_then(|program| program.functions.get(name))
-                    .cloned()
-                else {
-                    return Err(RuntimeError::Message(format!("unknown function `{name}`")));
-                };
-                let error_context = match (name, args.first().map(|value| &value.data)) {
-                    ("vm.call_func_slot", Some(RuntimeData::Int(slot))) => {
-                        format!("vm.call_func_slot[{slot}]")
-                    }
-                    _ => name.to_owned(),
-                };
-                // User function calls are protection-polymorphic: regardless
-                // of which branch produced the value, their result carries the
-                // strongest protection of the supplied arguments.
-                let call_protection = args
-                    .iter()
-                    .map(RuntimeValue::effective_protection)
-                    .max()
-                    .unwrap_or(ProtectionLevel::Av);
-                for (index, (value, contract)) in args.iter().zip(&function.param_contracts).enumerate() {
-                    if let Some(value_type) = contract.value_type {
-                        if !matches!(value.data, RuntimeData::None) && !value.matches_type(value_type) {
-                            return Err(RuntimeError::Message(format!(
-                                "contract mismatch `{name}` argument {}: expected {}, got {}",
-                                index + 1,
-                                format!("{value_type:?}"),
-                                value.data.type_name()
-                            )));
-                        }
-                    }
-                    if let Some(protection) = contract.protection {
-                        if value.effective_protection() != protection {
-                            return Err(RuntimeError::Message(format!(
-                                "contract protection mismatch `{name}` argument {}: expected {protection}, got {}",
-                                index + 1,
-                                value.effective_protection()
-                            )));
-                        }
-                    }
-                }
-                let debugging = self.debug_hook.is_some();
-                if debugging {
-                    self.call_stack.push(error_context.clone());
-                }
-                let result = self.with_scope(|runtime| {
-                    for (param, value) in function.params.iter().zip(args) {
-                        runtime.declare_vtime(param.clone(), value);
-                    }
-                    match runtime.exec_active_block(function.body)? {
-                        Flow::Return(value) => {
-                            if let Some(value_type) = function.return_contract.value_type {
-                                if !matches!(value.data, RuntimeData::None) && !value.matches_type(value_type) {
-                                    return Err(RuntimeError::Message(format!(
-                                        "contract mismatch `{name}` return: expected {}, got {}",
-                                        format!("{value_type:?}"), value.data.type_name()
-                                    )));
-                                }
-                            }
-                            Ok(value.with_protection(call_protection))
-                        },
-                        Flow::None | Flow::Stop => Ok(RuntimeValue::none(call_protection)),
-                        Flow::Break => {
-                            Err(RuntimeError::Message("break escaped function".to_owned()))
-                        }
-                        Flow::Continue => Err(RuntimeError::Message(
-                            "continue escaped function".to_owned(),
-                        )),
-                    }
-                });
-                if debugging {
-                    self.call_stack.pop();
-                }
-                result.map_err(|error| error.in_function(&error_context))
-            }
+            _ => Err(RuntimeError::Message(format!("unknown function `{name}`"))),
         }
     }
 

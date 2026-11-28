@@ -131,3 +131,61 @@ fn list_indices_match_portable_and_native_execution() {
         assert!(!output.stderr.is_empty());
     }
 }
+
+#[test]
+#[cfg(all(target_arch = "x86_64", any(target_os = "windows", target_os = "linux")))]
+fn recursive_function_lists_are_frame_local_in_native_execution() {
+    let project = Project(std::env::temp_dir().join(format!(
+        "apl_recursive_lists_{}_{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+    )));
+    fs::create_dir_all(&project.0).unwrap();
+    let source = project.0.join("recursive_lists.apl");
+    let package = project.0.join("native");
+    fs::write(
+        &source,
+        r#"AVBool decimal_started = false
+func AVStr fraction(AVInt value, AVInt divisor) {
+  AVInt digit = 0
+  while (value >= divisor) (-1) {
+    digit += 1
+    value -= divisor
+  }
+  if value == 0 {
+    return std::str(digit)
+  }
+  List digits = [std::str(digit)]
+  if decimal_started == false {
+    std::add(digits, ".")
+    decimal_started = true
+  }
+  std::add(digits, fraction(value * 10, divisor))
+  return std::join(digits, "")
+}
+AVInt std::main() {
+  out fraction(1, 2 ** 8)
+  return 0
+}"#,
+    )
+    .unwrap();
+
+    assert_eq!(success(apl().arg("run").arg(&source).output().unwrap()), "0.00390625");
+    success(
+        apl()
+            .arg("compile-native")
+            .arg(&source)
+            .arg(&package)
+            .output()
+            .unwrap(),
+    );
+    let executable = package.join("target/debug").join(if cfg!(windows) {
+        "recursive_lists_compiled_native.exe"
+    } else {
+        "recursive_lists_compiled_native"
+    });
+    assert_eq!(
+        success(Command::new(&executable).output().unwrap()),
+        "0.00390625"
+    );
+}
