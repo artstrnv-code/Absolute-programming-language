@@ -51,6 +51,14 @@ count, and selection operations. `winABS` also decodes queued `WM_COMMAND`
 fields and compares a control's opaque identity to its event source.
 `examples/windows_dropdown.apl` demonstrates handling `CBN_SELCHANGE` and
 updating a label without unpacking raw Win32 fields in application code.
+`winABS::is_accelerator_command(event, id)` distinguishes keyboard shortcuts
+from menu and control notifications. `windows_accelerators.apl` uses this
+predicate: comparing the entire packed `wParam` with the command ID lost the
+accelerator's high-word marker and prevented the F5/Ctrl+S branches firing.
+The source layer now adds `wait_callback_accelerated_timeout` to combine
+keyboard shortcuts with bounded waits for asynchronous process polling.
+Its portable/native acceptance test is still pending; packaged modules have
+not yet been refreshed for this additional API.
 Custom WNDPROC callback queues copy RichEdit `EN_SELCHANGE` fields before the
 temporary `WM_NOTIFY` structure expires; APL can consume the stable range via
 `winABS::rich_edit_selection_change`.

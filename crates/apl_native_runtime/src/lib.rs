@@ -195,7 +195,44 @@ enum Data {
     Bytes(Vec<u8>),
     Json(String),
     List(Rc<Vec<Value>>),
+    Dict(Rc<Dictionary>),
     None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum DictionaryKey { Text(String), Int(i64), Float(u64) }
+
+#[derive(Debug, Clone, PartialEq)]
+struct DictionaryEntry { value_type: String, protection: Protection, values: Vec<Value> }
+
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Dictionary { entries: HashMap<DictionaryKey, DictionaryEntry>, depth: usize }
+
+fn dictionary_key(value: &Value) -> Result<DictionaryKey, String> {
+    match &value.data {
+        Data::Str(text) => Ok(DictionaryKey::Text(text.as_str().to_owned())),
+        Data::Int(value) => Ok(DictionaryKey::Int(*value)),
+        Data::Float(value) if value.is_finite() => Ok(DictionaryKey::Float(if *value == 0.0 { 0.0f64.to_bits() } else { value.to_bits() })),
+        _ => Err("dict key must be Str, Int, or finite Float".into()),
+    }
+}
+
+fn dictionary_value_type(value: &Value) -> &'static str {
+    match value.data {
+        Data::Int(_) => "Int", Data::Float(_) => "Float", Data::Bool(_) => "Bool",
+        Data::Str(_) => "Str", Data::Bytes(_) => "Bytes", Data::Json(_) => "Json",
+        Data::List(_) => "List", Data::Dict(_) => "Dict", _ => "None",
+    }
+}
+
+fn dictionary_store(entry: &DictionaryEntry, value: Value) -> Result<Value, String> {
+    if !matches!(value.data, Data::None) && dictionary_value_type(&value) != entry.value_type {
+        return Err(format!("dict value requires {}, got {}", entry.value_type, dictionary_value_type(&value)));
+    }
+    if value.effective_protection() > entry.protection {
+        return Err("refusing to downgrade dict entry protection".into());
+    }
+    Ok(value.with_protection(entry.protection).stored())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -206,6 +243,13 @@ struct Value {
 }
 
 impl Value {
+    fn effective_protection(&self) -> Protection {
+        match &self.data {
+            Data::Dict(dictionary) => dictionary.entries.values().map(|e| e.protection).fold(self.protection, Protection::max),
+            Data::List(values) => values.iter().map(Value::effective_protection).fold(self.protection, Protection::max),
+            _ => self.protection,
+        }
+    }
     fn new(data: Data, protection: Protection) -> Self {
         Self {
             data,
@@ -228,7 +272,7 @@ impl Value {
     fn list(values: Vec<Self>) -> Self {
         let protection = values
             .iter()
-            .map(|value| value.protection)
+            .map(Value::effective_protection)
             .max()
             .unwrap_or(Protection::Av);
         Self::new(Data::List(Rc::new(values)), protection)
@@ -261,7 +305,7 @@ impl Value {
     }
 
     fn convert(self, value_type: ValueType) -> Self {
-        let protection = self.protection;
+        let protection = self.effective_protection();
         if matches!(self.data, Data::None) {
             return Self::none(protection);
         }
@@ -320,6 +364,7 @@ impl Value {
                     .join(", ")
             ),
             Data::None => "NONE".to_owned(),
+            Data::Dict(_) => "<Dict>".to_owned(),
         }
     }
 
@@ -327,7 +372,7 @@ impl Value {
         if let Data::List(values) = &self.data {
             self.protection = values
                 .iter()
-                .map(|value| value.protection)
+                .map(Value::effective_protection)
                 .max()
                 .unwrap_or(Protection::Av);
         }
@@ -511,6 +556,12 @@ fn native_scope_policy(value: &Value) -> Result<ScopePolicy, String> {
 }
 
 fn collect_native_pointer_roots(value: &Value, roots: &mut BTreeSet<i64>) {
+    if let Data::Dict(dictionary) = &value.data {
+        for entry in dictionary.entries.values() {
+            for value in &entry.values { collect_native_pointer_roots(value, roots); }
+        }
+        return;
+    }
     let Data::List(values) = &value.data else {
         return;
     };
@@ -773,7 +824,7 @@ impl NativeContext {
         let Some(slot) = self.absolute.get_mut(name) else {
             return Err(format!("unknown variable `{name}`"));
         };
-        if value.protection > slot.protection {
+        if value.effective_protection() > slot.protection {
             return Err(format!("refusing to downgrade protection of `{name}`"));
         }
         slot.current = if value.matches_type(slot.value_type) || matches!(value.data, Data::None) {
@@ -919,7 +970,7 @@ unsafe fn operation(
 }
 
 fn eval_unary(operator: i64, value: Value) -> Result<Value, String> {
-    let protection = value.protection;
+    let protection = value.effective_protection();
     let data = match (operator, value.data) {
         (2, Data::Int(n)) => Data::FromEnd(n),
         (_, Data::None) => Data::None,
@@ -936,7 +987,7 @@ fn eval_unary(operator: i64, value: Value) -> Result<Value, String> {
 }
 
 fn eval_binary(operator: i64, left: Value, right: Value) -> Result<Value, String> {
-    let protection = left.protection.max(right.protection);
+    let protection = left.effective_protection().max(right.effective_protection());
     let data = match operator {
         0 => Data::Bool(left.data == right.data),
         1 => Data::Bool(left.data != right.data),
@@ -1078,6 +1129,13 @@ fn replace_list_value(list: &mut Value, index: Value, value: Value) -> bool {
 fn eval_index(target: Value, index: Value) -> Value {
     let protection = target.protection.max(index.protection);
     let data = match target.data {
+        Data::Dict(dictionary) => {
+            return dictionary_key(&index).ok().and_then(|key| dictionary.entries.get(&key))
+                .map(|entry| entry.values.get(dictionary.depth).cloned()
+                    .unwrap_or_else(|| Value::none(entry.protection))
+                    .with_protection(protection.max(entry.protection)))
+                .unwrap_or_else(|| Value::none(protection));
+        }
         Data::List(values) => {
             return resolve_value_index(values.len(), &index)
                 .and_then(|index| values.get(index).cloned())
@@ -2951,12 +3009,14 @@ pub unsafe extern "C" fn apl_rt_builtin_get(
 #[no_mangle]
 pub unsafe extern "C" fn apl_rt_builtin_get_default(context: *mut NativeContext, _targets: *const *const AbiRecord) -> i32 {
     builtin(context, 3, |_, args| {
-        let protection = args.iter().map(|v| v.protection).max().unwrap_or(Protection::Av);
+        let protection = args[0].protection.max(args[1].effective_protection()).max(args[2].effective_protection());
         let present = match &args[0].data {
             Data::List(values) => resolve_value_index(values.len(), &args[1]).is_some(),
+            Data::Dict(dictionary) => dictionary_key(&args[1]).ok().and_then(|key| dictionary.entries.get(&key)).and_then(|entry| entry.values.get(dictionary.depth)).is_some(),
             _ => false,
         };
-        Ok(if present { eval_index(args[0].clone(), args[1].clone()) } else { args[2].clone() }.with_protection(protection))
+        let value = if present { eval_index(args[0].clone(), args[1].clone()) } else { args[2].clone() };
+        Ok(value.clone().with_protection(protection.max(value.protection)))
     })
 }
 
@@ -3083,11 +3143,94 @@ pub unsafe extern "C" fn apl_rt_builtin_add(
         let Data::List(values) = &mut list.data else {
             return Err(format!("`{name}` is not a list"));
         };
-        list.protection = list.protection.max(value.protection);
+        list.protection = list.protection.max(value.effective_protection());
         Rc::make_mut(values).push(value);
         Ok(Value::none(Protection::Av))
     })
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_dict_new(context: *mut NativeContext, _targets: *const *const AbiRecord) -> i32 {
+    builtin(context, 1, |_, args| {
+        let Data::List(entries) = &args[0].data else { return Err("dict_new requires entry descriptors".into()); };
+        let mut dictionary = Dictionary::default();
+        let mut protection = Protection::Av;
+        for descriptor in entries.iter() {
+            let Data::List(parts) = &descriptor.data else { return Err("invalid dict entry descriptor".into()); };
+            if parts.len() != 4 { return Err("invalid dict entry descriptor".into()); }
+            let key = dictionary_key(&parts[0])?;
+            protection = protection.max(parts[0].effective_protection());
+            let value_type = native_str(&parts[1], "dict entry type")?.to_owned();
+            if !["Int", "Float", "Bool", "Str", "Bytes", "Json", "List", "Dict"].contains(&value_type.as_str()) {
+                return Err("invalid dict entry type".into());
+            }
+            let entry_protection = match native_str(&parts[2], "dict entry protection")?.as_str() {
+                "AV" => Protection::Av, "ASV" => Protection::Asv, "SASV" => Protection::Sasv,
+                _ => return Err("invalid dict entry protection".into()),
+            };
+            let Data::List(values) = &parts[3].data else { return Err("dict entry requires values".into()); };
+            if values.is_empty() { return Err("dict entry requires a base value".into()); }
+            let mut entry = DictionaryEntry { value_type, protection: entry_protection, values: Vec::new() };
+            for value in values.iter() { entry.values.push(dictionary_store(&entry, value.clone())?); }
+            if dictionary.entries.insert(key, entry).is_some() { return Err("duplicate dict key".into()); }
+        }
+        Ok(Value::new(Data::Dict(Rc::new(dictionary)), protection))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_dict_index_named(context: *mut NativeContext, _targets: *const *const AbiRecord) -> i32 {
+    builtin(context, 2, |context, args| {
+        let index = if matches!(args[0].data, Data::Dict(_)) { args[1].clone() }
+            else { context.lookup(&native_str(&args[1], "index name")?)? };
+        Ok(eval_index(args[0].clone(), index))
+    })
+}
+
+unsafe fn dictionary_mutation(context: *mut NativeContext, targets: *const *const AbiRecord, operation: &str) -> i32 {
+    let name = match target_name(targets, 0) {
+        Ok(Some(name)) => name,
+        _ => return self::context(context).map_or(-1, |ctx| ctx.fail("dict mutation requires a named Dict")),
+    };
+    builtin(context, if matches!(operation, "lock" | "unlock") { 1 } else { 3 }, |context, mut args| {
+        let pair = if args.len() == 3 { Some((args.remove(1), args.remove(1).stored())) } else { None };
+        drop(args);
+        let target = context.mutate_list(&name)?;
+        let Data::Dict(dictionary) = &mut target.data else { return Err("dict mutation requires Dict".into()); };
+        let dictionary = Rc::make_mut(dictionary);
+        if operation == "lock" {
+            dictionary.depth = dictionary.depth.checked_add(1).ok_or("dict lock depth overflow")?;
+        } else if operation == "unlock" {
+            dictionary.depth = dictionary.depth.checked_sub(1).ok_or("dict is not locked")?;
+        } else {
+            let (key, value) = pair.unwrap();
+            let key_protection = key.effective_protection();
+            let key = dictionary_key(&key)?;
+            if let Some(entry) = dictionary.entries.get_mut(&key) {
+                let value = dictionary_store(entry, value)?;
+                if operation == "reserve" { entry.values.push(value); }
+                else { *entry.values.get_mut(dictionary.depth).ok_or("dict reserve is missing; append it with reserve")? = value; }
+            } else {
+                if operation == "reserve" { return Err("unknown dict key".into()); }
+                if dictionary.depth != 0 { return Err("cannot add a dict key while locked".into()); }
+                let value_type = dictionary_value_type(&value).to_owned();
+                if value_type == "None" { return Err("new dict key needs a typed value".into()); }
+                dictionary.entries.insert(key, DictionaryEntry { value_type, protection: value.effective_protection(), values: vec![value] });
+            }
+            target.protection = target.protection.max(key_protection);
+        }
+        Ok(Value::none(Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_keypl(context: *mut NativeContext, targets: *const *const AbiRecord) -> i32 { dictionary_mutation(context, targets, "keypl") }
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_reserve(context: *mut NativeContext, targets: *const *const AbiRecord) -> i32 { dictionary_mutation(context, targets, "reserve") }
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_lock(context: *mut NativeContext, targets: *const *const AbiRecord) -> i32 { dictionary_mutation(context, targets, "lock") }
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_unlock(context: *mut NativeContext, targets: *const *const AbiRecord) -> i32 { dictionary_mutation(context, targets, "unlock") }
 
 #[no_mangle]
 pub unsafe extern "C" fn apl_rt_builtin_set(
@@ -3302,7 +3445,7 @@ pub unsafe extern "C" fn apl_rt_tag(context: *mut NativeContext, protection: i64
     operation(context, |context| {
         let protection = Protection::from_id(protection)?;
         let value = context.pop()?;
-        if value.protection > protection {
+        if value.effective_protection() > protection {
             return Err("refusing to downgrade list element protection".to_owned());
         }
         context.stack.push(value.with_protection(protection));
@@ -3336,7 +3479,7 @@ pub unsafe extern "C" fn apl_rt_declare(
         let name = record_name(name)?;
         let (value_type, protection) = declaration_type(type_id)?;
         let mut value = context.pop()?;
-        if value.protection > protection {
+        if value.effective_protection() > protection {
             return Err("refusing to downgrade declaration protection".to_owned());
         }
         if value.direct_input {
@@ -3469,7 +3612,7 @@ pub unsafe extern "C" fn apl_rt_secretup(
 pub unsafe extern "C" fn apl_rt_out(context: *mut NativeContext) -> i32 {
     operation(context, |context| {
         let value = context.pop()?;
-        if value.protection != Protection::Av {
+        if value.effective_protection() != Protection::Av {
             return Err("refusing to output secret value".to_owned());
         }
         context.stdout.push_str(&value.render());
@@ -3481,7 +3624,7 @@ pub unsafe extern "C" fn apl_rt_out(context: *mut NativeContext) -> i32 {
 pub unsafe extern "C" fn apl_rt_stop(context_ptr: *mut NativeContext) -> i32 {
     let status = operation(context_ptr, |context| {
         let value = context.pop()?;
-        if value.protection != Protection::Av {
+        if value.effective_protection() != Protection::Av {
             return Err("refusing to stop with secret reason".to_owned());
         }
         if !matches!(value.data, Data::None) {
@@ -3502,7 +3645,7 @@ pub unsafe extern "C" fn apl_rt_stop(context_ptr: *mut NativeContext) -> i32 {
 pub unsafe extern "C" fn apl_rt_fail(context_ptr: *mut NativeContext) -> i32 {
     let status = operation(context_ptr, |context| {
         let value = context.pop()?;
-        if value.protection != Protection::Av {
+        if value.effective_protection() != Protection::Av {
             return Err("refusing to fail with secret reason".to_owned());
         }
         context.termination = Termination::Failed {
@@ -3697,7 +3840,7 @@ pub unsafe extern "C" fn apl_rt_loop_exit(context: *mut NativeContext, id: i64) 
 pub unsafe extern "C" fn apl_rt_pick_enter(context: *mut NativeContext, id: i64) -> i32 {
     operation(context, |context| {
         let value = context.pop()?;
-        let protection = value.protection;
+        let protection = value.effective_protection();
         let items = match value.data {
             Data::List(values) => values.as_ref().clone(),
             Data::Str(value) => value
@@ -3777,7 +3920,7 @@ pub unsafe extern "C" fn apl_rt_function_enter(
         let depth = context.scopes.len();
         let argument_protection = values
             .iter()
-            .map(|value| value.protection)
+            .map(Value::effective_protection)
             .max()
             .unwrap_or(Protection::Av);
         context.call_frames.push((depth, argument_protection));

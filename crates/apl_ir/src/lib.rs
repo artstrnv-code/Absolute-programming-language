@@ -1,6 +1,6 @@
 use apl_core::{
     Assignment, AssignmentOperator, BinaryOperator, ElseIfBranch, Expression, FunctionContract, FunctionDecl,
-    IfStatement, ListDecl, ListElement, MatchCase, MatchPattern, MatchStatement, PickStatement,
+    DictDecl, DictEntry, IfStatement, ListDecl, ListElement, MatchCase, MatchPattern, MatchStatement, PickStatement,
     Program, ProtectionLevel, Statement, UnaryOperator, VTimeDecl, Value, ValueType, VariableDecl,
     VariableKind, WhileStatement,
 };
@@ -129,6 +129,22 @@ impl Writer {
                 self.string(&decl.name)?;
                 self.list_elements(&decl.elements)
             }
+            Statement::DictDecl(decl) => {
+                self.u8(27);
+                self.string(&decl.name)?;
+                self.len(decl.entries.len())?;
+                for entry in &decl.entries {
+                    self.string(&entry.key)?;
+                    self.variable_kind(entry.kind);
+                    self.value_type(entry.value_type);
+                    self.expression(&entry.value)?;
+                    self.len(entry.reserves.len())?;
+                    for value in &entry.reserves {
+                        self.expression(value)?;
+                    }
+                }
+                Ok(())
+            }
             Statement::VTimeDecl(decl) => {
                 self.u8(2);
                 self.string(&decl.name)?;
@@ -173,6 +189,12 @@ impl Writer {
                 self.string(list_name)?;
                 self.expression(index)?;
                 self.list_element(element)
+            }
+            Statement::SetDictElement { dict_name, key, value } => {
+                self.u8(28);
+                self.string(dict_name)?;
+                self.expression(key)?;
+                self.expression(value)
             }
             Statement::Expression(expression) => {
                 self.u8(19);
@@ -460,6 +482,7 @@ impl Writer {
             Some(ValueType::Bytes) => 5,
             Some(ValueType::Json) => 6,
             Some(ValueType::List) => 7,
+            Some(ValueType::Dict) => 8,
         });
         self.u8(match contract.protection {
             None => 0,
@@ -504,6 +527,7 @@ impl Writer {
             ValueType::Bytes => 4,
             ValueType::Json => 5,
             ValueType::List => 6,
+            ValueType::Dict => 7,
         });
     }
 
@@ -693,6 +717,29 @@ impl<'a> Reader<'a> {
                 limit_body: self.option_statements()?,
                 else_body: self.option_statements()?,
             })),
+            27 => {
+                let name = self.string()?;
+                let len = self.len()?;
+                let mut entries = Vec::with_capacity(len);
+                for _ in 0..len {
+                    entries.push(DictEntry {
+                        key: self.string()?,
+                        kind: self.variable_kind()?,
+                        value_type: self.value_type()?,
+                        value: self.expression()?,
+                        reserves: {
+                            let count = self.len()?;
+                            (0..count).map(|_| self.expression()).collect::<Result<Vec<_>, _>>()?
+                        },
+                    });
+                }
+                Ok(Statement::DictDecl(DictDecl { name, entries }))
+            }
+            28 => Ok(Statement::SetDictElement {
+                dict_name: self.string()?,
+                key: self.expression()?,
+                value: self.expression()?,
+            }),
             25 => Ok(Statement::Match(self.match_statement()?)),
             26 => Ok(Statement::ErrorReturn {
                 message: self.expression()?,
@@ -748,7 +795,7 @@ impl<'a> Reader<'a> {
             0 => None,
             1 => Some(ValueType::Int), 2 => Some(ValueType::Float), 3 => Some(ValueType::Bool),
             4 => Some(ValueType::Str), 5 => Some(ValueType::Bytes), 6 => Some(ValueType::Json),
-            7 => Some(ValueType::List), tag => return Err(IrError::InvalidTag { kind: "FunctionContractType", tag }),
+            7 => Some(ValueType::List), 8 => Some(ValueType::Dict), tag => return Err(IrError::InvalidTag { kind: "FunctionContractType", tag }),
         };
         let protection = match self.u8()? {
             0 => None,
@@ -955,6 +1002,7 @@ impl<'a> Reader<'a> {
             4 => Ok(ValueType::Bytes),
             5 => Ok(ValueType::Json),
             6 => Ok(ValueType::List),
+            7 => Ok(ValueType::Dict),
             tag => Err(IrError::InvalidTag {
                 kind: "ValueType",
                 tag,

@@ -552,7 +552,10 @@ return value still require synchronous VM reentry.
   `command_matches(event, control, notification)` - decode a queued
   `WM_COMMAND` event and compare its source address with an opaque control
   identity. `is_menu_command(event, id)` recognizes menu commands without
-  requiring application code to split the packed `wParam` fields;
+  requiring application code to split the packed `wParam` fields.
+  `is_accelerator_command(event, id)` recognizes keyboard accelerators (high
+  word `1`, null source), keeping them distinct from menu and control events.
+  See the [WM_COMMAND parameter contract](https://learn.microsoft.com/en-us/windows/win32/menurc/wm-command);
 - `winABS::client_size(window)` - returns the client width and height as
   `[width, height]`, keeping the native `RECT` layout inside the library;
 - `winABS::window_bounds(window)` - returns screen position and outer size as
@@ -880,6 +883,19 @@ queued `WM_PAINT` event.
 [windows_layout.apl](../examples/windows_layout.apl) uses `WM_SIZE`,
 `winABS::client_size`, and `winABS::set_bounds` to keep RichEdit source, input,
 and output panes fitted to the resized client area.
+
+## Timed accelerator dispatch
+
+`winABS::wait_callback_accelerated_timeout(callback, window, table, milliseconds)`
+combines accelerator translation with a finite wait for process polling.
+It returns `[1, event]`, `[2, NONE]` on timeout, `[0, NONE]` after consuming
+`WM_QUIT`, or `[-1, error_code]`. Zero milliseconds processes at most one posted
+message and returns an available callback or timeout. A timeout does not imply
+that the thread queue is empty. Each dispatched message is followed by a
+deadline check, so a continuously busy queue cannot suppress timeouts forever.
+The temporary Win64 `MSG` buffer is released on every return.
+The implementation uses [PeekMessageW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-peekmessagew)
+and [TranslateAcceleratorW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-translateacceleratorw).
 
 ## Build
 

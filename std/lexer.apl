@@ -14,7 +14,7 @@ AVStr lexer.TOKEN_ERROR = "Error"
 AVStr lexer.TOKEN_EOF = "Eof"
 
 List lexer.KEYWORDS = ["include", "exclude", "using", "namespace", "nc", "if", "else", "while", "match", "case", "default", "pick", "break", "continue",
-    "class", "struct", "override", "func", "DLLfunc", "return", "ERR", "true", "false", "and", "or", "not",
+    "dict", "class", "struct", "override", "func", "DLLfunc", "return", "ERR", "true", "false", "and", "or", "not",
     "out", "input", "secret", "secretup", "info", "stop", "fail", "NONE",
     "VTime", "List", "AV", "ASV", "SASV",
     "AVInt", "AVFloat", "AVBool", "AVStr", "AVBytes", "AVJson",
@@ -23,7 +23,7 @@ List lexer.KEYWORDS = ["include", "exclude", "using", "namespace", "nc", "if", "
 
 List lexer.DIGITS = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
 List lexer.SINGLE_SYMBOLS = ["(", ")", "{", "}", "[", "]", ",", ":", "+", "-", "*", "/", "%", "=", "!", ">", "<", "@", "^", "$"]
-List lexer.DOUBLE_SYMBOLS = ["==", "!=", ">=", "<=", ">>", "<<", "+=", "-=", "*=", "/=", "%=", "**", "++", "--", ".."]
+List lexer.DOUBLE_SYMBOLS = ["=>", "==", "!=", ">=", "<=", ">>", "<<", "+=", "-=", "*=", "/=", "%=", "**", "++", "--", ".."]
 
 func anys VTime lexer.is_space(anys VTime value) {
   if value == " " {

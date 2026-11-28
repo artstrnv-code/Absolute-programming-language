@@ -9,6 +9,7 @@ AVStr vm.FLOW_BREAK = "BREAK"
 AVStr vm.FLOW_CONTINUE = "CONTINUE"
 AVStr vm.FLOW_RETURN = "RETURN"
 AVStr vm.KIND_LIST = "LIST_KIND"
+AVStr vm.KIND_DICT = "DICT_KIND"
 
 # Expression state is [value, env, output, protection kind, flow].
 # A non-OK flow aborts the rest of the containing expression.
@@ -343,6 +344,10 @@ func anys VTime vm.list_kind_values(anys VTime kind) {
 }
 
 func anys VTime vm.list_item_kind(anys VTime kind, anys VTime index) {
+  if get(kind, 0) == vm.KIND_DICT {
+    VTime entry = get(get(kind, 1), index)
+    return vm.max_kind(get(kind, 3), get(entry, 1))
+  }
   if vm.is_list_kind(kind) {
     return get(vm.list_kind_values(kind), index)
   }
@@ -431,6 +436,9 @@ func anys VTime vm.slice_kind(anys VTime kind, anys VTime start, anys VTime end,
 }
 
 func anys VTime vm.aggregate_kind(anys VTime kind) {
+  if get(kind, 0) == vm.KIND_DICT {
+    return get(kind, 2)
+  }
   if vm.is_list_kind(kind) {
     VTime kinds = vm.list_kind_values(kind)
     VTime result = "AV"
@@ -803,6 +811,9 @@ func anys VTime vm.eval_slice_expr(anys VTime expression, anys VTime env, anys V
 }
 
 func anys VTime vm.is_builtin_call(anys VTime name) {
+  if (((name == "dict_new") or (name == "dict_index_named")) or ((name == "keypl") or (name == "reserve"))) or ((name == "lock") or (name == "unlock")) {
+    return true
+  }
   if name == "del" {
     return true
   }
@@ -1013,6 +1024,12 @@ func anys VTime vm.eval_arg_values(anys VTime arg_exprs, anys VTime env, anys VT
 }
 
 func anys VTime vm.call_builtin(anys VTime name, anys VTime arg_exprs, anys VTime env, anys VTime output, anys VTime functions) {
+  if (name == "dict_new") or (name == "dict_index_named") {
+    return vm.call_dictionary(name, arg_exprs, env, output, functions)
+  }
+  if ((name == "keypl") or (name == "reserve")) or ((name == "lock") or (name == "unlock")) {
+    return vm.call_dictionary(name, arg_exprs, env, output, functions)
+  }
   if name == "raw_free" {
     return vm.expr_ok(raw_free(), env, output, "AV")
   }
@@ -1196,7 +1213,7 @@ func anys VTime vm.call_builtin(anys VTime name, anys VTime arg_exprs, anys VTim
 
   if name == "get" {
     if len(args) == 3 {
-      VTime protection = vm.max_kind(vm.max_kind(get(get(args_state, 3), 0), get(get(args_state, 3), 1)), get(get(args_state, 3), 2))
+      VTime protection = vm.max_kind(vm.max_kind(vm.list_item_kind(get(get(args_state, 3), 0), get(args, 1)), get(get(args_state, 3), 1)), get(get(args_state, 3), 2))
       return vm.expr_ok(get(get(args, 0), get(args, 1), get(args, 2)), env, output, protection)
     }
     return vm.expr_ok(get(get(args, 0), get(args, 1)), env, output, vm.max_kind(vm.list_item_kind(get(get(args_state, 3), 0), get(args, 1)), get(get(args_state, 3), 1)))
@@ -2426,4 +2443,91 @@ func anys VTime vm.run_source_with_input(anys VTime source, anys VTime inputs) {
 
 func anys VTime vm.run_source_with_input_report(anys VTime source, anys VTime inputs) {
   return vm.run_ir_with_input_report(ir.compile_source(source), inputs)
+}
+
+# Dict metadata: [DICT_KIND, key -> [type, kind], aggregate kind, key kind].
+func anys VTime vm.call_dictionary(anys VTime name, anys VTime arg_exprs, anys VTime env, anys VTime output, anys VTime functions) {
+  VTime state = vm.eval_arg_values(arg_exprs, env, output, functions)
+  VTime args = get(state, 0)
+  env = get(state, 1)
+  output = get(state, 2)
+  VTime kinds = get(state, 3)
+  if get(state, 4) != vm.FLOW_OK {
+    return vm.expr_flow(get(state, 4), env, output)
+  }
+  if name == "dict_new" {
+    VTime descriptors = get(args, 0)
+    VTime descriptor_kinds = get(kinds, 0)
+    VTime public_entries = []
+    VTime metadata = dict_new([])
+    VTime aggregate = "AV"
+    VTime key_kind = "AV"
+    VTime cursor = 0
+    pick(descriptors): entry {
+      VTime entry_kind = vm.list_item_kind(descriptor_kinds, cursor)
+      VTime value_kind = vm.list_item_kind(entry_kind, 3)
+      VTime protection = get(entry, 2)
+      if vm.kind_allows(protection, value_kind) == false {
+        return vm.expr_flow(vm.FLOW_FAIL, env, output)
+      }
+      key_kind = vm.max_kind(key_kind, vm.list_item_kind(entry_kind, 0))
+      aggregate = vm.max_kind(aggregate, protection)
+      add(public_entries, [get(entry, 0), get(entry, 1), "AV", get(entry, 3)])
+      keypl(metadata, get(entry, 0), [get(entry, 1), protection])
+      cursor += 1
+    }
+    return vm.expr_ok(dict_new(public_entries), env, output, [vm.KIND_DICT, metadata, vm.max_kind(aggregate, key_kind), key_kind])
+  }
+  if name == "dict_index_named" {
+    VTime target = get(args, 0)
+    VTime target_kind = get(kinds, 0)
+    VTime key = get(args, 1)
+    VTime key_kind = get(kinds, 1)
+    if get(target_kind, 0) != vm.KIND_DICT {
+      if vm.env_has(env, key) == false {
+        return vm.expr_flow(vm.FLOW_FAIL, env, output)
+      }
+      key_kind = vm.env_kind(env, key)
+      key = vm.env_get(env, key)
+    }
+    return vm.expr_ok(get(target, key), env, output, vm.max_kind(vm.list_item_kind(target_kind, key), key_kind))
+  }
+  VTime target_expr = get(arg_exprs, 0)
+  if ir.expr_opcode(target_expr) != ir.EXPR_LOAD {
+    return vm.expr_flow(vm.FLOW_FAIL, env, output)
+  }
+  VTime target_name = ir.expr_value(target_expr)
+  VTime target = get(args, 0)
+  VTime target_kind = get(kinds, 0)
+  if get(target_kind, 0) != vm.KIND_DICT {
+    return vm.expr_flow(vm.FLOW_FAIL, env, output)
+  }
+  if name == "lock" {
+    lock(target)
+  } else if name == "unlock" {
+    unlock(target)
+  } else {
+    VTime key = get(args, 1)
+    VTime value = get(args, 2)
+    VTime value_kind = get(kinds, 2)
+    VTime metadata = get(target_kind, 1)
+    VTime entry = get(metadata, key)
+    if entry != NONE {
+      if vm.kind_allows(get(entry, 1), value_kind) == false {
+        return vm.expr_flow(vm.FLOW_FAIL, env, output)
+      }
+    }
+    if name == "reserve" {
+      reserve(target, key, value)
+    } else {
+      keypl(target, key, value)
+    }
+    if entry == NONE {
+      keypl(metadata, key, ["VTime", value_kind])
+    }
+    VTime key_kind = vm.max_kind(get(target_kind, 3), get(kinds, 1))
+    target_kind = [vm.KIND_DICT, metadata, vm.max_kind(get(target_kind, 2), vm.max_kind(value_kind, key_kind)), key_kind]
+  }
+  env = vm.env_put_meta(env, target_name, target, target_kind, vm.env_type(env, target_name))
+  return vm.expr_ok(NONE, env, output, "AV")
 }

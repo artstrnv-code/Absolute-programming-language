@@ -171,6 +171,9 @@ putting a secret value into a public-looking alias cannot make it public.
 
 ## Control Flow
 
+For typed hash tables, numeric and text keys, and reserve values, see
+[Dictionaries](dictionaries.md).
+
 Implemented forms include `if`/`else if`/`else`, `match`, bounded `while` with
 completion handlers, `pick`, `break`, `continue`, `return`, `stop`, and `fail`.
 

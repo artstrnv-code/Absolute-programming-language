@@ -293,6 +293,7 @@ DLLfunc I64 user32::SendMessageW(Ptr window, U32 message, U64 wparam, I64 lparam
 DLLfunc Void user32::PostQuitMessage(I32 code)
 DLLfunc I64 user32::DefWindowProcW(Ptr window, U32 message, U64 wparam, I64 lparam)
 DLLfunc I32 user32::GetMessageW(Ptr message, Ptr window, U32 minimum, U32 maximum)
+DLLfunc Bool user32::PeekMessageW(Ptr message, Ptr window, U32 minimum, U32 maximum, U32 remove)
 DLLfunc U32 user32::MsgWaitForMultipleObjectsEx(U32 count, Ptr handles, U32 milliseconds, U32 wake_mask, U32 flags)
 DLLfunc Bool user32::TranslateMessage(Ptr message)
 DLLfunc I64 user32::DispatchMessageW(Ptr message)

@@ -64,14 +64,11 @@ AVInt std::main() {
   while (std::get(step, 0) == 1) (-1) {
     VTime event = std::get(step, 1)
     AVInt message = std::int(std::get(event, 1))
-    if message == windows.WM_COMMAND {
-      VTime command = std::int(std::get(event, 2))
-      if command == run_command {
-        winABS.set_text(status, "F5: Run command received")
-      }
-      if command == save_command {
-        winABS.set_text(status, "Ctrl+S: Save command received")
-      }
+    if winABS.is_accelerator_command(event, run_command) {
+      winABS.set_text(status, "F5: Run command received")
+    }
+    if winABS.is_accelerator_command(event, save_command) {
+      winABS.set_text(status, "Ctrl+S: Save command received")
     }
     if message == windows.WM_DESTROY {
       winABS.post_quit(0)

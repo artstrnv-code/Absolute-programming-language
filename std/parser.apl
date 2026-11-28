@@ -63,7 +63,7 @@ List parser.DECL_KEYWORDS = ["AVInt", "AVFloat", "AVBool", "AVStr", "AVBytes", "
 
 List parser.ASSIGN_OPS = ["=", "+=", "-=", "*=", "/=", "%="]
 List parser.BINARY_OPS = ["==", "!=", ">", "<", ">=", "<=", "and", "or", "+", "-", "*", "/", "**", "%"]
-List parser.STATEMENT_KEYWORDS = ["include", "exclude", "using", "nc", "class", "struct", "if", "func", "DLLfunc", "while", "match", "pick", "break", "continue", "return", "secretup", "stop", "fail", "out", "VTime", "List"]
+List parser.STATEMENT_KEYWORDS = ["dict", "include", "exclude", "using", "nc", "class", "struct", "if", "func", "DLLfunc", "while", "match", "pick", "break", "continue", "return", "secretup", "stop", "fail", "out", "VTime", "List"]
 
 func anys VTime parser.node_kind(anys VTime node) {
   return get(node, 0)
@@ -204,7 +204,7 @@ func anys VTime parser.parse_function_contract(anys VTime tokens, anys VTime ind
       return [NONE, index, "anys expects a value type"]
     }
     VTime value_type = lexer.token_value(type_token)
-    if (((((((value_type != "VTime") and (value_type != "Int")) and (value_type != "Float")) and (value_type != "Bool")) and (value_type != "Str")) and (value_type != "Bytes")) and (value_type != "Json")) and (value_type != "List") {
+    if (((((((value_type != "VTime") and (value_type != "Int")) and (value_type != "Float")) and (value_type != "Bool")) and (value_type != "Str")) and (value_type != "Bytes")) and (value_type != "Json")) and ((value_type != "List") and (value_type != "Dict")) {
       return [NONE, index + 1, "anys expects a known value type"]
     }
     return [[value_type, "anys"], index + 2, NONE]
@@ -215,6 +215,10 @@ func anys VTime parser.parse_function_contract(anys VTime tokens, anys VTime ind
   }
 
   VTime declaration = lexer.token_value(token)
+  if declaration == "Dict" {
+    return [["Dict", "AV"], index + 1, NONE]
+  }
+
   if declaration == "List" {
     return [["List", "AV"], index + 1, NONE]
   }
@@ -777,6 +781,7 @@ func anys VTime parser.parse_index_or_slice(anys VTime tokens, anys VTime target
     return [[parser.EXPR_SLICE, target, NONE, end, step], index + 1]
   }
 
+  VTime bare_index = (parser.is_identifier_token(get(tokens, index))) and (parser.is_symbol_token(get(tokens, index + 1), "]"))
   VTime parsed_first = parser.parse_expression(tokens, index)
   VTime first = get(parsed_first, 0)
 
@@ -792,7 +797,7 @@ func anys VTime parser.parse_index_or_slice(anys VTime tokens, anys VTime target
       return [parser.expr_error(tokens, "index expects ]", index), index]
     }
 
-    return [[parser.EXPR_INDEX, target, first], index + 1]
+    return [[parser.EXPR_INDEX, target, first, bare_index], index + 1]
   }
 
   VTime end = NONE
@@ -1596,6 +1601,69 @@ func anys VTime parser.parse_statement(anys VTime tokens, anys VTime index) {
     return [parser.node_at([parser.NODE_DLL_FUNC, get(qualified_name, 0), params, return_contract, param_contracts], index), param_index + 1]
   }
 
+  if parser.is_keyword_token(token, "dict") {
+    VTime name_token = get(tokens, index + 1)
+    if parser.is_identifier_token(name_token) == false {
+      return parser.error(tokens, "dict expects identifier", index + 1)
+    }
+    if parser.is_symbol_token(get(tokens, index + 2), "{") == false {
+      return parser.error(tokens, "dict expects {", index + 2)
+    }
+    if parser.is_newline_token(get(tokens, index + 3)) == false {
+      return parser.error(tokens, "dict body must start on a new line", index + 3)
+    }
+    VTime cursor = parser.skip_newlines(tokens, index + 3)
+    VTime entries = []
+    VTime keys = []
+    while (parser.is_symbol_token(get(tokens, cursor), "}") == false) (-1) {
+      VTime declaration = lexer.token_value(get(tokens, cursor))
+      if parser.includes_value(parser.DECL_KEYWORDS, declaration) == false {
+        return parser.error(tokens, "dict entry expects a typed declaration", cursor)
+      }
+      VTime key_token = get(tokens, cursor + 1)
+      VTime key = lexer.token_value(key_token)
+      if parser.is_identifier_token(key_token) == false {
+        return parser.error(tokens, "dict entry expects identifier", cursor + 1)
+      }
+      if parser.includes_value(keys, key) {
+        return parser.error(tokens, "duplicate dict key", cursor + 1)
+      }
+      add(keys, key)
+      if parser.is_symbol_token(get(tokens, cursor + 2), "=") == false {
+        return parser.error(tokens, "dict entry expects =", cursor + 2)
+      }
+      VTime values = []
+      cursor += 3
+      while (true) (-1) {
+        VTime parsed = parser.parse_expression(tokens, cursor)
+        if parser.expr_kind(get(parsed, 0)) == parser.EXPR_ERROR {
+          return parser.error(tokens, "invalid dict value", cursor)
+        }
+        add(values, get(parsed, 0))
+        cursor = get(parsed, 1)
+        if parser.is_symbol_token(get(tokens, cursor), "=>") == false {
+          break
+        }
+        cursor += 1
+      }
+      VTime protection = "AV"
+      VTime value_type = declaration[2:]
+      if declaration[:3] == "ASV" {
+        protection = "ASV"
+        value_type = declaration[3:]
+      } else if declaration[:4] == "SASV" {
+        protection = "SASV"
+        value_type = declaration[4:]
+      }
+      add(entries, [parser.EXPR_LIST, [[parser.EXPR_STR, key], [parser.EXPR_STR, value_type], [parser.EXPR_STR, protection], [parser.EXPR_LIST, values]]])
+      if parser.is_newline_token(get(tokens, cursor)) == false {
+        return parser.error(tokens, "expected end of line after dict entry", cursor)
+      }
+      cursor = parser.skip_newlines(tokens, cursor)
+    }
+    return [parser.node_at([parser.NODE_VTIME_DECL, lexer.token_value(name_token), [parser.EXPR_CALL, "std::dict_new", [[parser.EXPR_LIST, entries]]]], index), cursor + 1]
+  }
+
   if parser.is_keyword_token(token, "List") {
     VTime name_token = get(tokens, index + 1)
     VTime assign_token = get(tokens, index + 2)
@@ -1972,6 +2040,23 @@ func anys VTime parser.parse_statement(anys VTime tokens, anys VTime index) {
     if (parser.is_identifier_token(get(tokens, index + 1))) and (parser.is_symbol_token(get(tokens, index + 2), "=")) {
       VTime parsed_value = parser.parse_expression(tokens, index + 3)
       return [parser.node_at([parser.NODE_CLASS_INSTANCE, value, lexer.token_value(get(tokens, index + 1)), get(parsed_value, 0)], index), get(parsed_value, 1)]
+    }
+
+    if parser.is_symbol_token(get(tokens, index + 1), "[") {
+      VTime parsed_key = parser.parse_expression(tokens, index + 2)
+      VTime key = get(parsed_key, 0)
+      VTime close_index = get(parsed_key, 1)
+      if parser.is_symbol_token(get(tokens, close_index), "]") == false {
+        return parser.error(tokens, "dict assignment expects ]", close_index)
+      }
+      if parser.is_symbol_token(get(tokens, close_index + 1), "=") == false {
+        return parser.error(tokens, "dict assignment expects =", close_index + 1)
+      }
+      if (parser.is_identifier_token(get(tokens, index + 2))) and (close_index == (index + 3)) {
+        key = [parser.EXPR_STR, lexer.token_value(get(tokens, index + 2))]
+      }
+      VTime parsed_value = parser.parse_expression(tokens, close_index + 2)
+      return [parser.node_at([parser.NODE_EXPR, [parser.EXPR_CALL, "std::keypl", [[parser.EXPR_VAR, value], key, get(parsed_value, 0)]]], index), get(parsed_value, 1)]
     }
 
     VTime qualified_statement_name = parser.parse_qualified_name(tokens, index)

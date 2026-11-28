@@ -23,6 +23,12 @@ pub enum Statement {
     NoConflicts(Vec<String>),
     VariableDecl(VariableDecl),
     ListDecl(ListDecl),
+    DictDecl(DictDecl),
+    SetDictElement {
+        dict_name: String,
+        key: Expression,
+        value: Expression,
+    },
     VTimeDecl(VTimeDecl),
     FunctionDecl(FunctionDecl),
     Assignment(Assignment),
@@ -66,6 +72,21 @@ pub struct VariableDecl {
 pub struct ListDecl {
     pub name: String,
     pub elements: Vec<ListElement>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DictDecl {
+    pub name: String,
+    pub entries: Vec<DictEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DictEntry {
+    pub key: String,
+    pub kind: VariableKind,
+    pub value_type: ValueType,
+    pub value: Expression,
+    pub reserves: Vec<Expression>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -167,6 +188,7 @@ pub enum ValueType {
     Bytes,
     Json,
     List,
+    Dict,
 }
 
 impl ValueType {
@@ -203,6 +225,7 @@ impl fmt::Display for ValueType {
             Self::Bytes => "Bytes",
             Self::Json => "Json",
             Self::List => "List",
+            Self::Dict => "Dict",
         };
         f.write_str(name)
     }
@@ -597,6 +620,9 @@ enum Symbol {
     List {
         protection: ProtectionLevel,
     },
+    Dict {
+        protection: ProtectionLevel,
+    },
 }
 
 impl Checker {
@@ -763,6 +789,7 @@ impl Checker {
                 statement,
                 Statement::VariableDecl(_)
                     | Statement::ListDecl(_)
+                    | Statement::DictDecl(_)
                     | Statement::VTimeDecl(_)
                     | Statement::FunctionDecl(_)
             )
@@ -820,6 +847,18 @@ impl Checker {
             | Statement::NoConflicts(_) => Err(CheckError::CompositionDirectiveNotTopLevel),
             Statement::VariableDecl(decl) => self.check_variable_decl(decl),
             Statement::ListDecl(decl) => self.check_list_decl(decl),
+            Statement::DictDecl(decl) => self.check_dict_decl(decl),
+            Statement::SetDictElement { dict_name, key, value } => {
+                let Some(Symbol::Dict { .. }) = self.symbols.get(dict_name).copied() else {
+                    return Err(CheckError::UnknownVariable(dict_name.clone()));
+                };
+                let key_info = self.check_expression(key)?;
+                if !matches!(key_info.value_type, DynamicType::Value(ValueType::Str | ValueType::Int | ValueType::Float) | DynamicType::VTime) {
+                    return Err(CheckError::InvalidOperation("dict keys must be Str, Int, or Float".to_owned()));
+                }
+                self.check_expression(value)?;
+                Ok(())
+            }
             Statement::VTimeDecl(decl) => self.check_vtime_decl(decl),
             Statement::FunctionDecl(function) => self.check_function_decl(function),
             Statement::Assignment(assignment) => self.check_assignment(assignment),
@@ -962,6 +1001,29 @@ impl Checker {
         }
         self.symbols
             .insert(decl.name.clone(), Symbol::List { protection });
+        Ok(())
+    }
+
+    fn check_dict_decl(&mut self, decl: &DictDecl) -> Result<(), CheckError> {
+        validate_variable_name(&decl.name)?;
+        if self.name_exists(&decl.name) || self.functions.contains_key(&decl.name) {
+            return Err(CheckError::DuplicateVariable(decl.name.clone()));
+        }
+        let mut keys = HashSet::new();
+        for entry in &decl.entries {
+            validate_variable_name(&entry.key)?;
+            if !keys.insert(entry.key.as_str()) {
+                return Err(CheckError::DuplicateVariable(entry.key.clone()));
+            }
+            let target_protection = entry.kind.protection();
+            for value in std::iter::once(&entry.value).chain(&entry.reserves) {
+                let info = self.check_expression(value)?;
+                self.ensure_assignable(&entry.key, info, entry.value_type, target_protection)?;
+            }
+        }
+        // The dictionary container is public; each entry carries its own
+        // protection level and the VM rechecks that level after key lookup.
+        self.symbols.insert(decl.name.clone(), Symbol::Dict { protection: ProtectionLevel::Av });
         Ok(())
     }
 
@@ -1822,6 +1884,35 @@ impl Checker {
                 }
                 return Ok(ExpressionInfo::value(ValueType::Bytes, argument.protection));
             }
+            "dict_new" | "dict_index_named" => {
+                let expected = if name == "dict_new" { 1 } else { 2 };
+                if args.len() != expected {
+                    return Err(CheckError::WrongArgumentCount { name: name.to_owned(), expected, actual: args.len() });
+                }
+                for arg in args { self.check_expression(arg)?; }
+                return Ok(if name == "dict_new" {
+                    ExpressionInfo::value(ValueType::Dict, ProtectionLevel::Av)
+                } else { ExpressionInfo { value_type: DynamicType::VTime, protection: ProtectionLevel::Av } });
+            }
+            "keypl" | "reserve" | "lock" | "unlock" => {
+                let expected = if matches!(name, "lock" | "unlock") { 1 } else { 3 };
+                if args.len() != expected {
+                    return Err(CheckError::WrongArgumentCount { name: name.to_owned(), expected, actual: args.len() });
+                }
+                let target = self.check_expression(&args[0])?;
+                if expression_variable_name(&args[0]).is_none() || !matches!(target.value_type,
+                    DynamicType::Value(ValueType::Dict) | DynamicType::VTime) {
+                    return Err(CheckError::InvalidOperation(format!("{name} requires a named Dict")));
+                }
+                if expected == 3 {
+                    let key = self.check_expression(&args[1])?;
+                    if !matches!(key.value_type, DynamicType::Value(ValueType::Str | ValueType::Int | ValueType::Float) | DynamicType::VTime) {
+                        return Err(CheckError::InvalidOperation("dict keys must be Str, Int, or Float".to_owned()));
+                    }
+                    self.check_expression(&args[2])?;
+                }
+                return Ok(ExpressionInfo { value_type: DynamicType::None, protection: ProtectionLevel::Av });
+            }
             "add" => {
                 return Err(CheckError::InvalidOperation(
                     "add(list, value) is only valid as a statement".to_owned(),
@@ -1858,10 +1949,10 @@ impl Checker {
                 let index = self.check_expression(&args[1])?;
                 if !matches!(
                     list.value_type,
-                    DynamicType::Value(ValueType::List) | DynamicType::VTime
+                    DynamicType::Value(ValueType::List | ValueType::Dict) | DynamicType::VTime
                 ) || !matches!(
                     index.value_type,
-                    DynamicType::Value(ValueType::Int) | DynamicType::VTime
+                    DynamicType::Value(ValueType::Int | ValueType::Str | ValueType::Float) | DynamicType::VTime
                 ) {
                     return Err(CheckError::InvalidOperation(
                         "get(list, index) requires List and Int".to_owned(),
@@ -2161,11 +2252,13 @@ impl Checker {
         index: &Expression,
     ) -> Result<ExpressionInfo, CheckError> {
         let target = self.check_expression(target)?;
-        let index = self.check_expression(index)?;
+        let index = if matches!(target.value_type, DynamicType::Value(ValueType::Dict)) && matches!(index, Expression::Variable(_)) {
+            ExpressionInfo::value(ValueType::Str, ProtectionLevel::Av)
+        } else { self.check_expression(index)? };
 
         if !matches!(
             target.value_type,
-            DynamicType::Value(ValueType::Str | ValueType::Bytes | ValueType::List)
+            DynamicType::Value(ValueType::Str | ValueType::Bytes | ValueType::List | ValueType::Dict)
                 | DynamicType::VTime
         ) {
             return Err(CheckError::InvalidOperation(format!(
@@ -2173,10 +2266,11 @@ impl Checker {
             )));
         }
 
-        if !matches!(
-            index.value_type,
-            DynamicType::Value(ValueType::Int) | DynamicType::VTime
-        ) {
+        let valid_index = match target.value_type {
+            DynamicType::Value(ValueType::Dict) | DynamicType::VTime => matches!(index.value_type, DynamicType::Value(ValueType::Str | ValueType::Int | ValueType::Float) | DynamicType::VTime),
+            _ => matches!(index.value_type, DynamicType::Value(ValueType::Int) | DynamicType::VTime),
+        };
+        if !valid_index {
             return Err(CheckError::InvalidOperation(format!(
                 "index must be Int or VTime, got {index}"
             )));
@@ -2247,6 +2341,9 @@ impl Checker {
             }
             Some(Symbol::List { protection }) => {
                 Ok(ExpressionInfo::value(ValueType::List, *protection))
+            }
+            Some(Symbol::Dict { protection }) => {
+                Ok(ExpressionInfo::value(ValueType::Dict, *protection))
             }
             None => Err(CheckError::UnknownVariable(name.to_owned())),
         }
@@ -2566,6 +2663,7 @@ fn validate_composition_name(name: &str) -> Result<(), CheckError> {
 }
 
 const STANDARD_EXPORTS: &[&str] = &[
+    "keypl", "reserve", "lock", "unlock", "dict_new", "dict_index_named",
     "del",
     "pick",
     "add",
@@ -2847,6 +2945,14 @@ fn validate_standard_call_prefixes(
                     validate_expression_prefixes(&element.value, std_open)?;
                 }
             }
+            Statement::DictDecl(decl) => {
+                for entry in &decl.entries {
+                    validate_expression_prefixes(&entry.value, std_open)?;
+                    for value in &entry.reserves {
+                        validate_expression_prefixes(value, std_open)?;
+                    }
+                }
+            }
             Statement::VTimeDecl(decl) => {
                 validate_expression_prefixes(&decl.initial_value, std_open)?
             }
@@ -2862,6 +2968,10 @@ fn validate_standard_call_prefixes(
             Statement::SetListElement { index, element, .. } => {
                 validate_expression_prefixes(index, std_open)?;
                 validate_expression_prefixes(&element.value, std_open)?;
+            }
+            Statement::SetDictElement { key, value, .. } => {
+                validate_expression_prefixes(key, std_open)?;
+                validate_expression_prefixes(value, std_open)?;
             }
             Statement::Expression(expression)
             | Statement::Out(expression)

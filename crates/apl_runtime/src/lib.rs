@@ -213,6 +213,8 @@ type BlockId = usize;
 enum StatementOp {
     VariableDecl(CompiledVariableDecl),
     ListDecl(CompiledListDecl),
+    DictDecl(CompiledDictDecl),
+    SetDictElement { dict_name: String, key: CompiledExpression, value: CompiledExpression },
     VTimeDecl(CompiledVTimeDecl),
     Assignment(CompiledAssignment),
     InfoAssignment(InfoAssignment),
@@ -293,6 +295,21 @@ struct CompiledListDecl {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+struct CompiledDictDecl {
+    name: String,
+    entries: Vec<CompiledDictEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CompiledDictEntry {
+    key: String,
+    kind: VariableKind,
+    value_type: ValueType,
+    value: CompiledExpression,
+    reserves: Vec<CompiledExpression>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 struct CompiledVTimeDecl {
     name: String,
     initial_value: CompiledExpression,
@@ -338,6 +355,7 @@ enum ExpressionOp {
         arg_forms: Vec<ExpressionForm>,
     },
     Index,
+    IndexNamed(String),
     Slice {
         has_start: bool,
         has_end: bool,
@@ -593,6 +611,17 @@ impl StatementCompiler {
                 name: decl.name.clone(),
                 elements: decl.elements.iter().map(compile_list_element).collect(),
             }),
+            Statement::DictDecl(decl) => StatementOp::DictDecl(CompiledDictDecl {
+                name: decl.name.clone(),
+                entries: decl.entries.iter().map(|entry| CompiledDictEntry {
+                    key: entry.key.clone(), kind: entry.kind, value_type: entry.value_type,
+                    value: compile_expression(&entry.value),
+                    reserves: entry.reserves.iter().map(compile_expression).collect(),
+                }).collect(),
+            }),
+            Statement::SetDictElement { dict_name, key, value } => StatementOp::SetDictElement {
+                dict_name: dict_name.clone(), key: compile_expression(key), value: compile_expression(value),
+            },
             Statement::VTimeDecl(decl) => StatementOp::VTimeDecl(CompiledVTimeDecl {
                 name: decl.name.clone(),
                 initial_value: compile_expression(&decl.initial_value),
@@ -892,8 +921,12 @@ fn compile_expression_ops(expression: &Expression, ops: &mut Vec<ExpressionOp>) 
         }
         Expression::Index { target, index } => {
             compile_expression_ops(target, ops);
-            compile_expression_ops(index, ops);
-            ops.push(ExpressionOp::Index);
+            if let Expression::Variable(name) = index.as_ref() {
+                ops.push(ExpressionOp::IndexNamed(name.clone()));
+            } else {
+                compile_expression_ops(index, ops);
+                ops.push(ExpressionOp::Index);
+            }
         }
         Expression::Slice {
             target,
@@ -1094,7 +1127,39 @@ enum RuntimeData {
     Bytes(Vec<u8>),
     Json(String),
     List(Rc<Vec<RuntimeValue>>),
+    Dict(Rc<RuntimeDictionary>),
     None,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+struct RuntimeDictionary {
+    entries: HashMap<DictionaryKey, RuntimeDictionaryEntry>,
+    depth: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum DictionaryKey {
+    Text(String),
+    Int(i64),
+    Float(u64),
+}
+
+fn dictionary_key(value: &RuntimeValue) -> Result<DictionaryKey, RuntimeError> {
+    match &value.data {
+        RuntimeData::Str(text) => Ok(DictionaryKey::Text(text.as_str().to_owned())),
+        RuntimeData::Int(value) => Ok(DictionaryKey::Int(*value)),
+        RuntimeData::Float(value) if value.is_finite() => {
+            Ok(DictionaryKey::Float(if *value == 0.0 { 0.0f64.to_bits() } else { value.to_bits() }))
+        }
+        _ => Err(RuntimeError::Message("dict key must be Str, Int, or finite Float".to_owned())),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct RuntimeDictionaryEntry {
+    value_type: ValueType,
+    protection: ProtectionLevel,
+    values: Vec<RuntimeValue>,
 }
 
 impl RuntimeData {
@@ -1108,6 +1173,7 @@ impl RuntimeData {
             Self::Bytes(_) => "Bytes",
             Self::Json(_) => "Json",
             Self::List(_) => "List",
+            Self::Dict(_) => "Dict",
             Self::None => "NONE",
         }
     }
@@ -1314,6 +1380,12 @@ fn runtime_scope_policy(value: &RuntimeValue) -> Result<ScopePolicy, RuntimeErro
 }
 
 fn collect_runtime_pointer_roots(value: &RuntimeValue, roots: &mut BTreeSet<i64>) {
+    if let RuntimeData::Dict(dictionary) = &value.data {
+        for entry in dictionary.entries.values() {
+            for value in &entry.values { collect_runtime_pointer_roots(value, roots); }
+        }
+        return;
+    }
     let RuntimeData::List(values) = &value.data else {
         return;
     };
@@ -1559,6 +1631,28 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 // A List declared in a function belongs to that invocation,
                 // not to a global name table shared by recursive calls.
                 self.declare_vtime(decl.name.clone(), RuntimeValue::list(values));
+                Ok(Flow::None)
+            }
+            StatementOp::DictDecl(decl) => {
+                let mut dictionary = RuntimeDictionary::default();
+                for entry in &decl.entries {
+                    let entry_protection = variable_kind_protection(entry.kind);
+                    let mut values = Vec::new();
+                    for expression in std::iter::once(&entry.value).chain(&entry.reserves) {
+                        values.push(self.eval_for_type(expression, entry.value_type, entry_protection)?
+                            .with_protection(entry_protection));
+                    }
+                    dictionary.entries.insert(DictionaryKey::Text(entry.key.clone()), RuntimeDictionaryEntry {
+                        value_type: entry.value_type, protection: entry_protection, values,
+                    });
+                }
+                self.declare_vtime(decl.name.clone(), RuntimeValue::new(RuntimeData::Dict(Rc::new(dictionary)), ProtectionLevel::Av));
+                Ok(Flow::None)
+            }
+            StatementOp::SetDictElement { dict_name, key, value } => {
+                let key = self.eval_expression(key)?;
+                let value = self.eval_expression(value)?;
+                self.set_dict_element(dict_name, key, value)?;
                 Ok(Flow::None)
             }
             StatementOp::VTimeDecl(decl) => {
@@ -1896,6 +1990,13 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 ExpressionOp::Index => {
                     let index = pop_stack_value(&mut stack)?;
                     let target = pop_stack_value(&mut stack)?;
+                    stack.push(self.eval_index(target, index)?);
+                }
+                ExpressionOp::IndexNamed(name) => {
+                    let target = pop_stack_value(&mut stack)?;
+                    let index = if matches!(target.data, RuntimeData::Dict(_)) {
+                        RuntimeValue::str(name.clone())
+                    } else { self.lookup(name)? };
                     stack.push(self.eval_index(target, index)?);
                 }
                 ExpressionOp::Slice {
@@ -3369,17 +3470,99 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     .map_err(RuntimeError::Message)?;
                 Ok(value)
             }
+            "dict_new" => {
+                let RuntimeData::List(entries) = &args[0].data else {
+                    return Err(RuntimeError::Message("dict_new requires entry descriptors".into()));
+                };
+                let mut dictionary = RuntimeDictionary::default();
+                let mut key_protection = ProtectionLevel::Av;
+                for descriptor in entries.iter() {
+                    let RuntimeData::List(parts) = &descriptor.data else {
+                        return Err(RuntimeError::Message("invalid dict entry descriptor".into()));
+                    };
+                    if parts.len() != 4 { return Err(RuntimeError::Message("invalid dict entry descriptor".into())); }
+                    let key = dictionary_key(&parts[0])?;
+                    key_protection = key_protection.max(parts[0].effective_protection());
+                    let value_type = match parts[1].render().as_str() {
+                        "Int" => ValueType::Int, "Float" => ValueType::Float, "Bool" => ValueType::Bool,
+                        "Str" => ValueType::Str, "Bytes" => ValueType::Bytes, "Json" => ValueType::Json,
+                        "List" => ValueType::List, "Dict" => ValueType::Dict,
+                        _ => return Err(RuntimeError::Message("invalid dict entry type".into())),
+                    };
+                    let protection = match parts[2].render().as_str() {
+                        "AV" => ProtectionLevel::Av, "ASV" => ProtectionLevel::Asv, "SASV" => ProtectionLevel::Sasv,
+                        _ => return Err(RuntimeError::Message("invalid dict entry protection".into())),
+                    };
+                    let RuntimeData::List(values) = &parts[3].data else {
+                        return Err(RuntimeError::Message("dict entry requires values".into()));
+                    };
+                    if values.is_empty() { return Err(RuntimeError::Message("dict entry requires a base value".into())); }
+                    let mut stored = Vec::new();
+                    for value in values.iter() {
+                        if value.effective_protection() > protection {
+                            return Err(RuntimeError::Message("refusing to downgrade dict entry protection".into()));
+                        }
+                        if !matches!(value.data, RuntimeData::None) && !value.matches_type(value_type) {
+                            return Err(RuntimeError::Message("dict entry has the wrong type".into()));
+                        }
+                        stored.push(value.clone().with_protection(protection));
+                    }
+                    if dictionary.entries.insert(key, RuntimeDictionaryEntry { value_type, protection, values: stored }).is_some() {
+                        return Err(RuntimeError::Message("duplicate dict key".into()));
+                    }
+                }
+                Ok(RuntimeValue::new(RuntimeData::Dict(Rc::new(dictionary)), key_protection))
+            }
+            "dict_index_named" => {
+                let key = if matches!(args[0].data, RuntimeData::Dict(_)) { args[1].clone() }
+                    else { self.lookup(&args[1].render())? };
+                self.eval_index(args[0].clone(), key)
+            }
+            "keypl" | "reserve" | "lock" | "unlock" => {
+                let Some(ExpressionForm::Variable(target)) = arg_forms.first() else {
+                    return Err(RuntimeError::Message(format!("{name} requires a named Dict")));
+                };
+                if name == "keypl" {
+                    self.set_dict_element(target, args[1].clone(), args[2].clone())?;
+                    return Ok(RuntimeValue::none(ProtectionLevel::Av));
+                }
+                let dictionary_value = self.vtime_mut(target).ok_or_else(|| RuntimeError::Message(format!("unknown dict `{target}`")))?;
+                let RuntimeData::Dict(dictionary) = &mut dictionary_value.data else {
+                    return Err(RuntimeError::Message(format!("`{target}` is not a Dict")));
+                };
+                let dictionary = Rc::make_mut(dictionary);
+                if name == "lock" {
+                    dictionary.depth = dictionary.depth.checked_add(1).ok_or_else(|| RuntimeError::Message("dict lock depth overflow".to_owned()))?;
+                } else if name == "unlock" {
+                    dictionary.depth = dictionary.depth.checked_sub(1).ok_or_else(|| RuntimeError::Message("dict is not locked".to_owned()))?;
+                } else {
+                    let key = dictionary_key(&args[1])?;
+                    let entry = dictionary.entries.get_mut(&key).ok_or_else(|| RuntimeError::Message(format!("unknown dict key {key:?}")))?;
+                    let value = &args[2];
+                    if !matches!(value.data, RuntimeData::None) && !value.matches_type(entry.value_type) {
+                        return Err(RuntimeError::Message("dict reserve has the wrong type".to_owned()));
+                    }
+                    if value.effective_protection() > entry.protection {
+                        return Err(RuntimeError::Message("refusing to downgrade dict reserve protection".to_owned()));
+                    }
+                    entry.values.push(value.clone().with_protection(entry.protection));
+                    dictionary_value.protection = dictionary_value.protection.max(args[1].effective_protection());
+                }
+                Ok(RuntimeValue::none(ProtectionLevel::Av))
+            }
             "get" => {
                 let target = args[0].clone();
                 let index = args[1].clone();
                 if args.len() == 3 {
-                    let protection = target.effective_protection().max(index.protection).max(args[2].effective_protection());
+                    let protection = target.protection.max(index.protection).max(args[2].effective_protection());
                     let present = match &target.data {
                         RuntimeData::List(values) => resolve_value_index(values.len(), &index).is_some(),
+                        RuntimeData::Dict(dictionary) => dictionary_key(&index).ok().and_then(|key| dictionary.entries.get(&key)).and_then(|entry| entry.values.get(dictionary.depth)).is_some(),
                         _ => false,
                     };
                     return if present {
-                        Ok(self.eval_index(target, index)?.with_protection(protection))
+                        let value = self.eval_index(target, index)?;
+                        Ok(value.clone().with_protection(protection.max(value.protection)))
                     } else { Ok(args[2].clone().with_protection(protection)) };
                 }
                 self.eval_index(target, index)
@@ -3554,6 +3737,16 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 .cloned()
                 .map(|value| value.with_protection(protection))
                 .unwrap_or_else(|| RuntimeValue::none(protection))),
+            RuntimeData::Dict(dictionary) => {
+                let key = dictionary_key(&index)?;
+                let protection = target.protection.max(index.protection);
+                Ok(match dictionary.entries.get(&key) {
+                    Some(entry) => entry.values.get(dictionary.depth).cloned()
+                        .unwrap_or_else(|| RuntimeValue::none(entry.protection))
+                        .with_protection(protection.max(entry.protection)),
+                    None => RuntimeValue::none(protection),
+                })
+            }
             RuntimeData::Str(value) => Ok(value
                 .chars
                 .get(resolve_value_index(value.chars.len(), &index).unwrap_or(usize::MAX))
@@ -3669,7 +3862,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
         operator: BinaryOperator,
         right: RuntimeValue,
     ) -> Result<RuntimeValue, RuntimeError> {
-        let protection = left.protection.max(right.protection);
+        let protection = left.effective_protection().max(right.effective_protection());
         match operator {
             BinaryOperator::Add => match (left.data, right.data) {
                 (RuntimeData::Int(a), RuntimeData::Int(b)) => a
@@ -3915,6 +4108,48 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
         replace_list_value(name, list, index, value)
     }
 
+    fn set_dict_element(&mut self, name: &str, key: RuntimeValue, value: RuntimeValue) -> Result<(), RuntimeError> {
+        let key_protection = key.effective_protection();
+        let key = dictionary_key(&key)?;
+        let dict = self.vtime_mut(name).ok_or_else(|| RuntimeError::Message(format!("unknown dict `{name}`")))?;
+        let RuntimeData::Dict(dictionary) = &mut dict.data else {
+            return Err(RuntimeError::Message(format!("`{name}` is not a dict")));
+        };
+        let dictionary = Rc::make_mut(dictionary);
+        if let Some(entry) = dictionary.entries.get_mut(&key) {
+            if !matches!(value.data, RuntimeData::None) && !value.matches_type(entry.value_type) {
+                return Err(RuntimeError::Message(format!("dict value type for {key:?} is {}, got {}", entry.value_type, value.data.type_name())));
+            }
+            if value.effective_protection() > entry.protection {
+                return Err(RuntimeError::Message(format!("refusing to downgrade protection of dict key {key:?}")));
+            }
+            let Some(slot) = entry.values.get_mut(dictionary.depth) else {
+                return Err(RuntimeError::Message("dict reserve is missing; append it with reserve".to_owned()));
+            };
+            *slot = value.with_protection(entry.protection);
+        } else {
+            if dictionary.depth != 0 {
+                return Err(RuntimeError::Message("cannot add a dict key while locked".to_owned()));
+            }
+            let value_type = match &value.data {
+                RuntimeData::Int(_) => ValueType::Int,
+                RuntimeData::Float(_) => ValueType::Float,
+                RuntimeData::Bool(_) => ValueType::Bool,
+                RuntimeData::Str(_) => ValueType::Str,
+                RuntimeData::Bytes(_) => ValueType::Bytes,
+                RuntimeData::Json(_) => ValueType::Json,
+                RuntimeData::List(_) => ValueType::List,
+                RuntimeData::Dict(_) => ValueType::Dict,
+                _ => return Err(RuntimeError::Message("new dict key needs a typed value".to_owned())),
+            };
+            dictionary.entries.insert(key, RuntimeDictionaryEntry {
+                value_type, protection: value.effective_protection(), values: vec![value],
+            });
+        }
+        dict.protection = dict.protection.max(key_protection);
+        Ok(())
+    }
+
     fn vtime_mut(&mut self, name: &str) -> Option<&mut RuntimeValue> {
         for scope in self.scopes.iter_mut().rev() {
             if let Some(value) = scope.get_mut(name) {
@@ -4152,7 +4387,11 @@ impl RuntimeValue {
     }
 
     fn effective_protection(&self) -> ProtectionLevel {
-        self.protection
+        if let RuntimeData::Dict(dictionary) = &self.data {
+            dictionary.entries.values().fold(self.protection, |level, entry| level.max(entry.protection))
+        } else {
+            self.protection
+        }
     }
 
     fn refresh_list_protection(&mut self) {
@@ -4175,6 +4414,7 @@ impl RuntimeValue {
                 | (RuntimeData::Bytes(_), ValueType::Bytes)
                 | (RuntimeData::Json(_), ValueType::Json)
                 | (RuntimeData::List(_), ValueType::List)
+                | (RuntimeData::Dict(_), ValueType::Dict)
         )
     }
 
@@ -4223,6 +4463,10 @@ impl RuntimeValue {
                 RuntimeData::List(values) => Some(RuntimeData::List(values)),
                 _ => None,
             },
+            ValueType::Dict => match self.data {
+                RuntimeData::Dict(values) => Some(RuntimeData::Dict(values)),
+                _ => None,
+            },
         };
         converted
             .map(|data| Self::new(data, protection))
@@ -4246,6 +4490,10 @@ impl RuntimeValue {
                     .join(", ");
                 format!("[{inner}]")
             }
+            // Do not render dictionaries' contents: both keys and values may
+            // carry independent secrecy labels. Indexing returns the selected
+            // value with its own label for the normal output guard to check.
+            RuntimeData::Dict(_) => "<Dict>".to_owned(),
             RuntimeData::None => "NONE".to_owned(),
         }
     }
@@ -4423,6 +4671,61 @@ mod tests {
         let program = apl_parser::parse_program(source).unwrap();
         validate_program(&program).unwrap();
         run_program(&program, vec![]).map(|output| output.stdout)
+    }
+
+    #[test]
+    fn dictionary_reserves_preserve_base_values_and_missing_returns_none() {
+        let source = r#"dict values {
+  AVInt count = 2 => 3 => 4
+  AVStr label = "base"
+}
+out values["count"]
+std::lock(values)
+out values["count"]
+out values["label"] == NONE
+std::lock(values)
+out values["count"]
+std::reserve(values, "count", 5)
+std::lock(values)
+out values["count"]
+std::unlock(values)
+std::unlock(values)
+std::unlock(values)
+out values["count"]
+std::keypl(values, "new", 6)
+out values["new"]
+out values["absent"] == NONE
+"#;
+        assert_eq!(run_source(source).unwrap(), "23true4526true");
+    }
+
+    #[test]
+    fn dictionary_contract_survives_none_and_secret_values_do_not_leak() {
+        let mismatch = "dict values {\n  AVInt n = 1\n}\nvalues[\"n\"] = NONE\nvalues[\"n\"] = \"wrong\"\n";
+        assert!(format!("{:?}", run_source(mismatch).unwrap_err()).contains("dict value type"));
+        let secret = "dict values {\n  AVInt visible = 2\n  SASVStr hidden = \"secret\"\n}\nout values[\"visible\"]\nout values[\"hidden\"]\n";
+        assert!(format!("{:?}", run_source(secret).unwrap_err()).contains("refusing to output secret"));
+    }
+
+    #[test]
+    fn dictionary_symbolic_numeric_and_computed_keys_keep_list_indices_unchanged() {
+        let source = r#"dict table {
+  AVInt x = 10
+}
+AVStr x = "other"
+table[x] = 11
+table[(x)] = 12
+std::keypl(table, 3, 13)
+std::keypl(table, 3.5, 14)
+out table[x]
+out table[(x)]
+out table[3]
+out table[3.5]
+List items = [20, 21]
+AVInt index = 1
+out items[index]
+"#;
+        assert_eq!(run_source(source).unwrap(), "1112131421");
     }
 
     #[test]

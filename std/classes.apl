@@ -428,7 +428,7 @@ func anys VTime classlower.rewrite_expr(anys VTime expression, anys VTime env, a
     return [kind, classlower.rewrite_exprs(get(expression, 1), env, classes)]
   }
   if kind == parser.EXPR_INDEX {
-    return [kind, classlower.rewrite_expr(get(expression, 1), env, classes), classlower.rewrite_expr(get(expression, 2), env, classes)]
+    return [kind, classlower.rewrite_expr(get(expression, 1), env, classes), classlower.rewrite_expr(get(expression, 2), env, classes), get(expression, 3)]
   }
   if kind == parser.EXPR_SLICE {
     return [kind, classlower.rewrite_expr(get(expression, 1), env, classes), classlower.rewrite_optional_expr(get(expression, 2), env, classes), classlower.rewrite_optional_expr(get(expression, 3), env, classes), classlower.rewrite_optional_expr(get(expression, 4), env, classes)]

@@ -1,6 +1,6 @@
 use apl_core::{
     Assignment, AssignmentOperator, BinaryOperator, ElseIfBranch, Expression, FunctionContract, FunctionDecl,
-    IfStatement, InfoAssignment, ListDecl, ListElement, MatchCase, MatchPattern, MatchStatement,
+    DictDecl, DictEntry, IfStatement, InfoAssignment, ListDecl, ListElement, MatchCase, MatchPattern, MatchStatement,
     PickStatement, Program, ProtectionLevel, Statement, UnaryOperator, VTimeDecl, Value, ValueType,
     VariableDecl, WhileStatement,
 };
@@ -312,6 +312,24 @@ impl Parser<'_> {
             return Ok(Statement::ListDecl(ListDecl { name, elements }));
         }
 
+        if self.eat_keyword("dict") {
+            return self.parse_dict_decl().map(Statement::DictDecl);
+        }
+
+        if self.looks_like_dict_set() {
+            let dict_name = self.expect_ident()?;
+            self.expect_symbol(Symbol::LeftBracket)?;
+            let key = self.parse_expression()?;
+            self.expect_symbol(Symbol::RightBracket)?;
+            let key = match key {
+                Expression::Variable(name) => Expression::Literal(Value::Str(name)),
+                expression => expression,
+            };
+            self.expect_symbol(Symbol::Assign)?;
+            let value = self.parse_expression()?;
+            return Ok(Statement::SetDictElement { dict_name, key, value });
+        }
+
         if self.check_std_function("add") {
             return self.parse_add_to_list();
         }
@@ -394,6 +412,40 @@ impl Parser<'_> {
         }
 
         self.parse_assignment().map(Statement::Assignment)
+    }
+
+    fn parse_dict_decl(&mut self) -> Result<DictDecl, ParseError> {
+        let name = self.expect_ident()?;
+        self.expect_symbol(Symbol::LeftBrace)?;
+        self.expect_newline("dict body must start on a new line")?;
+        self.skip_newlines();
+        let mut entries = Vec::new();
+        while !self.check_symbol(Symbol::RightBrace) {
+            if self.is_done() {
+                return Err(self.error("expected `}` after dict body"));
+            }
+            let Some((kind, value_type)) = self.peek_decl_keyword() else {
+                return Err(self.error("dict entries must have an explicit value type"));
+            };
+            self.next();
+            let key = self.expect_ident()?;
+            self.expect_symbol(Symbol::Assign)?;
+            let value = self.parse_expression()?;
+            let mut reserves = Vec::new();
+            while self.eat_symbol(Symbol::ReserveArrow) {
+                reserves.push(self.parse_expression()?);
+            }
+            entries.push(DictEntry { key, kind, value_type, value, reserves });
+            self.expect_statement_end()?;
+            self.skip_newlines();
+        }
+        self.expect_symbol(Symbol::RightBrace)?;
+        Ok(DictDecl { name, entries })
+    }
+
+    fn looks_like_dict_set(&self) -> bool {
+        matches!(self.tokens.get(self.cursor), Some(Token::Ident(_)))
+            && matches!(self.tokens.get(self.cursor + 1), Some(Token::Symbol(Symbol::LeftBracket)))
     }
 
     fn looks_like_call_statement(&self) -> bool {
@@ -712,6 +764,7 @@ impl Parser<'_> {
                 "Bytes" => Some(ValueType::Bytes),
                 "Json" => Some(ValueType::Json),
                 "List" => Some(ValueType::List),
+                "Dict" => Some(ValueType::Dict),
                 _ => return Err(self.error_at_previous("expected type after `anys`")),
             };
             return Ok(FunctionContract { value_type, protection: None });
@@ -720,6 +773,9 @@ impl Parser<'_> {
         let keyword = self.expect_word()?;
         if keyword == "List" {
             return Ok(FunctionContract::exact(ValueType::List, ProtectionLevel::Av));
+        }
+        if keyword == "Dict" {
+            return Ok(FunctionContract::exact(ValueType::Dict, ProtectionLevel::Av));
         }
         let Some((kind, value_type)) = ValueType::parse_decl_keyword(&keyword) else {
             return Err(self.error_at_previous("expected function contract such as `AVInt` or `anys Int`"));
@@ -1698,6 +1754,7 @@ enum Token {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Symbol {
+    ReserveArrow,
     Dollar,
     Caret,
     At,
@@ -1738,6 +1795,7 @@ enum Symbol {
 impl Symbol {
     fn display(self) -> &'static str {
         match self {
+            Self::ReserveArrow => "=>",
             Self::Dollar => "$",
             Self::Caret => "^",
             Self::At => "@",
@@ -2031,6 +2089,7 @@ fn read_number(source: &str, start: usize) -> Result<(Token, usize), ParseError>
 fn read_symbol(source: &str, cursor: usize) -> Result<(Symbol, usize), ParseError> {
     let rest = &source[cursor..];
     let pairs = [
+        ("=>", Symbol::ReserveArrow),
         ("=self=", Symbol::SelfCheck),
         ("+=", Symbol::AddAssign),
         ("-=", Symbol::SubAssign),
@@ -2162,6 +2221,7 @@ fn is_keyword(value: &str) -> bool {
             | "NONE"
             | "VTime"
             | "List"
+            | "dict"
             | "AV"
             | "ASV"
             | "SASV"

@@ -793,6 +793,16 @@ func AVBool winABS.is_menu_command(anys VTime event, AVInt identifier) {
   return (winABS.command_identifier(event) == identifier) and (winABS.command_notification(event) == 0)
 }
 
+func AVBool winABS.is_accelerator_command(anys VTime event, AVInt identifier) {
+  if (identifier < 0) or (identifier > 65535) {
+    return false
+  }
+  if winABS.command_source_address(event) != 0 {
+    return false
+  }
+  return (winABS.command_identifier(event) == identifier) and (winABS.command_notification(event) == 1)
+}
+
 func anys VTime winABS.create_edit(anys VTime parent, AVStr initial_text, AVInt x, AVInt y, AVInt width, AVInt height) {
   return winABS._create_child(parent, "EDIT", initial_text, winABS.WS_CHILD + winABS.WS_VISIBLE + winABS.WS_TABSTOP + winABS.ES_AUTOHSCROLL, x, y, width, height)
 }
@@ -2299,6 +2309,71 @@ func anys VTime winABS.wait_callback_timeout(anys VTime callback, AVInt millisec
 func AVInt winABS.sleep(AVInt milliseconds) {
   kernel32::Sleep(milliseconds)
   return 0
+}
+
+# Finite message wait with accelerator translation. Same statuses as
+# wait_callback_timeout. At most one posted message is dispatched per deadline
+# check, so a busy thread queue cannot hide the timeout indefinitely.
+@marked
+@flee
+func anys VTime winABS.wait_callback_accelerated_timeout(anys VTime callback, anys VTime window, anys VTime accelerator_table, AVInt milliseconds) {
+  if ((callback == 0) or (accelerator_table == 0)) or ((milliseconds < 0) or (milliseconds >= 4294967295)) {
+    return [-1, 87]
+  }
+  if user32::IsWindow(window) != true {
+    return [-1, 1400]
+  }
+  VTime message = memory::malloc(48)
+  if message == NONE {
+    return [-1, 8]
+  }
+  VTime started = kernel32::GetTickCount64()
+  AVBool attempted = false
+  while (true) (-1) {
+    VTime queued = windows::next_callback(callback)
+    if queued != NONE {
+      return [1, queued]
+    }
+    VTime elapsed = kernel32::GetTickCount64() - started
+    if (attempted == true) and (elapsed >= milliseconds) {
+      return [2, NONE]
+    }
+    attempted = true
+    if user32::PeekMessageW(message, 0, 0, 0, 1) {
+      VTime encoded = memory::read(message, 8, 4)
+      if encoded == NONE {
+        return [-1, 13]
+      }
+      VTime message_id = std::int(encoded[0]) + (std::int(encoded[1]) * 256) + (std::int(encoded[2]) * 65536) + (std::int(encoded[3]) * 16777216)
+      if message_id == windows.WM_QUIT {
+        return [0, NONE]
+      }
+      if user32::TranslateAcceleratorW(window, accelerator_table, message) == 0 {
+        user32::TranslateMessage(message)
+        user32::DispatchMessageW(message)
+      }
+      continue
+    }
+    # PeekMessage also dispatches sent messages even when it returns false.
+    queued = windows::next_callback(callback)
+    if queued != NONE {
+      return [1, queued]
+    }
+    VTime remaining = milliseconds - (kernel32::GetTickCount64() - started)
+    if remaining <= 0 {
+      return [2, NONE]
+    }
+    VTime status = user32::MsgWaitForMultipleObjectsEx(0, 0, remaining, windows.QS_ALLINPUT, windows.MWMO_INPUTAVAILABLE)
+    if status == windows.WAIT_TIMEOUT {
+      return [2, NONE]
+    }
+    if status == windows.WAIT_FAILED {
+      return [-1, kernel32::GetLastError()]
+    }
+    if status != windows.WAIT_OBJECT_0 {
+      return [-1, status]
+    }
+  }
 }
 
 # Draw one UTF-16 string over a solid backbuffer and present it in one BitBlt.

@@ -10,6 +10,7 @@ The active documentation is deliberately split by responsibility:
 - `studio.md` - editor, build, and debugger controls and implementation limits.
 - `installation.md` - portable releases, Windows installer, and library lookup.
 - `raw-memory.md` - implemented tracked-memory contract and runtime limits.
+- `dictionaries.md` - typed hash tables, key lookup, reserves, and protection.
 - `windows.md` - current Windows DLL, Win64 ABI, and capability contract.
 - `threads.md` - planned virtual-thread, station, graph, and ownership model.
 - `edge-case-generator-spec.md` - technical machine contract for generated tests.

@@ -6,6 +6,12 @@ AVStr checker.STATUS_OK = "OK"
 AVStr checker.STATUS_FAIL = "FAIL"
 List checker.STANDARD_EXPORTS = ["pick", "add", "set", "get", "pop", "int", "float", "bool", "str", "bytes", "json", "split", "join", "len", "contains", "ord", "char", "pow", "timer_start", "timer_stop", "timer_elapsed", "now_utc", "sha1", "sha256", "sha512", "sha3_384", "windows_available", "windows_load_library", "windows_get_procedure", "windows_call", "windows_close_library", "windows_last_error", "windows_utf16", "windows_message_box", "windows_create_window", "windows_show_window", "windows_destroy_window", "windows_run_message_loop", "windows_pump_messages", "windows_next_event", "windows_create_control", "windows_set_window_text", "windows_window_text", "windows_move_window", "windows_selection", "windows_set_selection", "windows_replace_selection", "windows_line_count", "windows_set_text_color", "windows_find_text", "windows_set_background_color", "windows_set_text_bold", "windows_can_undo", "windows_undo", "windows_can_redo", "windows_clear_history", "windows_event_mask", "windows_set_event_mask", "windows_first_visible_line", "windows_scroll_lines", "windows_focus", "windows_set_text_font", "windows_run_process", "windows_open_file_dialog", "windows_save_file_dialog", "windows_create_menu", "windows_append_menu_item", "windows_append_submenu", "windows_append_menu_separator", "windows_set_menu", "windows_set_menu_item_enabled", "windows_set_menu_item_checked", "windows_destroy_menu", "windows_wait_event", "windows_load_icon", "windows_set_window_icon", "windows_destroy_icon", "windows_set_deferred_close", "windows_create_accelerators", "windows_set_accelerators", "windows_destroy_accelerators", "windows_start_process", "windows_poll_process", "windows_wait_process", "windows_terminate_process", "windows_load_resource_icon", "windows_create_callback", "windows_next_callback", "windows_destroy_callback", "windows_set_timer", "windows_kill_timer", "windows_enable_window", "windows_invalidate_window", "windows_client_size", "windows_set_minimum_size", "del"]
 
+add(checker.STANDARD_EXPORTS, "dict_new")
+add(checker.STANDARD_EXPORTS, "dict_index_named")
+add(checker.STANDARD_EXPORTS, "keypl")
+add(checker.STANDARD_EXPORTS, "reserve")
+add(checker.STANDARD_EXPORTS, "lock")
+add(checker.STANDARD_EXPORTS, "unlock")
 add(checker.STANDARD_EXPORTS, "fs_read")
 add(checker.STANDARD_EXPORTS, "fs_read_bytes")
 add(checker.STANDARD_EXPORTS, "fs_write")
@@ -609,7 +615,18 @@ func anys VTime checker.declared_name(anys VTime node) {
   return NONE
 }
 
+func anys VTime checker.is_dict_declaration(anys VTime node) {
+  if parser.node_kind(node) != parser.NODE_VTIME_DECL {
+    return false
+  }
+  VTime init = get(node, 2)
+  return (parser.expr_kind(init) == parser.EXPR_CALL) and (get(init, 1) == "std::dict_new")
+}
+
 func anys VTime checker.declared_role(anys VTime node) {
+  if checker.is_dict_declaration(node) {
+    return "Dict"
+  }
   VTime kind = parser.node_kind(node)
 
   if kind == parser.NODE_DECL {
@@ -632,6 +649,9 @@ func anys VTime checker.declared_role(anys VTime node) {
 }
 
 func anys VTime checker.declared_type(anys VTime node) {
+  if checker.is_dict_declaration(node) {
+    return "Dict"
+  }
   VTime kind = parser.node_kind(node)
 
   if kind == parser.NODE_DECL {
@@ -654,6 +674,9 @@ func anys VTime checker.declared_type(anys VTime node) {
 }
 
 func anys VTime checker.declared_protection(anys VTime node, anys VTime names) {
+  if checker.is_dict_declaration(node) {
+    return "AV"
+  }
   VTime kind = parser.node_kind(node)
 
   if kind == parser.NODE_DECL {
@@ -838,6 +861,15 @@ func anys VTime checker.type_is_public_numeric(anys VTime typ) {
 }
 
 func anys VTime checker.builtin_arity(anys VTime name) {
+  if ((name == "dict_new") or (name == "lock")) or (name == "unlock") {
+    return 1
+  }
+  if name == "dict_index_named" {
+    return 2
+  }
+  if (name == "keypl") or (name == "reserve") {
+    return 3
+  }
   if name == "del" {
     return 2
   }
@@ -1322,6 +1354,10 @@ func anys VTime checker.entry_value_type(anys VTime entry) {
     return checker.decl_value_type(checker.entry_type(entry))
   }
 
+  if role == "Dict" {
+    return "Dict"
+  }
+
   if role == "List" {
     return "List"
   }
@@ -1334,6 +1370,9 @@ func anys VTime checker.entry_value_type(anys VTime entry) {
 }
 
 func anys VTime checker.call_result_type(anys VTime name, anys VTime args, anys VTime names) {
+  if (name == "dict_new") or (name == "std::dict_new") {
+    return "Dict"
+  }
   name = checker.canonical_qualified_call(name)
   VTime runtime_name = checker.memory_runtime_name(name)
 
@@ -2304,6 +2343,13 @@ func anys VTime checker.validate_binary_operand_types(anys VTime expression, any
 func anys VTime checker.validate_index_operand_types(anys VTime expression, anys VTime names) {
   VTime target = checker.expr_type(get(expression, 1), names)
 
+  if (target == "Dict") or (target == "VTime") {
+    VTime key_type = checker.expr_type(get(expression, 2), names)
+    if parser.includes_value(["Int", "Float", "Str", "VTime"], key_type) {
+      return checker.ok(names)
+    }
+    return checker.fail(names, "dict key must be Str, Int, or Float")
+  }
   if checker.type_is_pickable(target) != true {
     return checker.fail(names, join(["index access requires Str, Bytes, List, or VTime, got ", target], ""))
   }
@@ -2388,6 +2434,15 @@ func anys VTime checker.validate_builtin_argument_types(anys VTime expression, a
   }
 
   VTime args = get(expression, 2)
+  if name == "get" {
+    VTime target = checker.expr_type(get(args, 0), names)
+    VTime key = checker.expr_type(get(args, 1), names)
+    if (target == "Dict") or (target == "VTime") {
+      if parser.includes_value(["Str", "Int", "Float", "VTime"], key) {
+        return checker.ok(names)
+      }
+    }
+  }
 
   if name == "raw_free" {
     return checker.ok(names)
@@ -3445,6 +3500,9 @@ func anys VTime checker.validate_expr(anys VTime expression, anys VTime names) {
       return target_state
     }
 
+    if (get(expression, 3) == true) and ((checker.expr_type(get(expression, 1), names) == "Dict") or (checker.expr_type(get(expression, 1), names) == "VTime")) {
+      return checker.ok(names)
+    }
     VTime index_state = checker.validate_expr(get(expression, 2), names)
 
     if get(index_state, 0) != checker.STATUS_OK {
@@ -4418,6 +4476,9 @@ func anys VTime checker.rewrite_expr(anys VTime expression, anys VTime names) {
   }
 
   if kind == parser.EXPR_INDEX {
+    if get(expression, 3) == true {
+      return [parser.EXPR_CALL, "dict_index_named", [checker.rewrite_expr(get(expression, 1), names), [parser.EXPR_STR, get(get(expression, 2), 1)]]]
+    }
     return [kind, checker.rewrite_expr(get(expression, 1), names), checker.rewrite_expr(get(expression, 2), names)]
   }
 

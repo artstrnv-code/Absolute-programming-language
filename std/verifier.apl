@@ -57,6 +57,15 @@ func anys VTime verifier.unary_op_is_valid(anys VTime op) {
 }
 
 func anys VTime verifier.builtin_arity(anys VTime name) {
+  if ((name == "dict_new") or (name == "lock")) or (name == "unlock") {
+    return 1
+  }
+  if name == "dict_index_named" {
+    return 2
+  }
+  if (name == "keypl") or (name == "reserve") {
+    return 3
+  }
   if name == "del" {
     return 2
   }

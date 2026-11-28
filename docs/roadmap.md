@@ -41,10 +41,13 @@ counter and tainting effects performed under it.
     accelerators, decoded mouse-wheel input, and scoped mouse capture for drag
     handling are also available for GUI orchestration. Synchronous callback dispatch into
     arbitrary APL functions remains.
-5. After the Windows acceptance layer, remove the Rust bridge from the
-   APL-written compiler path, then implement the Linux system backend.
-
-Each stage is closed and tested before implementation begins on the next one.
+5. After Windows, add a Linux compilation target and system library.
+6. Improve compiler speed and generated-code performance against measured
+   workloads, then remove the Rust bridge from the build and runtime path.
+7. Define a freestanding APL target: startup, linking, runtime, and a
+   hardware-facing library boundary. This is the milestone for beginning OS
+   development in APL. OS, threads, Linux, and library work can then continue
+   in parallel; each delivered target still needs a tested compiler path.
 
 ## Error Model
 
@@ -81,9 +84,9 @@ filesystem, path, system, wall-clock time, text, formatting, containers,
 higher-level allocators, networking, foreign interfaces, build/packaging,
 lightweight safe threads, and the Linux system module.
 
-The lightweight `threads` package is deliberately scheduled after the Windows
-and Linux system libraries. It is a large concurrency layer rather than an
-early core-language addition. Its accepted design uses M:N virtual threads,
+The lightweight `threads` package can advance in parallel once the needed
+Windows and Linux system primitives are defined. It is a large concurrency
+layer rather than an early core-language addition. Its accepted design uses M:N virtual threads,
 exclusive state-owning stations, a statically checked directed movement graph,
 FIFO admission, guarded entry, private initialized thread state, and explicit
 snapshot or ownership transfer. The full planned contract is recorded in

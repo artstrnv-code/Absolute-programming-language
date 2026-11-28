@@ -32,7 +32,7 @@ impl TestProject {
 
     fn build_module(&self) {
         let library_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../libraries");
-        for name in ["raw_memory", "windows", "winABS"] {
+        for name in ["classes", "raw_memory", "windows", "winABS"] {
             let local_source = self.path(&format!("{name}.apl"));
             fs::copy(library_root.join(format!("{name}.apl")), &local_source).unwrap();
             let metadata = library_root.join(format!("{name}.metadata.toml"));
@@ -490,6 +490,47 @@ fn explicit_windows_dll_layer_runs_through_portable_and_native_paths() {
 }
 
 #[test]
+fn command_routing_distinguishes_menu_accelerator_and_control() {
+    let project = TestProject::new();
+    project.build_module();
+    let source = project.write_program("command_routing.apl", r#"include >> winABS
+AVInt std::main() {
+  List menu = [0, windows.WM_COMMAND, 5101, 0]
+  List shortcut = [0, windows.WM_COMMAND, 70637, 0]
+  List control = [0, windows.WM_COMMAND, 70637, 123]
+  out winABS.is_menu_command(menu, 5101)
+  out winABS.is_accelerator_command(shortcut, 5101)
+  out winABS.command_identifier(shortcut) == 5101
+  out winABS.command_notification(shortcut) == 1
+  out winABS.is_menu_command(shortcut, 5101) == false
+  out winABS.is_accelerator_command(menu, 5101) == false
+  out winABS.is_accelerator_command(control, 5101) == false
+  out winABS.is_menu_command(control, 5101) == false
+  out winABS.is_accelerator_command(shortcut, 5102) == false
+  out winABS.is_accelerator_command([], 5101) == false
+  out winABS.is_accelerator_command([0, windows.WM_PAINT, 70637, 0], 5101) == false
+  out winABS.is_accelerator_command([0, windows.WM_COMMAND, -1, 0], 65535) == false
+  out winABS.is_accelerator_command([0, windows.WM_COMMAND, 4294967296, 0], 0) == false
+  out winABS.is_accelerator_command([0, windows.WM_COMMAND, 131071, 0], 65535)
+  out winABS.is_accelerator_command([0, windows.WM_COMMAND, 65536, 0], 0)
+  out winABS.is_accelerator_command(shortcut, -1) == false
+  out winABS.is_accelerator_command(shortcut, 65536) == false
+  return 0
+}
+"#);
+    let portable = run_bounded(apl().current_dir(&project.root).arg("run").arg(&source));
+    assert!(portable.status.success(), "{}", String::from_utf8_lossy(&portable.stderr));
+    let expected = "true".repeat(17);
+    assert_eq!(String::from_utf8(portable.stdout).unwrap(), expected);
+    let package = project.path("native_commands");
+    let compiled = apl().current_dir(&project.root).arg("compile-native").arg(&source).arg(&package).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let native = run_bounded(&mut Command::new(package.join("target/debug/command_routing_compiled_native.exe")));
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(String::from_utf8(native.stdout).unwrap(), expected);
+}
+
+#[test]
 fn win32_pointer_results_are_opaque_capabilities() {
     let project = TestProject::new();
     project.build_module();
@@ -525,6 +566,22 @@ fn win32_pointer_results_are_opaque_capabilities() {
         String::from_utf8_lossy(&rejected.stderr)
             .contains("foreign Ptr argument must be a live pointer/handle descriptor or 0")
     );
+}
+
+#[test]
+fn accelerated_wait_times_out_translates_keys_and_consumes_quit() {
+    let project = TestProject::new();
+    project.build_module();
+    let source = project.write_program("accelerated_wait.apl", include_str!("fixtures/windows_accelerated_wait.apl"));
+    let portable = run_bounded(apl().current_dir(&project.root).arg("run").arg(&source));
+    assert!(portable.status.success(), "{}", String::from_utf8_lossy(&portable.stderr));
+    assert_eq!(String::from_utf8(portable.stdout).unwrap(), "true".repeat(5));
+    let package = project.path("native_wait");
+    let compiled = apl().current_dir(&project.root).arg("compile-native").arg(&source).arg(&package).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let native = run_bounded(&mut Command::new(package.join("target/debug/accelerated_wait_compiled_native.exe")));
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(String::from_utf8(native.stdout).unwrap(), "true".repeat(5));
 }
 
 #[test]

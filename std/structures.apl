@@ -414,7 +414,7 @@ func anys VTime structlower.rewrite_expr(anys VTime expression, anys VTime env, 
     return [kind, structlower.rewrite_exprs(get(expression, 1), env, structs, calls)]
   }
   if kind == parser.EXPR_INDEX {
-    return [kind, structlower.rewrite_expr(get(expression, 1), env, structs, calls), structlower.rewrite_expr(get(expression, 2), env, structs, calls)]
+    return [kind, structlower.rewrite_expr(get(expression, 1), env, structs, calls), structlower.rewrite_expr(get(expression, 2), env, structs, calls), get(expression, 3)]
   }
   if kind == parser.EXPR_SLICE {
     return [kind, structlower.rewrite_expr(get(expression, 1), env, structs, calls), structlower.rewrite_optional_expr(get(expression, 2), env, structs, calls), structlower.rewrite_optional_expr(get(expression, 3), env, structs, calls), structlower.rewrite_optional_expr(get(expression, 4), env, structs, calls)]

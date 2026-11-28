@@ -1,6 +1,6 @@
 # Implementation Status
 
-Updated: 2026-11-27.
+Updated: 2026-11-28.
 
 ## Implemented
 
@@ -22,6 +22,8 @@ Updated: 2026-11-27.
 - Target-neutral native IR, ABI lowering, and x86-64 assembly prototypes.
 - Typed absolute variables, `VTime`, protection levels, lists, indexing,
   slicing, functions, conditions, bounded loops, `pick`, and flow control.
+- Typed dictionary entries with text and numeric keys, per-key protection,
+  reserve values, and `lock`/`unlock` in portable and native execution.
 - Qualified `std::add/get/set/pop` calls preserve dynamic list protection;
   zero-step slices fail consistently with an explicit runtime diagnostic.
 - Postfix `++`/`--`, expression-valued loop limits, finite Float-to-Int
