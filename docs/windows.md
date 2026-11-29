@@ -694,6 +694,10 @@ return value still require synchronous VM reentry.
 - `winABS::wait_callback_accelerated(callback, window, table)` - the same
   blocking event step, but runs `TranslateAcceleratorW` before ordinary message
   dispatch. A translated shortcut arrives in APL as a `WM_COMMAND` event;
+- `winABS::wait_callback_timeout(callback, milliseconds)` - finite wait using
+  `PeekMessageW` and `MsgWaitForMultipleObjectsEx` from the DLL layer. It
+  returns `[1, event]`, `[2, NONE]` on timeout, `[0, NONE]` on `WM_QUIT`, or
+  `[-1, error]` on failure; no Rust message-pump builtin is needed;
 - `winABS::set_timer(window, id, milliseconds)` and `kill_timer(window, id)`
   - create/reset or stop a window-owned timer. The interval must be positive
   and at most `2147483647` ms; Win32 clamps values below its minimum. Expiry

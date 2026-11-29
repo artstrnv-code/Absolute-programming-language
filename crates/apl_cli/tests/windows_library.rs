@@ -591,14 +591,14 @@ fn window_timer_reaches_apl_and_can_be_stopped() {
     let source = project.write_program("windows_timer.apl", include_str!("fixtures/windows_timer.apl"));
     let portable = run_bounded(apl().current_dir(&project.root).arg("run").arg(&source));
     assert!(portable.status.success(), "{}", String::from_utf8_lossy(&portable.stderr));
-    assert_eq!(String::from_utf8(portable.stdout).unwrap(), "true".repeat(4));
+    assert_eq!(String::from_utf8(portable.stdout).unwrap(), "true".repeat(6));
 
     let package = project.path("native_timer");
     let compiled = apl().current_dir(&project.root).arg("compile-native").arg(&source).arg(&package).output().unwrap();
     assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
     let native = run_bounded(&mut Command::new(package.join("target/debug/windows_timer_compiled_native.exe")));
     assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
-    assert_eq!(String::from_utf8(native.stdout).unwrap(), "true".repeat(4));
+    assert_eq!(String::from_utf8(native.stdout).unwrap(), "true".repeat(6));
 }
 
 #[test]

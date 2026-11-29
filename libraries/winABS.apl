@@ -2366,28 +2366,54 @@ func anys VTime winABS.wait_callback_accelerated(anys VTime callback, anys VTime
 # Wait for one callback without starving work such as child-process polling.
 # Return [1, arguments] for a callback, [2, NONE] on timeout, [0, NONE] on
 # WM_QUIT, or [-1, error_code] for a Win32 wait failure.
+@marked
+@flee
 func anys VTime winABS.wait_callback_timeout(anys VTime callback, AVInt milliseconds) {
   if (callback == 0) or ((milliseconds < 0) or (milliseconds >= 4294967295)) {
     return [-1, 87]
   }
-
+  VTime message = memory::malloc(48)
+  if message == NONE {
+    return [-1, 8]
+  }
   VTime started = kernel32::GetTickCount64()
-  AVBool has_waited = false
+  AVBool attempted = false
   while (true) (-1) {
     VTime queued = windows::next_callback(callback)
     if queued != NONE {
       return [1, queued]
     }
-
     VTime elapsed = kernel32::GetTickCount64() - started
-    if (has_waited == true) and (elapsed >= milliseconds) {
+    if (attempted == true) and (elapsed >= milliseconds) {
       return [2, NONE]
     }
-    VTime remaining = milliseconds - elapsed
-    if remaining < 0 {
-      remaining = 0
+    attempted = true
+    if user32::PeekMessageW(message, 0, 0, 0, 1) {
+      VTime encoded = memory::read(message, 8, 4)
+      if encoded == NONE {
+        return [-1, 13]
+      }
+      VTime message_id = std::int(encoded[0]) + (std::int(encoded[1]) * 256) + (std::int(encoded[2]) * 65536) + (std::int(encoded[3]) * 16777216)
+      if message_id == windows.WM_QUIT {
+        return [0, NONE]
+      }
+      user32::TranslateMessage(message)
+      user32::DispatchMessageW(message)
+      queued = windows::next_callback(callback)
+      if queued != NONE {
+        return [1, queued]
+      }
+      continue
     }
-
+    # PeekMessage dispatches sent messages even when it returns false.
+    queued = windows::next_callback(callback)
+    if queued != NONE {
+      return [1, queued]
+    }
+    VTime remaining = milliseconds - (kernel32::GetTickCount64() - started)
+    if remaining <= 0 {
+      return [2, NONE]
+    }
     VTime status = user32::MsgWaitForMultipleObjectsEx(0, 0, remaining, windows.QS_ALLINPUT, windows.MWMO_INPUTAVAILABLE)
     if status == windows.WAIT_TIMEOUT {
       return [2, NONE]
@@ -2398,10 +2424,6 @@ func anys VTime winABS.wait_callback_timeout(anys VTime callback, AVInt millisec
     if status != windows.WAIT_OBJECT_0 {
       return [-1, status]
     }
-    if std::windows_pump_messages() != true {
-      return [0, NONE]
-    }
-    has_waited = true
   }
 }
 
