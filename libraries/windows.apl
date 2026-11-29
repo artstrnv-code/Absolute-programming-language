@@ -14,6 +14,11 @@ AVInt windows.FALSE = 0
 AVInt windows.TRUE = 1
 AVInt windows.CP_UTF8 = 65001
 AVInt windows.MB_ERR_INVALID_CHARS = 8
+AVInt windows.IMAGE_ICON = 1
+AVInt windows.LR_LOADFROMFILE = 16
+AVInt windows.LR_DEFAULTSIZE = 64
+AVInt windows.ICON_SMALL = 0
+AVInt windows.ICON_BIG = 1
 
 AVInt windows.MB_OK = 0
 AVInt windows.MB_OKCANCEL = 1
@@ -77,6 +82,8 @@ AVInt windows.WM_COMMAND = 273
 AVInt windows.WM_TIMER = 275
 AVInt windows.WM_NOTIFY = 78
 AVInt windows.WM_PAINT = 15
+AVInt windows.WM_GETICON = 127
+AVInt windows.WM_SETICON = 128
 AVInt windows.WM_CLOSE = 16
 AVInt windows.WM_QUIT = 18
 AVInt windows.WM_MOUSEMOVE = 512
@@ -262,6 +269,8 @@ DLLfunc Bool user32::UnregisterClassW(Ptr class_name, Ptr instance)
 DLLfunc Bool user32::ShowWindow(Ptr window, I32 command)
 DLLfunc Bool user32::UpdateWindow(Ptr window)
 DLLfunc Bool user32::DestroyWindow(Ptr window)
+DLLfunc Ptr user32::LoadImageW(Ptr instance, Ptr name, U32 kind, I32 width, I32 height, U32 flags)
+DLLfunc Bool user32::DestroyIcon(Ptr icon)
 DLLfunc Bool user32::IsWindow(Ptr window)
 DLLfunc Bool user32::IsWindowVisible(Ptr window)
 DLLfunc Bool user32::EnableWindow(Ptr window, Bool enabled)

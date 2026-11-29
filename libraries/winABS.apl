@@ -104,13 +104,21 @@ class CallbackWindowConfig {
   AVInt height = 480
   AVInt style = 13565952
   AVInt extended_style = 0
+  List icon = []
 
   func anys VTime __init__() {
     return true
   }
 
   func anys VTime create() {
-    return winABS.create_callback_surface_configured(self.class_name, self.title, self.x, self.y, self.width, self.height, self.style, self.extended_style)
+    VTime window = winABS.create_callback_surface_configured(self.class_name, self.title, self.x, self.y, self.width, self.height, self.style, self.extended_style)
+    if (window != 0) and (std::len(self.icon) != 0) {
+      if winABS.set_window_icon(window, self.icon) != true {
+        winABS.destroy(window)
+        return 0
+      }
+    }
+    return window
   }
 }
 
@@ -194,6 +202,63 @@ func anys VTime winABS.wide_ptr(AVStr text) {
     return NONE
   }
   return pointer
+}
+
+# Load a caller-owned HICON from an .ico file. Zero dimensions request the
+# system's default size; the caller must detach the icon before destroying it.
+@marked
+@flee
+func anys VTime winABS.load_icon_file(AVStr path, AVInt width, AVInt height) {
+  if path == "" {
+    return 0
+  }
+  if ((winABS._i32_is_valid(width) != true) or (winABS._i32_is_valid(height) != true)) or ((width < 0) or (height < 0)) {
+    return 0
+  }
+  if ((width == 0) and (height != 0)) or ((width != 0) and (height == 0)) {
+    return 0
+  }
+  VTime wide_path = winABS.wide_ptr(path)
+  if wide_path == NONE {
+    return 0
+  }
+  AVInt flags = windows.LR_LOADFROMFILE
+  if width == 0 {
+    flags += windows.LR_DEFAULTSIZE
+  }
+  return user32::LoadImageW(0, wide_path, windows.IMAGE_ICON, width, height, flags)
+}
+
+func AVBool winABS.set_window_icon(anys VTime window, anys VTime icon) {
+  if (user32::IsWindow(window) != true) or (icon == 0) {
+    return false
+  }
+  VTime address = memory::where(icon, 0)
+  if (address == NONE) or (address == 0) {
+    return false
+  }
+  user32::SendMessageW(window, windows.WM_SETICON, windows.ICON_BIG, address)
+  user32::SendMessageW(window, windows.WM_SETICON, windows.ICON_SMALL, address)
+  return true
+}
+
+func AVBool winABS.clear_window_icon(anys VTime window) {
+  if user32::IsWindow(window) != true {
+    return false
+  }
+  user32::SendMessageW(window, windows.WM_SETICON, windows.ICON_BIG, 0)
+  user32::SendMessageW(window, windows.WM_SETICON, windows.ICON_SMALL, 0)
+  return true
+}
+
+func AVBool winABS.destroy_icon(anys VTime icon) {
+  if icon == 0 {
+    return false
+  }
+  if user32::DestroyIcon(icon) != true {
+    return false
+  }
+  return winABS._retire(icon)
 }
 
 func AVInt winABS.rgb(AVInt red, AVInt green, AVInt blue) {

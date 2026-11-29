@@ -438,6 +438,14 @@ been replaced by two APL libraries with an explicit boundary:
 bytes. `winABS::wide_ptr(text)` places those bytes in tracked memory for Win32
 calls; callers must release the returned descriptor when its lifetime ends.
 
+`winABS::load_icon_file(path, width, height)` loads an owned `.ico` through
+`user32::LoadImageW`; `(0, 0)` requests the default size. An icon can be
+assigned to `CallbackWindowConfig.icon` before `create()`, or applied later
+with `winABS::set_window_icon(window, icon)`. Call
+`winABS::clear_window_icon(window)` before `winABS::destroy_icon(icon)`; the
+application owns the icon until then. These helpers call User32 through the
+APL DLL layer and retire the icon capability after destruction.
+
 Both libraries are shipped as APL source and compiled to `.aplmod` with the
 normal library builder. `winABS` depends on `windows`, `raw_memory`, and
 `classes`;

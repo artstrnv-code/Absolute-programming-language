@@ -619,6 +619,29 @@ fn window_timer_reaches_apl_and_can_be_stopped() {
 }
 
 #[test]
+fn callback_window_config_loads_and_releases_icon_in_apl() {
+    let project = TestProject::new();
+    project.build_module();
+    let icon_path = project.path("window.ico");
+    fs::write(&icon_path, minimal_icon()).unwrap();
+    let source_text = include_str!("fixtures/windows_callback_icon.apl")
+        .replace("@ICON_PATH@", &icon_path.display().to_string().replace('\\', "/"));
+    let source = project.write_program("icon.apl", &source_text);
+    let portable = run_bounded(apl().current_dir(&project.root).arg("run").arg(&source));
+    assert!(portable.status.success(), "{}", String::from_utf8_lossy(&portable.stderr));
+    assert_eq!(String::from_utf8(portable.stdout).unwrap(), "true".repeat(7));
+
+    let package = project.path("native_icon");
+    let target = project.path("t");
+    let compiled = apl().current_dir(&project.root).arg("compile-native").arg(&source).arg(&package)
+        .env("CARGO_TARGET_DIR", &target).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let native = run_bounded(&mut Command::new(target.join("debug/icon_compiled_native.exe")));
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(String::from_utf8(native.stdout).unwrap(), "true".repeat(7));
+}
+
+#[test]
 fn configured_callback_surface_uses_apl_window_creation() {
     let project = TestProject::new();
     project.build_module();
