@@ -164,6 +164,7 @@ AVInt windows.VK_F12 = 123
 AVInt windows.COLOR_WINDOW = 5
 AVInt windows.GWL_STYLE = -16
 AVInt windows.GWL_EXSTYLE = -20
+AVInt windows.GWLP_ID = -12
 AVInt windows.EM_GETSEL = 176
 AVInt windows.EM_CANUNDO = 198
 AVInt windows.EM_EMPTYUNDOBUFFER = 205
@@ -293,6 +294,7 @@ DLLfunc Bool user32::SetWindowTextW(Ptr window, Ptr text)
 DLLfunc I32 user32::GetWindowTextLengthW(Ptr window)
 DLLfunc I32 user32::GetWindowTextW(Ptr window, Ptr text, I32 maximum)
 DLLfunc I64 user32::GetWindowLongPtrW(Ptr window, I32 index)
+DLLfunc I64 user32::SetWindowLongPtrW(Ptr window, I32 index, I64 value)
 DLLfunc I64 user32::SendMessageW(Ptr window, U32 message, U64 wparam, I64 lparam)
 DLLfunc Void user32::PostQuitMessage(I32 code)
 DLLfunc I64 user32::DefWindowProcW(Ptr window, U32 message, U64 wparam, I64 lparam)

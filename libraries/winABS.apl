@@ -132,7 +132,7 @@ class ControlConfig {
     if (self.class_name == "") or (winABS._surface_dimensions_are_valid(self.width, self.height) != true) {
       return 0
     }
-    return std::windows_create_control(parent, self.class_name, self.text, self.id, self.x, self.y, self.width, self.height, self.style, self.extended_style)
+    return winABS.create_control_configured(parent, self.class_name, self.text, self.id, self.x, self.y, self.width, self.height, self.style, self.extended_style)
   }
 }
 
@@ -592,6 +592,44 @@ func anys VTime winABS._create_child(anys VTime parent, AVStr class_name, AVStr 
     return 0
   }
   return user32::CreateWindowExW(0, wide_class, wide_text, style, x, y, width, height, parent, 0, 0, 0)
+}
+
+# Create an editable child control with its Win32 ID. The DLL Ptr contract
+# deliberately rejects an arbitrary integer in CreateWindowExW's HMENU slot,
+# so set GWLP_ID on the newly created child and verify the result.
+@marked
+@flee
+func anys VTime winABS.create_control_configured(anys VTime parent, AVStr class_name, AVStr text, AVInt identifier, AVInt x, AVInt y, AVInt width, AVInt height, AVInt style, AVInt extended_style) {
+  if (class_name == "") or (user32::IsWindow(parent) != true) {
+    return 0
+  }
+  if ((identifier < 0) or (identifier > 65535)) or (winABS._surface_dimensions_are_valid(width, height) != true) {
+    return 0
+  }
+  if (((winABS._i32_is_valid(x) != true) or (winABS._i32_is_valid(y) != true)) or ((winABS._u32_is_valid(style) != true) or (winABS._u32_is_valid(extended_style) != true))) {
+    return 0
+  }
+  VTime wide_class = winABS.wide_ptr(class_name)
+  VTime wide_text = winABS.wide_ptr(text)
+  if (wide_class == NONE) or (wide_text == NONE) {
+    return 0
+  }
+  VTime module = kernel32::GetModuleHandleW(0)
+  if module == 0 {
+    return 0
+  }
+  VTime control = user32::CreateWindowExW(extended_style, wide_class, wide_text, style, x, y, width, height, parent, 0, module, 0)
+  if control == 0 {
+    return 0
+  }
+  if identifier != 0 {
+    user32::SetWindowLongPtrW(control, windows.GWLP_ID, identifier)
+    if user32::GetWindowLongPtrW(control, windows.GWLP_ID) != identifier {
+      winABS.destroy(control)
+      return 0
+    }
+  }
+  return control
 }
 
 func anys VTime winABS.create_label(anys VTime parent, AVStr text, AVInt x, AVInt y, AVInt width, AVInt height) {

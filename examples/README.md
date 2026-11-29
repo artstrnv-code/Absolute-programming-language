@@ -33,6 +33,7 @@ under `legacy/`.
 - `windows_timer.apl` - receive and stop a window-owned `WM_TIMER` in APL.
 - `windows_configured_surface.apl` - create a callback window with explicit
   position and Win32 styles through the APL DLL layer.
+- `windows_control_config.apl` - configure a child control and its Win32 ID in APL.
 - `windows_mouse_coordinates.apl` - decoded button events, click coordinates, and capture during drags.
 - `windows_mouse_wheel.apl` - vertical and horizontal wheel deltas.
 - `windows_rich_edit_change.apl` - RichEdit change notifications and a live line counter.

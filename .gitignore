@@ -6,3 +6,7 @@
 *.bak*
 /examples/libraries/*.aplmod
 /libraries/*.aplmod
+/tools/win32gen/bin/
+/tools/win32gen/obj/
+/tools/win32gen/.cache/
+/tools/win32gen/generated/

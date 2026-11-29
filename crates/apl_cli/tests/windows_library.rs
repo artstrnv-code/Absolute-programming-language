@@ -623,6 +623,25 @@ fn configured_callback_surface_uses_apl_window_creation() {
 }
 
 #[test]
+fn control_config_uses_apl_dll_layer_and_sets_child_id() {
+    let project = TestProject::new();
+    project.build_module();
+    let source = project.write_program("control.apl", include_str!("fixtures/windows_control_config.apl"));
+    let portable = run_bounded(apl().current_dir(&project.root).arg("run").arg(&source));
+    assert!(portable.status.success(), "{}", String::from_utf8_lossy(&portable.stderr));
+    assert_eq!(String::from_utf8(portable.stdout).unwrap(), "true".repeat(4));
+
+    let package = project.path("native_control");
+    let target = project.path("t");
+    let compiled = apl().current_dir(&project.root).arg("compile-native").arg(&source).arg(&package)
+        .env("CARGO_TARGET_DIR", &target).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let native = run_bounded(&mut Command::new(target.join("debug/control_compiled_native.exe")));
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(String::from_utf8(native.stdout).unwrap(), "true".repeat(4));
+}
+
+#[test]
 #[cfg(windows)]
 #[ignore = "superseded by the explicit windows/winABS DLL split"]
 fn native_executable_embeds_and_loads_its_configured_icon() {

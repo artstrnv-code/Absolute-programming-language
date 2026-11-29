@@ -438,6 +438,11 @@ normal library builder. `winABS` depends on `windows`, `raw_memory`, and
 `classes`;
 include order in application source does not matter.
 
+The [Win32 declaration generator](../tools/win32gen/README.md) projects
+Microsoft's machine-readable Win32 metadata into separate APL DLL modules.
+It reports unsupported signatures and leaves ownership-aware convenience
+wrappers in `winABS` for manual review.
+
 `winABS::WindowConfig` and `winABS::ControlConfig` are editable APL classes.
 Set their public fields, then call `create()` or `create(parent)`. They return
 the stable window and control identities used by the high-level event, menu,
@@ -455,6 +460,11 @@ registered callback class. Set `class_name` and any of `title`, `x`, `y`,
 `width`, `height`, `style`, and `extended_style`, then call `create()`. It
 returns an owned window capability; release it with `winABS::destroy` or
 `winABS::release_callback_surface`.
+
+`ControlConfig.create(parent)` creates controls through the APL DLL layer and
+assigns `GWLP_ID` after creation. IDs are limited to `0..65535`, the range
+carried by `WM_COMMAND`'s low word. The ID is verified before the control is
+returned. See [windows_control_config.apl](../examples/windows_control_config.apl).
 
 ## Low-Level `windows`
 
