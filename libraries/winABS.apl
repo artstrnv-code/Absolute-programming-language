@@ -148,8 +148,44 @@ func AVInt winABS.current_process_id() {
   return kernel32::GetCurrentProcessId()
 }
 
+@marked
+@flee
+func anys VTime winABS.utf16_bytes(AVStr text) {
+  AVBytes utf8 = std::bytes(text)
+  AVInt source_length = std::len(utf8) + 1
+  if source_length > 2147483647 {
+    return NONE
+  }
+
+  VTime source = memory::malloc(source_length)
+  if source == NONE {
+    return NONE
+  }
+  if memory::write(source, 0, utf8) != true {
+    return NONE
+  }
+  if memory::write_le(source, source_length - 1, 0, 1) != true {
+    return NONE
+  }
+  AVInt units = kernel32::MultiByteToWideChar(windows.CP_UTF8, windows.MB_ERR_INVALID_CHARS, source, source_length, 0, 0)
+  if (units <= 0) or (units > 1073741823) {
+    return NONE
+  }
+  VTime destination = memory::malloc(units * 2)
+  if destination == NONE {
+    return NONE
+  }
+  if kernel32::MultiByteToWideChar(windows.CP_UTF8, windows.MB_ERR_INVALID_CHARS, source, source_length, destination, units) != units {
+    return NONE
+  }
+  return memory::read(destination, 0, units * 2)
+}
+
 func anys VTime winABS.wide_ptr(AVStr text) {
-  AVBytes encoded = std::windows_utf16(text)
+  VTime encoded = winABS.utf16_bytes(text)
+  if encoded == NONE {
+    return NONE
+  }
   VTime pointer = memory::malloc(std::len(encoded))
   if pointer == NONE {
     return NONE
@@ -1817,7 +1853,10 @@ func AVBool winABS.rich_edit_set_font(anys VTime control, AVInt first, AVInt las
     return false
   }
 
-  AVBytes face_bytes = std::windows_utf16(face)
+  VTime face_bytes = winABS.utf16_bytes(face)
+  if face_bytes == NONE {
+    return false
+  }
   AVInt face_byte_count = std::len(face_bytes)
   if (face_byte_count < 4) or (face_byte_count > 64) {
     return false
@@ -1992,7 +2031,10 @@ func anys VTime winABS.rich_edit_replace_all(anys VTime control, AVStr search_te
     return [false, 0]
   }
 
-  AVBytes encoded_replacement = std::windows_utf16(replacement)
+  VTime encoded_replacement = winABS.utf16_bytes(replacement)
+  if encoded_replacement == NONE {
+    return [false, 0]
+  }
   AVInt replacement_units = (std::len(encoded_replacement) / 2) - 1
   AVInt next_start = 0
   AVInt replacement_count = 0
@@ -2506,7 +2548,10 @@ func AVBool winABS.paint_backbuffer_text(anys VTime window, AVInt width, AVInt h
     return false
   }
 
-  AVBytes encoded = std::windows_utf16(text)
+  VTime encoded = winABS.utf16_bytes(text)
+  if encoded == NONE {
+    return false
+  }
   AVInt character_count = (std::len(encoded) / 2) - 1
   if ((character_count < 0) or (character_count > 2147483647)) {
     return false

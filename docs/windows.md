@@ -433,6 +433,11 @@ been replaced by two APL libraries with an explicit boundary:
   the small pieces of boilerplate needed for basic windows and backbuffer
   presentation.
 
+`winABS::utf16_bytes(text)` converts UTF-8 through the declared
+`kernel32::MultiByteToWideChar` import and returns NUL-terminated UTF-16LE
+bytes. `winABS::wide_ptr(text)` places those bytes in tracked memory for Win32
+calls; callers must release the returned descriptor when its lifetime ends.
+
 Both libraries are shipped as APL source and compiled to `.aplmod` with the
 normal library builder. `winABS` depends on `windows`, `raw_memory`, and
 `classes`;

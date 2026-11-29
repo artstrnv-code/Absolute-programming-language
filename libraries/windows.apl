@@ -12,6 +12,8 @@ include >> "comdlg32.dll"
 AVInt windows.NULL = 0
 AVInt windows.FALSE = 0
 AVInt windows.TRUE = 1
+AVInt windows.CP_UTF8 = 65001
+AVInt windows.MB_ERR_INVALID_CHARS = 8
 
 AVInt windows.MB_OK = 0
 AVInt windows.MB_OKCANCEL = 1
@@ -242,6 +244,7 @@ AVStr windows.CALLBACK_THREAD = "THREAD"
 # Kernel32 process, module, and timing surface.
 DLLfunc U32 kernel32::GetLastError()
 DLLfunc U32 kernel32::GetCurrentProcessId()
+DLLfunc I32 kernel32::MultiByteToWideChar(U32 code_page, U32 flags, Ptr source, I32 source_length, Ptr destination, I32 capacity)
 DLLfunc U64 kernel32::GetTickCount64()
 DLLfunc Void kernel32::Sleep(U32 milliseconds)
 DLLfunc Ptr kernel32::GetModuleHandleW(Ptr module_name)

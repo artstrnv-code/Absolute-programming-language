@@ -585,6 +585,23 @@ fn accelerated_wait_times_out_translates_keys_and_consumes_quit() {
 }
 
 #[test]
+fn winabs_utf16_matches_runtime_for_ascii_unicode_and_embedded_nul() {
+    let project = TestProject::new();
+    project.build_module();
+    let source = project.write_program("utf16.apl", include_str!("fixtures/windows_utf16.apl"));
+    let portable = run_bounded(apl().current_dir(&project.root).arg("run").arg(&source));
+    assert!(portable.status.success(), "{}", String::from_utf8_lossy(&portable.stderr));
+    assert_eq!(String::from_utf8(portable.stdout).unwrap(), "true".repeat(6));
+
+    let package = project.path("native_utf16");
+    let compiled = apl().current_dir(&project.root).arg("compile-native").arg(&source).arg(&package).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let native = run_bounded(&mut Command::new(package.join("target/debug/utf16_compiled_native.exe")));
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(String::from_utf8(native.stdout).unwrap(), "true".repeat(6));
+}
+
+#[test]
 fn window_timer_reaches_apl_and_can_be_stopped() {
     let project = TestProject::new();
     project.build_module();
