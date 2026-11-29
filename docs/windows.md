@@ -453,7 +453,9 @@ APL DLL layer and retire the icon capability after destruction.
 `get_pixel(x, y)` reads the frame
 before presentation. `present()` copies the completed frame to the window in
 one `BitBlt`; `close()` restores the old bitmap and releases the GDI objects
-and DC. Close a frame before destroying its window.
+and DC. Close a frame before destroying its window. See
+[windows_frame_canvas.apl](../examples/windows_frame_canvas.apl) for a
+repaintable window that reuses one `Backbuffer` object across frames.
 
 Both libraries are shipped as APL source and compiled to `.aplmod` with the
 normal library builder. `winABS` depends on `windows`, `raw_memory`, and
