@@ -72,6 +72,7 @@ AVInt windows.WS_EX_APPWINDOW = 262144
 AVInt windows.WM_DESTROY = 2
 AVInt windows.WM_SIZE = 5
 AVInt windows.WM_COMMAND = 273
+AVInt windows.WM_TIMER = 275
 AVInt windows.WM_NOTIFY = 78
 AVInt windows.WM_PAINT = 15
 AVInt windows.WM_CLOSE = 16
@@ -162,6 +163,7 @@ AVInt windows.VK_F11 = 122
 AVInt windows.VK_F12 = 123
 AVInt windows.COLOR_WINDOW = 5
 AVInt windows.GWL_STYLE = -16
+AVInt windows.GWL_EXSTYLE = -20
 AVInt windows.EM_GETSEL = 176
 AVInt windows.EM_CANUNDO = 198
 AVInt windows.EM_EMPTYUNDOBUFFER = 205
@@ -271,6 +273,8 @@ DLLfunc Bool user32::ScreenToClient(Ptr window, Ptr point)
 DLLfunc Bool user32::InvalidateRect(Ptr window, Ptr rectangle, Bool erase_background)
 DLLfunc Bool user32::SetWindowPos(Ptr window, Ptr insert_after, I32 x, I32 y, I32 width, I32 height, U32 flags)
 DLLfunc Bool user32::PostMessageW(Ptr window, U32 message, U64 wparam, I64 lparam)
+DLLfunc U64 user32::SetTimer(Ptr window, U64 identifier, U32 milliseconds, Ptr callback)
+DLLfunc Bool user32::KillTimer(Ptr window, U64 identifier)
 DLLfunc Ptr user32::CreateMenu()
 DLLfunc Bool user32::AppendMenuW(Ptr menu, U32 flags, U64 item, Ptr text)
 DLLfunc Bool user32::IsMenu(Ptr menu)

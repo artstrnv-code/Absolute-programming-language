@@ -585,6 +585,44 @@ fn accelerated_wait_times_out_translates_keys_and_consumes_quit() {
 }
 
 #[test]
+fn window_timer_reaches_apl_and_can_be_stopped() {
+    let project = TestProject::new();
+    project.build_module();
+    let source = project.write_program("windows_timer.apl", include_str!("fixtures/windows_timer.apl"));
+    let portable = run_bounded(apl().current_dir(&project.root).arg("run").arg(&source));
+    assert!(portable.status.success(), "{}", String::from_utf8_lossy(&portable.stderr));
+    assert_eq!(String::from_utf8(portable.stdout).unwrap(), "true".repeat(4));
+
+    let package = project.path("native_timer");
+    let compiled = apl().current_dir(&project.root).arg("compile-native").arg(&source).arg(&package).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let native = run_bounded(&mut Command::new(package.join("target/debug/windows_timer_compiled_native.exe")));
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(String::from_utf8(native.stdout).unwrap(), "true".repeat(4));
+}
+
+#[test]
+fn configured_callback_surface_uses_apl_window_creation() {
+    let project = TestProject::new();
+    project.build_module();
+    let source = project.write_program("config.apl", include_str!("fixtures/windows_configured_surface.apl"));
+    let portable = run_bounded(apl().current_dir(&project.root).arg("run").arg(&source));
+    assert!(portable.status.success(), "{}", String::from_utf8_lossy(&portable.stderr));
+    assert_eq!(String::from_utf8(portable.stdout).unwrap(), "true".repeat(5));
+
+    let package = project.path("native_configured_surface");
+    // Keep the MSVC object paths short: this generated package has a long
+    // executable name, and link.exe fails when its build tree is nested here.
+    let target = project.path("t");
+    let compiled = apl().current_dir(&project.root).arg("compile-native").arg(&source).arg(&package)
+        .env("CARGO_TARGET_DIR", &target).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let native = run_bounded(&mut Command::new(target.join("debug/config_compiled_native.exe")));
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(String::from_utf8(native.stdout).unwrap(), "true".repeat(5));
+}
+
+#[test]
 #[cfg(windows)]
 #[ignore = "superseded by the explicit windows/winABS DLL split"]
 fn native_executable_embeds_and_loads_its_configured_icon() {

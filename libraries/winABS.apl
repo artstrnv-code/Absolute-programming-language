@@ -93,6 +93,27 @@ class WindowConfig {
   }
 }
 
+# Editable configuration for a class registered with a queued WNDPROC
+# callback. Creation stays entirely in APL's explicit User32 DLL layer.
+class CallbackWindowConfig {
+  AVStr class_name = ""
+  AVStr title = "APL Window"
+  AVInt x = -2147483648
+  AVInt y = -2147483648
+  AVInt width = 640
+  AVInt height = 480
+  AVInt style = 13565952
+  AVInt extended_style = 0
+
+  func anys VTime __init__() {
+    return true
+  }
+
+  func anys VTime create() {
+    return winABS.create_callback_surface_configured(self.class_name, self.title, self.x, self.y, self.width, self.height, self.style, self.extended_style)
+  }
+}
+
 class ControlConfig {
   AVStr class_name = "STATIC"
   AVStr text = ""
@@ -435,8 +456,11 @@ func AVBool winABS.register_window_class(AVStr class_name, anys VTime callback) 
 
 @marked
 @flee
-func anys VTime winABS.create_callback_surface(AVStr class_name, AVStr title, AVInt width, AVInt height) {
-  if (((class_name == "") or (winABS._surface_dimensions_are_valid(width, height) != true))) {
+func anys VTime winABS.create_callback_surface_configured(AVStr class_name, AVStr title, AVInt x, AVInt y, AVInt width, AVInt height, AVInt style, AVInt extended_style) {
+  if (class_name == "") or (winABS._surface_dimensions_are_valid(width, height) != true) {
+    return 0
+  }
+  if (((winABS._i32_is_valid(x) != true) or (winABS._i32_is_valid(y) != true)) or ((winABS._u32_is_valid(style) != true) or (winABS._u32_is_valid(extended_style) != true))) {
     return 0
   }
   VTime wide_class = winABS.wide_ptr(class_name)
@@ -445,7 +469,14 @@ func anys VTime winABS.create_callback_surface(AVStr class_name, AVStr title, AV
     return 0
   }
   VTime module = kernel32::GetModuleHandleW(0)
-  return user32::CreateWindowExW(0, wide_class, caption, windows.WS_OVERLAPPEDWINDOW, windows.CW_USEDEFAULT, windows.CW_USEDEFAULT, width, height, 0, 0, module, 0)
+  if module == 0 {
+    return 0
+  }
+  return user32::CreateWindowExW(extended_style, wide_class, caption, style, x, y, width, height, 0, 0, module, 0)
+}
+
+func anys VTime winABS.create_callback_surface(AVStr class_name, AVStr title, AVInt width, AVInt height) {
+  return winABS.create_callback_surface_configured(class_name, title, windows.CW_USEDEFAULT, windows.CW_USEDEFAULT, width, height, windows.WS_OVERLAPPEDWINDOW, 0)
 }
 
 @marked
@@ -1061,19 +1092,16 @@ func anys VTime winABS.create_accelerator_table(anys VTime entries) {
     AVInt offset = index * 6
     AVInt flags = windows.FVIRTKEY + modifiers
     AVBool flags_written = memory::write_le(packed_entries, offset, flags, 1)
-    AVBool key_written = memory::write_le(packed_entries, offset + 1, key, 2)
-    AVBool command_written = memory::write_le(packed_entries, offset + 3, command, 2)
-    if ((flags_written != true) or (key_written != true)) or (command_written != true) {
+    AVBool padding_written = memory::write_le(packed_entries, offset + 1, 0, 1)
+    AVBool key_written = memory::write_le(packed_entries, offset + 2, key, 2)
+    AVBool command_written = memory::write_le(packed_entries, offset + 4, command, 2)
+    if (((flags_written != true) or (padding_written != true)) or (key_written != true)) or (command_written != true) {
       return NONE
     }
     index += 1
   }
 
-  VTime address = memory::where(packed_entries, 0)
-  if (address == NONE) or (address == 0) {
-    return NONE
-  }
-  return user32::CreateAcceleratorTableW(address, count)
+  return user32::CreateAcceleratorTableW(packed_entries, count)
 }
 
 func AVBool winABS.destroy_accelerator_table(anys VTime table) {
@@ -2147,6 +2175,39 @@ func AVBool winABS.invalidate(anys VTime window, AVBool erase_background) {
     return false
   }
   return user32::InvalidateRect(window, 0, erase_background)
+}
+
+# Window-owned timer with a null TIMERPROC: expiry arrives as WM_TIMER in the
+# ordinary callback queue. Reusing an ID resets that window's existing timer.
+func AVBool winABS.set_timer(anys VTime window, AVInt identifier, AVInt milliseconds) {
+  if ((identifier <= 0) or (milliseconds <= 0)) or (milliseconds > 2147483647) {
+    return false
+  }
+  if user32::IsWindow(window) != true {
+    return false
+  }
+  return user32::SetTimer(window, identifier, milliseconds, 0) != 0
+}
+
+func AVBool winABS.kill_timer(anys VTime window, AVInt identifier) {
+  if identifier <= 0 {
+    return false
+  }
+  if user32::IsWindow(window) != true {
+    return false
+  }
+  return user32::KillTimer(window, identifier)
+}
+
+func AVBool winABS.is_timer_event(anys VTime event, anys VTime window, AVInt identifier) {
+  if std::len(event) != 4 {
+    return false
+  }
+  VTime address = memory::where(window, 0)
+  if address == NONE {
+    return false
+  }
+  return ((std::get(event, 0) == address) and (std::int(std::get(event, 1)) == windows.WM_TIMER)) and (std::int(std::get(event, 2)) == identifier)
 }
 
 # Run the ordinary User32 queue until this bootstrap surface is closed.  The

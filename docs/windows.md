@@ -450,6 +450,12 @@ for composing custom styles. Both style fields accept unsigned 32-bit values
 stored in APL `Int`. `ControlConfig` supports its class, text, numeric ID,
 position, dimensions, style, and extended style.
 
+`CallbackWindowConfig` is the APL DLL-backed configuration for a previously
+registered callback class. Set `class_name` and any of `title`, `x`, `y`,
+`width`, `height`, `style`, and `extended_style`, then call `create()`. It
+returns an owned window capability; release it with `winABS::destroy` or
+`winABS::release_callback_surface`.
+
 ## Low-Level `windows`
 
 The low-level source begins with explicit capabilities:
@@ -522,6 +528,12 @@ return value still require synchronous VM reentry.
   `winABS::create_callback_surface(...)`, and
   `winABS::unregister_window_class(name)` - a custom Win32 class backed by an
   owned `CALLBACK_WNDPROC_DEFAULT` endpoint;
+- `winABS::create_callback_surface_configured(class_name, title, x, y, width,
+  height, style, extended_style)` - create that registered class at a chosen
+  position with explicit Win32 styles. It uses `CreateWindowExW` through the
+  low-level DLL layer; the ordinary `create_callback_surface` supplies default
+  position and `WS_OVERLAPPEDWINDOW`. See
+  [windows_configured_surface.apl](../examples/windows_configured_surface.apl);
 - `winABS::create_label(parent, text, x, y, width, height)`,
   `winABS::create_edit(...)`, `winABS::create_multiline_edit(...)`,
   `winABS::create_rich_edit(...)`,
@@ -592,7 +604,10 @@ return value still require synchronous VM reentry.
   `destroy_accelerator_table(table)` - create and release a Win32 accelerator
   table from `[virtual_key, command_id, modifiers]` records. Keys and command
   IDs must be in `1..65535`; modifiers may combine `FNOINVERT`, `FSHIFT`,
-  `FCONTROL`, and `FALT` by addition;
+  `FCONTROL`, and `FALT` by addition. The wrapper packs the Win32
+  [ACCEL structure](https://learn.microsoft.com/en-us/windows/desktop/api/winuser/ns-winuser-accel)
+  with `key` at byte 2 and `cmd` at byte 4, and passes a registered memory
+  descriptor to `CreateAcceleratorTableW`;
 - `winABS::open_file_dialog(owner, title, filter, initial_dir, default_ext)`
   and `winABS::save_file_dialog(...)` - return `[selected, path, error_code]`;
   `default_ext` supplies the extension used when the user omits one;
@@ -669,6 +684,15 @@ return value still require synchronous VM reentry.
 - `winABS::wait_callback_accelerated(callback, window, table)` - the same
   blocking event step, but runs `TranslateAcceleratorW` before ordinary message
   dispatch. A translated shortcut arrives in APL as a `WM_COMMAND` event;
+- `winABS::set_timer(window, id, milliseconds)` and `kill_timer(window, id)`
+  - create/reset or stop a window-owned timer. The interval must be positive
+  and at most `2147483647` ms; Win32 clamps values below its minimum. Expiry
+  arrives as `windows.WM_TIMER` with the ID in `wparam`;
+- `winABS::is_timer_event(event, window, id)` - identify a timer callback for
+  a particular window and ID. It compares the queued raw HWND with the live
+  registered window descriptor; a different window cannot claim the event.
+  `KillTimer` does not remove a `WM_TIMER` already queued by Windows.
+  See [windows_timer.apl](../examples/windows_timer.apl);
 - `winABS::mouse_position(event)` decodes signed client coordinates from mouse
   events; `winABS::key_code(event)` extracts the key or character code from
   keyboard events. Both return `NONE` for unrelated messages;
