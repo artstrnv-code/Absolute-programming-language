@@ -28,7 +28,8 @@ Current modules:
 - `winABS.apl` - the ergonomic layer above `windows` and `raw_memory`:
   temporary UTF-16 buffers, basic static-window creation, lifecycle helpers,
   RGB values, and small compatible-DC backbuffer presentation helpers for
-  solid surfaces, crosses, and rectangle batches.
+  solid surfaces, crosses, and rectangle batches. `Backbuffer` keeps one bitmap
+  open across multiple drawing calls and presents the completed frame once.
 
 `.aplmod` files are generated artifacts. Build them with:
 

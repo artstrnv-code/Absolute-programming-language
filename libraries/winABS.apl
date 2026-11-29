@@ -144,6 +144,160 @@ class ControlConfig {
   }
 }
 
+# One compatible bitmap and memory DC for a complete frame. Open and close
+# explicitly; callers can draw several shapes before a single presentation.
+class Backbuffer {
+  List window = []
+  List screen = []
+  List memory_dc = []
+  List bitmap = []
+  List previous_bitmap = []
+  AVInt width = 0
+  AVInt height = 0
+
+  func anys VTime __init__() {
+    return true
+  }
+
+  func AVBool open(anys VTime target, AVInt new_width, AVInt new_height) {
+    if std::len(self.screen) != 0 {
+      return false
+    }
+    if (winABS._surface_dimensions_are_valid(new_width, new_height) != true) or (user32::IsWindow(target) != true) {
+      return false
+    }
+    VTime screen_dc = user32::GetDC(target)
+    VTime drawing_dc = 0
+    VTime drawing_bitmap = 0
+    VTime old_bitmap = 0
+    if screen_dc != 0 {
+      drawing_dc = gdi32::CreateCompatibleDC(screen_dc)
+    }
+    if drawing_dc != 0 {
+      drawing_bitmap = gdi32::CreateCompatibleBitmap(screen_dc, new_width, new_height)
+    }
+    if drawing_bitmap != 0 {
+      old_bitmap = gdi32::SelectObject(drawing_dc, drawing_bitmap)
+    }
+    if old_bitmap == 0 {
+      winABS._dispose_backbuffer(target, screen_dc, drawing_dc, drawing_bitmap, old_bitmap, 0, 0)
+      return false
+    }
+    self.window = target
+    self.screen = screen_dc
+    self.memory_dc = drawing_dc
+    self.bitmap = drawing_bitmap
+    self.previous_bitmap = old_bitmap
+    self.width = new_width
+    self.height = new_height
+    return true
+  }
+
+  func AVBool clear(AVInt color) {
+    return self.fill_rect(0, 0, self.width, self.height, color)
+  }
+
+  func AVBool fill_rect(AVInt x, AVInt y, AVInt rect_width, AVInt rect_height, AVInt color) {
+    if (std::len(self.screen) == 0) or (winABS._color_is_valid(color) != true) {
+      return false
+    }
+    if ((x < 0) or (y < 0)) or ((rect_width <= 0) or (rect_height <= 0)) {
+      return false
+    }
+    if (x > self.width - rect_width) or (y > self.height - rect_height) {
+      return false
+    }
+    VTime brush = gdi32::CreateSolidBrush(color)
+    if brush == 0 {
+      return false
+    }
+    VTime previous = gdi32::SelectObject(self.memory_dc, brush)
+    if previous == 0 {
+      winABS._delete_object(brush)
+      return false
+    }
+    AVBool filled = gdi32::PatBlt(self.memory_dc, x, y, rect_width, rect_height, windows.PATCOPY)
+    AVBool restored = winABS._restore_object(self.memory_dc, previous)
+    AVBool deleted = winABS._delete_object(brush)
+    return (filled and restored) and deleted
+  }
+
+  func AVBool line(AVInt x1, AVInt y1, AVInt x2, AVInt y2, AVInt color, AVInt pen_width) {
+    if (std::len(self.screen) == 0) or (winABS._color_is_valid(color) != true) {
+      return false
+    }
+    if ((winABS._i32_is_valid(x1) != true) or (winABS._i32_is_valid(y1) != true)) or ((winABS._i32_is_valid(x2) != true) or (winABS._i32_is_valid(y2) != true)) {
+      return false
+    }
+    if (pen_width <= 0) or (pen_width > 64) {
+      return false
+    }
+    VTime pen = gdi32::CreatePen(windows.PS_SOLID, pen_width, color)
+    if pen == 0 {
+      return false
+    }
+    VTime previous = gdi32::SelectObject(self.memory_dc, pen)
+    if previous == 0 {
+      winABS._delete_object(pen)
+      return false
+    }
+    AVBool moved = gdi32::MoveToEx(self.memory_dc, x1, y1, 0)
+    AVBool drawn = false
+    if moved == true {
+      drawn = gdi32::LineTo(self.memory_dc, x2, y2)
+    }
+    AVBool restored = winABS._restore_object(self.memory_dc, previous)
+    AVBool deleted = winABS._delete_object(pen)
+    return ((moved and drawn) and restored) and deleted
+  }
+
+  func AVBool set_pixel(AVInt x, AVInt y, AVInt color) {
+    if (std::len(self.screen) == 0) or ((color < 0) or (color > 16777215)) {
+      return false
+    }
+    if ((x < 0) or (x >= self.width)) or ((y < 0) or (y >= self.height)) {
+      return false
+    }
+    return gdi32::SetPixel(self.memory_dc, x, y, color) != windows.CLR_INVALID
+  }
+
+  func anys VTime get_pixel(AVInt x, AVInt y) {
+    if std::len(self.screen) == 0 {
+      return NONE
+    }
+    if ((x < 0) or (x >= self.width)) or ((y < 0) or (y >= self.height)) {
+      return NONE
+    }
+    VTime color = gdi32::GetPixel(self.memory_dc, x, y)
+    if color == windows.CLR_INVALID {
+      return NONE
+    }
+    return color
+  }
+
+  func AVBool present() {
+    if std::len(self.screen) == 0 {
+      return false
+    }
+    return gdi32::BitBlt(self.screen, 0, 0, self.width, self.height, self.memory_dc, 0, 0, windows.SRCCOPY)
+  }
+
+  func AVBool close() {
+    if std::len(self.screen) == 0 {
+      return false
+    }
+    AVBool clean = winABS._dispose_backbuffer(self.window, self.screen, self.memory_dc, self.bitmap, self.previous_bitmap, 0, 0)
+    self.window = []
+    self.screen = []
+    self.memory_dc = []
+    self.bitmap = []
+    self.previous_bitmap = []
+    self.width = 0
+    self.height = 0
+    return clean
+  }
+}
+
 func AVBool winABS.available() {
   return std::windows_available()
 }

@@ -237,6 +237,7 @@ AVInt windows.OFN_FILEMUSTEXIST = 4096
 AVInt windows.OFN_EXPLORER = 524288
 AVInt windows.SRCCOPY = 13369376
 AVInt windows.PATCOPY = 15728673
+AVInt windows.CLR_INVALID = 4294967295
 AVInt windows.TRANSPARENT = 1
 AVInt windows.PS_SOLID = 0
 
@@ -331,6 +332,7 @@ DLLfunc Bool gdi32::PatBlt(Ptr device_context, I32 x, I32 y, I32 width, I32 heig
 DLLfunc Bool gdi32::Ellipse(Ptr device_context, I32 left, I32 top, I32 right, I32 bottom)
 DLLfunc Bool gdi32::Polygon(Ptr device_context, Ptr points, I32 point_count)
 DLLfunc U32 gdi32::SetPixel(Ptr device_context, I32 x, I32 y, U32 color)
+DLLfunc U32 gdi32::GetPixel(Ptr device_context, I32 x, I32 y)
 DLLfunc U32 gdi32::SetTextColor(Ptr device_context, U32 color)
 DLLfunc I32 gdi32::SetBkMode(Ptr device_context, I32 mode)
 DLLfunc Bool gdi32::TextOutW(Ptr device_context, I32 x, I32 y, Ptr text, I32 character_count)

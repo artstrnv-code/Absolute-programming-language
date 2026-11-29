@@ -446,6 +446,15 @@ with `winABS::set_window_icon(window, icon)`. Call
 application owns the icon until then. These helpers call User32 through the
 APL DLL layer and retire the icon capability after destruction.
 
+`Backbuffer` keeps one compatible bitmap and memory DC open for a frame. Call
+`open(window, width, height)`, then combine `clear(color)`,
+`fill_rect(x, y, width, height, color)`,
+`line(x1, y1, x2, y2, color, pen_width)`, and `set_pixel(x, y, color)`.
+`get_pixel(x, y)` reads the frame
+before presentation. `present()` copies the completed frame to the window in
+one `BitBlt`; `close()` restores the old bitmap and releases the GDI objects
+and DC. Close a frame before destroying its window.
+
 Both libraries are shipped as APL source and compiled to `.aplmod` with the
 normal library builder. `winABS` depends on `windows`, `raw_memory`, and
 `classes`;
