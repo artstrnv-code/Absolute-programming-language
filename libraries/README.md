@@ -41,7 +41,9 @@ Current modules:
   `ProcessHandle.start_piped` builds three such pipes for stdin, stdout, and
   stderr and uses a `STARTUPINFOEXW` handle list to inherit only the child's
   three endpoints. Its `write_stdin`, `read_stdout`, `read_stderr`, and
-  `close_stdin` methods expose the parent endpoints.
+  `close_stdin` methods expose the parent endpoints. `poll_stdout`,
+  `poll_stderr`, and `collect_output` drain both output streams with explicit
+  byte and time limits.
 
 `.aplmod` files are generated artifacts. Build them with:
 

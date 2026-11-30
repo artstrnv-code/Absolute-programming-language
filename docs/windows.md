@@ -606,11 +606,19 @@ stdin, stdout, and stderr through three APL-owned anonymous pipes. The child
 inherits only its three endpoints, using `STARTUPINFOEXW` and a handle list.
 Use `write_stdin(bytes)` and `close_stdin()` to send input and EOF, then
 `read_stdout(capacity)` and `read_stderr(capacity)` to consume byte output.
-The reads are synchronous and can block while a child is still running. A
-caller producing large amounts of output on both streams must drain them
-without waiting for one full stream first; a future asynchronous layer will
-make that convenient. `close()` releases the remaining pipe and process
-handles. See [windows_process_piped.apl](../examples/windows_process_piped.apl).
+The reads are synchronous and can block while a child is still running.
+`poll_stdout(capacity)` and `poll_stderr(capacity)` return `[status, bytes]`,
+where status is `winABS.PIPE_PENDING`, `PIPE_DATA`, or `PIPE_EOF`; an error
+returns `NONE`. After closing stdin, `collect_output(max_bytes, timeout_ms)`
+alternates between both pipes, waits for exit, and returns
+`[exit_code, stdout_bytes, stderr_bytes]`. Its byte limit covers both streams
+combined. A timeout, I/O error, or exceeded limit returns `NONE`; the caller
+still owns the process and must close it. `PeekNamedPipe` can itself delay on
+a synchronous handle in a multithreaded process, so this is a polling helper
+for the current single-threaded APL Win32 path, not an overlapped I/O API.
+`close()` releases the remaining pipe and process handles. See
+[windows_process_piped.apl](../examples/windows_process_piped.apl) and
+[windows_process_capture.apl](../examples/windows_process_capture.apl).
 
 - `winABS::wide_ptr(text)` - caller-scoped NUL-terminated UTF-16 pointer, or
   `NONE` if its temporary buffer cannot be allocated or written;

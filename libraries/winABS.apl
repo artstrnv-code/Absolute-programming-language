@@ -6,6 +6,10 @@ include >> raw_memory
 include >> classes
 include >> bitops
 
+AVInt winABS.PIPE_PENDING = 0
+AVInt winABS.PIPE_DATA = 1
+AVInt winABS.PIPE_EOF = 2
+
 AVInt winABS.MB_OK = 0
 AVInt winABS.MB_OKCANCEL = 1
 AVInt winABS.MB_YESNO = 4
@@ -300,6 +304,99 @@ class ProcessHandle {
       return NONE
     }
     return winABS._pipe_read(self.stderr_reader, capacity)
+  }
+
+  func anys VTime poll_stdout(AVInt capacity) {
+    if std::len(self.stdout_reader) == 0 {
+      return NONE
+    }
+    return winABS._pipe_poll(self.stdout_reader, capacity)
+  }
+
+  func anys VTime poll_stderr(AVInt capacity) {
+    if std::len(self.stderr_reader) == 0 {
+      return NONE
+    }
+    return winABS._pipe_poll(self.stderr_reader, capacity)
+  }
+
+  # After close_stdin(), drain both pipes and wait for process exit.
+  # Returns [exit_code, stdout_bytes, stderr_bytes], or NONE on a limit/error.
+  func anys VTime collect_output(AVInt max_bytes, AVInt timeout_ms) {
+    if (std::len(self.process) == 0) or ((std::len(self.stdout_reader) == 0) or (std::len(self.stderr_reader) == 0)) {
+      return NONE
+    }
+    if (max_bytes < 0) or (max_bytes > 1073741824) {
+      return NONE
+    }
+    if (timeout_ms < 0) or (timeout_ms > 4294967295) {
+      return NONE
+    }
+    VTime output_chunks = []
+    VTime error_chunks = []
+    AVInt output_size = 0
+    AVInt error_size = 0
+    AVBool output_done = false
+    AVBool error_done = false
+    AVBool process_done = false
+    VTime started = kernel32::GetTickCount64()
+    while (((output_done != true) or (error_done != true)) or (process_done != true)) (-1) {
+      AVBool progressed = false
+      if output_done != true {
+        VTime next_output = self.poll_stdout(65536)
+        if next_output == NONE {
+          return NONE
+        }
+        if next_output[0] == 1 {
+          std::add(output_chunks, next_output[1])
+          output_size += std::len(next_output[1])
+          progressed = true
+        } else if next_output[0] == 2 {
+          output_done = true
+          progressed = true
+        }
+      }
+      if error_done != true {
+        VTime next_error = self.poll_stderr(65536)
+        if next_error == NONE {
+          return NONE
+        }
+        if next_error[0] == 1 {
+          std::add(error_chunks, next_error[1])
+          error_size += std::len(next_error[1])
+          progressed = true
+        } else if next_error[0] == 2 {
+          error_done = true
+          progressed = true
+        }
+      }
+      if (output_size + error_size) > max_bytes {
+        return NONE
+      }
+      if process_done != true {
+        VTime state = self.wait(0)
+        if state == windows.WAIT_OBJECT_0 {
+          process_done = true
+          progressed = true
+        } else if state != windows.WAIT_TIMEOUT {
+          return NONE
+        }
+      }
+      if (((output_done != true) or (error_done != true)) or (process_done != true)) {
+        if kernel32::GetTickCount64() - started >= timeout_ms {
+          return NONE
+        }
+        if progressed != true {
+          kernel32::Sleep(1)
+        }
+      }
+    }
+    VTime output_bytes = winABS._combine_bytes(output_chunks, output_size)
+    VTime error_bytes = winABS._combine_bytes(error_chunks, error_size)
+    if (output_bytes == NONE) or (error_bytes == NONE) {
+      return NONE
+    }
+    return [self.exit_code(), output_bytes, error_bytes]
   }
 
   func anys VTime wait(AVInt milliseconds) {
@@ -672,6 +769,61 @@ func anys VTime winABS._pipe_read(anys VTime reader, AVInt capacity) {
     return NONE
   }
   return memory::read(buffer, 0, winABS._read_unsigned(count, 0, 4))
+}
+
+# [PIPE_PENDING | PIPE_DATA | PIPE_EOF, bytes]. Only this APL owner may read
+# the handle: another reader could consume data between Peek and ReadFile.
+@marked
+@flee
+func anys VTime winABS._pipe_poll(anys VTime reader, AVInt capacity) {
+  if (capacity <= 0) or (capacity > 1048576) {
+    return NONE
+  }
+  VTime available_slot = memory::malloc(4)
+  if available_slot == NONE {
+    return NONE
+  }
+  if kernel32::PeekNamedPipe(reader, 0, 0, 0, available_slot, 0) != true {
+    if kernel32::GetLastError() == windows.ERROR_BROKEN_PIPE {
+      return [2, std::bytes("")]
+    }
+    return NONE
+  }
+  AVInt available = winABS._read_unsigned(available_slot, 0, 4)
+  if available == 0 {
+    return [0, std::bytes("")]
+  }
+  if available > capacity {
+    available = capacity
+  }
+  VTime chunk = winABS._pipe_read(reader, available)
+  if chunk == NONE {
+    return NONE
+  }
+  if std::len(chunk) == 0 {
+    return [0, chunk]
+  }
+  return [1, chunk]
+}
+
+@marked
+@flee
+func anys VTime winABS._combine_bytes(anys VTime chunks, AVInt total) {
+  if total == 0 {
+    return std::bytes("")
+  }
+  VTime buffer = memory::malloc(total)
+  if buffer == NONE {
+    return NONE
+  }
+  AVInt offset = 0
+  pick (chunks): chunk {
+    if memory::write(buffer, offset, chunk) != true {
+      return NONE
+    }
+    offset += std::len(chunk)
+  }
+  return memory::read(buffer, 0, total)
 }
 
 @marked
