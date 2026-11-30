@@ -12,6 +12,7 @@ The active documentation is deliberately split by responsibility:
 - `raw-memory.md` - implemented tracked-memory contract and runtime limits.
 - `dictionaries.md` - typed hash tables, key lookup, reserves, and protection.
 - `windows.md` - current Windows DLL, Win64 ABI, and capability contract.
+- `windows-callbacks.md` - synchronous Win32 callback runtime design.
 - `threads.md` - planned virtual-thread, station, graph, and ownership model.
 - `edge-case-generator-spec.md` - technical machine contract for generated tests.
 - `roadmap.md` - accepted and exploratory future design.

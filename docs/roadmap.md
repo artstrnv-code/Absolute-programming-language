@@ -41,7 +41,8 @@ counter and tainting effects performed under it.
     handles and pipe output handles, keyboard
     accelerators, decoded mouse-wheel input, and scoped mouse capture for drag
     handling are also available for GUI orchestration. Synchronous callback dispatch into
-    arbitrary APL functions remains.
+    APL functions remains; its runtime boundary is specified in
+    `docs/windows-callbacks.md`.
 5. After Windows, add a Linux compilation target and system library.
 6. Improve compiler speed and generated-code performance against measured
    workloads, then remove the Rust bridge from the build and runtime path.
