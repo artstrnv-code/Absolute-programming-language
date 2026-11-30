@@ -144,6 +144,74 @@ class ControlConfig {
   }
 }
 
+# An anonymous byte pipe with explicit ownership of each Win32 HANDLE.
+class Pipe {
+  List reader = []
+  List writer = []
+
+  func anys VTime __init__() {
+    return true
+  }
+
+  func AVBool open(AVBool inheritable) {
+    if (std::len(self.reader) != 0) or (std::len(self.writer) != 0) {
+      return false
+    }
+    VTime ends = winABS._open_pipe(inheritable)
+    if ends == NONE {
+      return false
+    }
+    self.reader = ends[0]
+    self.writer = ends[1]
+    return true
+  }
+
+  func anys VTime write(AVBytes data) {
+    if std::len(self.writer) == 0 {
+      return NONE
+    }
+    return winABS._pipe_write(self.writer, data)
+  }
+
+  func anys VTime read(AVInt capacity) {
+    if std::len(self.reader) == 0 {
+      return NONE
+    }
+    return winABS._pipe_read(self.reader, capacity)
+  }
+
+  func AVBool close_writer() {
+    if std::len(self.writer) == 0 {
+      return true
+    }
+    if kernel32::CloseHandle(self.writer) != true {
+      return false
+    }
+    windows::retire(self.writer)
+    self.writer = []
+    return true
+  }
+
+  func AVBool close_reader() {
+    if std::len(self.reader) == 0 {
+      return true
+    }
+    if kernel32::CloseHandle(self.reader) != true {
+      return false
+    }
+    windows::retire(self.reader)
+    self.reader = []
+    return true
+  }
+
+  func AVBool close() {
+    if self.close_writer() != true {
+      return false
+    }
+    return self.close_reader()
+  }
+}
+
 # Owns both handles returned by CreateProcessW. Close explicitly after waiting.
 class ProcessHandle {
   List process = []
@@ -436,6 +504,76 @@ func anys VTime winABS._read_unsigned(anys VTime pointer, AVInt offset, AVInt wi
     index += 1
   }
   return value
+}
+
+@marked
+@flee
+func anys VTime winABS._open_pipe(AVBool inheritable) {
+  VTime read_slot = memory::malloc(8)
+  VTime write_slot = memory::malloc(8)
+  VTime attributes = 0
+  if (read_slot == NONE) or (write_slot == NONE) {
+    return NONE
+  }
+  if inheritable {
+    attributes = memory::malloc(24)
+    if attributes == NONE {
+      return NONE
+    }
+    if (memory::write_le(attributes, 0, 24, 4) != true) or (memory::write_le(attributes, 16, 1, 4) != true) {
+      return NONE
+    }
+  }
+  if kernel32::CreatePipe(read_slot, write_slot, attributes, 0) != true {
+    return NONE
+  }
+  VTime reader = windows::adopt_handle(winABS._read_unsigned(read_slot, 0, 8))
+  VTime writer = windows::adopt_handle(winABS._read_unsigned(write_slot, 0, 8))
+  return [reader, writer]
+}
+
+@marked
+@flee
+func anys VTime winABS._pipe_write(anys VTime writer, AVBytes data) {
+  AVInt length = std::len(data)
+  if length == 0 {
+    return 0
+  }
+  if length > 4294967295 {
+    return NONE
+  }
+  VTime buffer = memory::malloc(length)
+  VTime count = memory::malloc(4)
+  if (buffer == NONE) or (count == NONE) {
+    return NONE
+  }
+  if memory::write(buffer, 0, data) != true {
+    return NONE
+  }
+  if kernel32::WriteFile(writer, buffer, length, count, 0) != true {
+    return NONE
+  }
+  return winABS._read_unsigned(count, 0, 4)
+}
+
+@marked
+@flee
+func anys VTime winABS._pipe_read(anys VTime reader, AVInt capacity) {
+  if (capacity <= 0) or (capacity > 1048576) {
+    return NONE
+  }
+  VTime buffer = memory::malloc(capacity)
+  VTime count = memory::malloc(4)
+  if (buffer == NONE) or (count == NONE) {
+    return NONE
+  }
+  if kernel32::ReadFile(reader, buffer, capacity, count, 0) != true {
+    if kernel32::GetLastError() == windows.ERROR_BROKEN_PIPE {
+      return std::bytes("")
+    }
+    return NONE
+  }
+  return memory::read(buffer, 0, winABS._read_unsigned(count, 0, 4))
 }
 
 @marked

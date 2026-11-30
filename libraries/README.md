@@ -34,6 +34,10 @@ Current modules:
   `wait(milliseconds)`, `exit_code()`, and `close()`; the last method closes
   both Win32 handles and retires their APL capabilities. Its editable
   `directory`, `creation_flags`, and `inherit_handles` fields configure launch.
+  `Pipe` owns an anonymous Win32 byte pipe. `open(inheritable)` creates its
+  endpoints; `write(bytes)` and `read(capacity)` use synchronous Win32 I/O;
+  `close_writer()`, `close_reader()`, and `close()` release both the OS handles
+  and their APL capabilities.
 
 `.aplmod` files are generated artifacts. Build them with:
 

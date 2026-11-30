@@ -592,6 +592,15 @@ fit the child process. `creation_flags` must fit an unsigned 32-bit value.
 See [windows_process_handle.apl](../examples/windows_process_handle.apl)
 for a complete executable example.
 
+`Pipe` wraps an anonymous byte pipe entirely in APL. Call `open(false)`, then
+`write(std::bytes(text))` and `read(capacity)`; reads return bytes. A read can
+block until data is available. Close the writer to signal end of input; after
+the buffered data is consumed, `read` returns empty bytes. `close_writer()`,
+`close_reader()`, and `close()` release each Win32 HANDLE and retire its APL
+capability. `close()` can be called again. A single read is limited to 1 MiB
+and invalid capacities return `NONE`. See
+[windows_pipe.apl](../examples/windows_pipe.apl) for a runnable example.
+
 - `winABS::wide_ptr(text)` - caller-scoped NUL-terminated UTF-16 pointer, or
   `NONE` if its temporary buffer cannot be allocated or written;
 - `winABS::create_surface(title, width, height)` - a bootstrap top-level
