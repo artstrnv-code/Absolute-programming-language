@@ -1808,6 +1808,9 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     *limit
                 } else {
                     let value = self.eval_expression(limit)?;
+                    if value.effective_protection() != ProtectionLevel::Av {
+                        return Err(RuntimeError::Message("secret-dependent control flow denied".to_owned()));
+                    }
                     let RuntimeData::Int(limit) = value.data else {
                         return Err(RuntimeError::Message(
                             "while limit must evaluate to Int".to_owned(),
@@ -1888,6 +1891,9 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 default_body,
             } => {
                 let value = self.eval_expression(value)?;
+                if value.effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("secret-dependent control flow denied".to_owned()));
+                }
                 for (patterns, body) in cases {
                     let mut matched = false;
                     for pattern in patterns {
@@ -4055,14 +4061,14 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
     }
 
     fn eval_bool(&mut self, expression: &CompiledExpression) -> Result<bool, RuntimeError> {
-        match self.eval_expression(expression)?.data {
-            RuntimeData::Bool(value) => Ok(value),
-            RuntimeData::None => Ok(false),
-            _ => Err(RuntimeError::Message("condition is not Bool".to_owned())),
-        }
+        let value = self.eval_expression(expression)?;
+        self.runtime_bool(value)
     }
 
     fn runtime_bool(&self, value: RuntimeValue) -> Result<bool, RuntimeError> {
+        if value.effective_protection() != ProtectionLevel::Av {
+            return Err(RuntimeError::Message("secret-dependent control flow denied".to_owned()));
+        }
         match value.data {
             RuntimeData::Bool(value) => Ok(value),
             RuntimeData::None => Ok(false),
@@ -4174,6 +4180,9 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
 
     fn pick_items(&self, value: RuntimeValue) -> Result<Vec<RuntimeValue>, RuntimeError> {
         let protection = value.effective_protection();
+        if protection != ProtectionLevel::Av {
+            return Err(RuntimeError::Message("secret-dependent control flow denied".to_owned()));
+        }
         match value.data {
             RuntimeData::List(values) => Ok(values.as_ref().clone()),
             RuntimeData::Str(value) => Ok(value

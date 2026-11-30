@@ -3737,14 +3737,11 @@ pub unsafe extern "C" fn apl_rt_branch_false(context_ptr: *mut NativeContext) ->
         Err(_) => return -1,
     };
     match context.pop() {
-        Ok(Value {
-            data: Data::Bool(true),
-            ..
-        }) => 0,
-        Ok(Value {
-            data: Data::Bool(false) | Data::None,
-            ..
-        }) => 1,
+        Ok(value) if value.effective_protection() != Protection::Av => {
+            context.fail("secret-dependent control flow denied")
+        }
+        Ok(Value { data: Data::Bool(true), .. }) => 0,
+        Ok(Value { data: Data::Bool(false) | Data::None, .. }) => 1,
         Ok(_) => context.fail("condition is not Bool"),
         Err(error) => context.fail(error),
     }
@@ -3801,6 +3798,9 @@ pub unsafe extern "C" fn apl_rt_loop_enter(
 pub unsafe extern "C" fn apl_rt_loop_enter_dynamic(context: *mut NativeContext, id: i64) -> i32 {
     operation(context, |context| {
         let value = context.pop()?;
+        if value.effective_protection() != Protection::Av {
+            return Err("secret-dependent control flow denied".to_owned());
+        }
         let Data::Int(limit) = value.data else {
             return Err("while limit must evaluate to Int".to_owned());
         };
@@ -3857,6 +3857,9 @@ pub unsafe extern "C" fn apl_rt_pick_enter(context: *mut NativeContext, id: i64)
     operation(context, |context| {
         let value = context.pop()?;
         let protection = value.effective_protection();
+        if protection != Protection::Av {
+            return Err("secret-dependent control flow denied".to_owned());
+        }
         let items = match value.data {
             Data::List(values) => values.as_ref().clone(),
             Data::Str(value) => value

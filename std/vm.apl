@@ -2115,6 +2115,11 @@ func anys VTime vm.exec_instruction(anys VTime instruction, anys VTime env, anys
       return vm.state_from_expr(condition_state)
     }
 
+    if vm.kind_is_public(get(condition_state, 3)) != true {
+      add(output, "secret-dependent control flow denied")
+      return [vm.FLOW_FAIL, env, output]
+    }
+
     if get(condition_state, 0) {
       VTime state = vm.run_ir_state(get(instruction, 2), vm.env_begin_scope(env), output, functions)
       return vm.state_end_scope(state)
@@ -2132,6 +2137,11 @@ func anys VTime vm.exec_instruction(anys VTime instruction, anys VTime env, anys
 
     if vm.expr_is_ok(limit_state) != true {
       return vm.state_from_expr(limit_state)
+    }
+
+    if vm.kind_is_public(get(limit_state, 3)) != true {
+      add(output, "secret-dependent control flow denied")
+      return [vm.FLOW_FAIL, env, output]
     }
 
     VTime limit = get(limit_state, 0)
@@ -2157,6 +2167,11 @@ func anys VTime vm.exec_instruction(anys VTime instruction, anys VTime env, anys
 
       if vm.expr_is_ok(condition_state) != true {
         return vm.state_from_expr(condition_state)
+      }
+
+      if vm.kind_is_public(get(condition_state, 3)) != true {
+        add(output, "secret-dependent control flow denied")
+        return [vm.FLOW_FAIL, env, output]
       }
 
       if get(condition_state, 0) != true {
@@ -2206,6 +2221,11 @@ func anys VTime vm.exec_instruction(anys VTime instruction, anys VTime env, anys
       return vm.state_from_expr(value_state)
     }
 
+    if vm.kind_is_public(get(value_state, 3)) != true {
+      add(output, "secret-dependent control flow denied")
+      return [vm.FLOW_FAIL, env, output]
+    }
+
     VTime value = get(value_state, 0)
     pick(get(instruction, 2)): case_entry {
       VTime matched = false
@@ -2217,6 +2237,11 @@ func anys VTime vm.exec_instruction(anys VTime instruction, anys VTime env, anys
           return vm.state_from_expr(start_state)
         }
 
+        if vm.kind_is_public(get(start_state, 3)) != true {
+          add(output, "secret-dependent control flow denied")
+          return [vm.FLOW_FAIL, env, output]
+        }
+
         if get(pattern, 0) == parser.MATCH_VALUE {
           matched = value == get(start_state, 0)
         } else {
@@ -2226,6 +2251,10 @@ func anys VTime vm.exec_instruction(anys VTime instruction, anys VTime env, anys
             output = get(end_state, 2)
             if vm.expr_is_ok(end_state) != true {
               return vm.state_from_expr(end_state)
+            }
+            if vm.kind_is_public(get(end_state, 3)) != true {
+              add(output, "secret-dependent control flow denied")
+              return [vm.FLOW_FAIL, env, output]
             }
             matched = value <= get(end_state, 0)
           }
@@ -2253,6 +2282,11 @@ func anys VTime vm.exec_instruction(anys VTime instruction, anys VTime env, anys
 
     if vm.expr_is_ok(value_state) != true {
       return vm.state_from_expr(value_state)
+    }
+
+    if vm.kind_is_public(get(value_state, 3)) != true {
+      add(output, "secret-dependent control flow denied")
+      return [vm.FLOW_FAIL, env, output]
     }
 
     VTime items = get(value_state, 0)

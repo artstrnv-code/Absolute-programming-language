@@ -1322,6 +1322,9 @@ impl Checker {
 
     fn check_while(&mut self, while_statement: &WhileStatement) -> Result<(), CheckError> {
         let limit = self.check_expression(&while_statement.limit)?;
+        if limit.protection != ProtectionLevel::Av {
+            return Err(CheckError::SecretExpressionDenied("while limit".to_owned()));
+        }
         if !matches!(
             limit.value_type,
             DynamicType::Value(ValueType::Int) | DynamicType::VTime
@@ -1352,7 +1355,10 @@ impl Checker {
     }
 
     fn check_match(&mut self, match_statement: &MatchStatement) -> Result<(), CheckError> {
-        self.check_expression(&match_statement.value)?;
+        let value_info = self.check_expression(&match_statement.value)?;
+        if value_info.protection != ProtectionLevel::Av {
+            return Err(CheckError::SecretExpressionDenied("match value".to_owned()));
+        }
         let mut previous_patterns: Vec<&MatchPattern> = Vec::new();
         for case in &match_statement.cases {
             for pattern in &case.patterns {
@@ -1370,23 +1376,29 @@ impl Checker {
                 previous_patterns.push(pattern);
                 match pattern {
                     MatchPattern::Value(value) => {
-                        self.check_binary_expression(
+                        let comparison = self.check_binary_expression(
                             &match_statement.value,
                             BinaryOperator::Equal,
                             value,
                         )?;
+                        if comparison.protection != ProtectionLevel::Av {
+                            return Err(CheckError::SecretExpressionDenied("match pattern".to_owned()));
+                        }
                     }
                     MatchPattern::InclusiveRange { start, end } => {
-                        self.check_binary_expression(
+                        let lower = self.check_binary_expression(
                             &match_statement.value,
                             BinaryOperator::GreaterEqual,
                             start,
                         )?;
-                        self.check_binary_expression(
+                        let upper = self.check_binary_expression(
                             &match_statement.value,
                             BinaryOperator::LessEqual,
                             end,
                         )?;
+                        if lower.protection != ProtectionLevel::Av || upper.protection != ProtectionLevel::Av {
+                            return Err(CheckError::SecretExpressionDenied("match pattern".to_owned()));
+                        }
                     }
                 }
             }
@@ -1409,6 +1421,9 @@ impl Checker {
             ));
         }
         let value_info = self.check_expression(&pick_statement.value)?;
+        if value_info.protection != ProtectionLevel::Av {
+            return Err(CheckError::SecretExpressionDenied("pick source".to_owned()));
+        }
         if !matches!(
             value_info.value_type,
             DynamicType::Value(ValueType::Str | ValueType::Bytes | ValueType::List)
@@ -1429,6 +1444,9 @@ impl Checker {
 
     fn require_bool(&mut self, expression: &Expression) -> Result<(), CheckError> {
         let actual = self.check_expression(expression)?;
+        if actual.protection != ProtectionLevel::Av {
+            return Err(CheckError::SecretExpressionDenied("condition".to_owned()));
+        }
         if matches!(
             actual.value_type,
             DynamicType::Value(ValueType::Bool) | DynamicType::VTime

@@ -219,6 +219,11 @@ match count {
 Duplicate values, empty numeric ranges, and overlapping numeric ranges are
 compile errors because they would make all or part of a later pattern
 unreachable.
+Conditions in `if` and `while`, the `while` limit, `match` subjects and
+patterns, and the source of `pick` must be public. Otherwise, a program could
+reveal a secret by choosing whether to print, return, or repeat. Known secret
+expressions fail during checking; an `anys` value with a secret runtime value
+fails before control transfers in both portable and native execution.
 Postfix `value++` and `value--` are equivalent to `value += 1` and
 `value -= 1`.
 

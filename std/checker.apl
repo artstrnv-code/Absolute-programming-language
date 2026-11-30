@@ -4017,6 +4017,11 @@ func anys VTime checker.validate_statement(anys VTime node, anys VTime names, an
       return condition_type_state
     }
 
+    VTime public_condition = checker.validate_public_expression(get(node, 1), names, "if condition")
+    if get(public_condition, 0) != checker.STATUS_OK {
+      return public_condition
+    }
+
     VTime body_state = checker.validate_block(get(node, 2), names[:], false, in_function, loop_depth)
 
     if get(body_state, 0) != checker.STATUS_OK {
@@ -4046,6 +4051,11 @@ func anys VTime checker.validate_statement(anys VTime node, anys VTime names, an
       return checker.type_mismatch(names, "while limit", "Int", limit_type)
     }
 
+    VTime public_limit = checker.validate_public_expression(limit_expression, names, "while limit")
+    if get(public_limit, 0) != checker.STATUS_OK {
+      return public_limit
+    }
+
     VTime literal_limit = checker.expr_int_literal(limit_expression)
     if literal_limit != NONE {
       if literal_limit < -1 {
@@ -4063,6 +4073,11 @@ func anys VTime checker.validate_statement(anys VTime node, anys VTime names, an
 
     if get(condition_type_state, 0) != checker.STATUS_OK {
       return condition_type_state
+    }
+
+    VTime public_condition = checker.validate_public_expression(get(node, 1), names, "while condition")
+    if get(public_condition, 0) != checker.STATUS_OK {
+      return public_condition
     }
 
     VTime body_state = checker.validate_block(get(node, 3), names[:], false, in_function, loop_depth + 1)
@@ -4091,6 +4106,11 @@ func anys VTime checker.validate_statement(anys VTime node, anys VTime names, an
       return value_state
     }
 
+    VTime public_value = checker.validate_public_expression(value, names, "match value")
+    if get(public_value, 0) != checker.STATUS_OK {
+      return public_value
+    }
+
     VTime previous_patterns = []
     pick(get(node, 2)): case_entry {
       pick(get(case_entry, 0)): pattern {
@@ -4112,6 +4132,10 @@ func anys VTime checker.validate_statement(anys VTime node, anys VTime names, an
           if get(comparison_state, 0) != checker.STATUS_OK {
             return comparison_state
           }
+          VTime public_pattern = checker.validate_public_expression(get(pattern, 1), names, "match pattern")
+          if get(public_pattern, 0) != checker.STATUS_OK {
+            return public_pattern
+          }
         } else if pattern_kind == parser.MATCH_RANGE {
           VTime lower_state = checker.validate_expr([parser.EXPR_BINARY, ">=", value, get(pattern, 1)], names)
           if get(lower_state, 0) != checker.STATUS_OK {
@@ -4120,6 +4144,14 @@ func anys VTime checker.validate_statement(anys VTime node, anys VTime names, an
           VTime upper_state = checker.validate_expr([parser.EXPR_BINARY, "<=", value, get(pattern, 2)], names)
           if get(upper_state, 0) != checker.STATUS_OK {
             return upper_state
+          }
+          VTime public_start = checker.validate_public_expression(get(pattern, 1), names, "match pattern")
+          if get(public_start, 0) != checker.STATUS_OK {
+            return public_start
+          }
+          VTime public_end = checker.validate_public_expression(get(pattern, 2), names, "match pattern")
+          if get(public_end, 0) != checker.STATUS_OK {
+            return public_end
           }
         } else {
           return checker.fail(names, "invalid match pattern")
@@ -4157,6 +4189,11 @@ func anys VTime checker.validate_statement(anys VTime node, anys VTime names, an
 
     if get(value_type_state, 0) != checker.STATUS_OK {
       return value_type_state
+    }
+
+    VTime public_value = checker.validate_public_expression(get(node, 1), names, "pick source")
+    if get(public_value, 0) != checker.STATUS_OK {
+      return public_value
     }
 
     VTime item_name = get(node, 2)
