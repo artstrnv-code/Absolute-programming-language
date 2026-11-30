@@ -2427,6 +2427,10 @@ mod tests {
             }
         "#;
         assert!(compile_linked_artifact(bare).is_err());
+
+        let missing_main_prefix = "AVInt main() {\n  return 0\n}";
+        let error = compile_linked_artifact(missing_main_prefix).unwrap_err();
+        assert!(format!("{error:?}").contains("std:: prefix required for main"));
     }
 
     #[test]

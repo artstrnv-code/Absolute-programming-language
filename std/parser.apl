@@ -1442,6 +1442,12 @@ func anys VTime parser.parse_statement(anys VTime tokens, anys VTime index) {
       main_name = "std::main"
     }
 
+    if main_name == "main" {
+      if parser.is_symbol_token(get(tokens, get(qualified_main, 1)), "(") {
+        return parser.error(tokens, "std:: prefix required for main (or use `using namespace std`)", index + 1)
+      }
+    }
+
     if main_name == "std::main" {
       VTime params_open_index = get(qualified_main, 1)
 

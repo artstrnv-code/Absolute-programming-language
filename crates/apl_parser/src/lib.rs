@@ -641,13 +641,12 @@ impl Parser<'_> {
                 self.tokens.get(self.cursor + 5),
                 Some(Token::Symbol(Symbol::LeftParen))
             );
-        let opened = self.std_namespace_open
-            && matches!(self.tokens.get(self.cursor + 1), Some(Token::Ident(value)) if value == "main")
+        let unqualified = matches!(self.tokens.get(self.cursor + 1), Some(Token::Ident(value)) if value == "main")
             && matches!(
                 self.tokens.get(self.cursor + 2),
                 Some(Token::Symbol(Symbol::LeftParen))
             );
-        qualified || opened
+        qualified || unqualified
     }
 
     fn parse_main(&mut self) -> Result<FunctionDecl, ParseError> {
@@ -657,7 +656,9 @@ impl Parser<'_> {
             name = "std::main".to_owned();
         }
         if name != "std::main" {
-            return Err(self.error_at_previous("executable entry must be `AVInt std::main()`"));
+            return Err(self.error_at_previous(
+                "std:: prefix required for main (or use `using namespace std`)",
+            ));
         }
         self.expect_symbol(Symbol::LeftParen)?;
         self.expect_symbol(Symbol::RightParen)?;
@@ -3157,6 +3158,7 @@ touch(42)"#,
             &unqualified.statements[1],
             Statement::FunctionDecl(function) if function.name == "std::main"
         ));
-        assert!(parse_program("AVInt main() {\n  return 0\n}").is_err());
+        let error = parse_program("AVInt main() {\n  return 0\n}").unwrap_err();
+        assert!(error.message.contains("std:: prefix required for main"));
     }
 }
