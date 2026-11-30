@@ -586,6 +586,8 @@ writable UTF-16 buffer because `CreateProcessW` may modify it. `wait` returns
 the Win32 wait status; `exit_code` can return `259` while the process is still
 running, so wait before treating it as a final status. `close` closes both OS
 handles and retires their APL capabilities; it is safe to call again.
+See [windows_process_handle.apl](../examples/windows_process_handle.apl)
+for a complete executable example.
 
 - `winABS::wide_ptr(text)` - caller-scoped NUL-terminated UTF-16 pointer, or
   `NONE` if its temporary buffer cannot be allocated or written;
