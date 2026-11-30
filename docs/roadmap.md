@@ -38,7 +38,8 @@ counter and tainting effects performed under it.
     owned window timers, control enablement, client invalidation, client-size
     queries, minimum-size constraints, batched backbuffer drawing for text,
     lines, rectangles, ellipses, and polygons, APL-owned `CreateProcessW`
-    handles and pipe output handles, keyboard
+    handles and anonymous stdin/stdout/stderr pipes with an explicit inherited
+    handle list, keyboard
     accelerators, decoded mouse-wheel input, and scoped mouse capture for drag
     handling are also available for GUI orchestration. Synchronous callback dispatch into
     APL functions remains; its runtime boundary is specified in

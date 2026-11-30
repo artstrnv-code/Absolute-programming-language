@@ -658,6 +658,26 @@ fn winabs_pipe_writes_reads_eof_and_closes_in_portable_and_native_modes() {
 }
 
 #[test]
+fn apl_process_pipes_limit_inheritance_and_round_trip_all_standard_streams() {
+    let project = TestProject::new();
+    project.build_module();
+    let source = project.write_program("windows_process_piped.apl", include_str!("../../../examples/windows_process_piped.apl"));
+    let portable = run_bounded(apl().current_dir(&project.root).arg("run").arg(&source));
+    assert!(portable.status.success(), "{}", String::from_utf8_lossy(&portable.stderr));
+    let expected = format!("{}true", "true\n".repeat(8));
+    assert_eq!(String::from_utf8(portable.stdout).unwrap(), expected);
+
+    let package = project.path("native_process_piped");
+    let target = project.path("t");
+    let compiled = apl().current_dir(&project.root).arg("compile-native").arg(&source).arg(&package)
+        .env("CARGO_TARGET_DIR", &target).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let native = run_bounded(&mut Command::new(target.join("debug/windows_process_piped_compiled_native.exe")));
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(String::from_utf8(native.stdout).unwrap(), expected);
+}
+
+#[test]
 fn win32_process_launch_wait_and_cleanup_use_apl_owned_handles() {
     let project = TestProject::new();
     project.build_module();

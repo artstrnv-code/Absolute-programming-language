@@ -2,4 +2,4 @@ format = 1
 name = "winABS"
 namespace = "winABS"
 description = "Ergonomic Windows helpers built on explicit low-level imports."
-dependencies = ["windows", "raw_memory", "classes"]
+dependencies = ["windows", "raw_memory", "classes", "bitops"]

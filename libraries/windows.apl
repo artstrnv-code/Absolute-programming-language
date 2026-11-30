@@ -48,6 +48,10 @@ AVInt windows.WAIT_OBJECT_0 = 0
 AVInt windows.WAIT_TIMEOUT = 258
 AVInt windows.WAIT_FAILED = 4294967295
 AVInt windows.ERROR_BROKEN_PIPE = 109
+AVInt windows.HANDLE_FLAG_INHERIT = 1
+AVInt windows.STARTF_USESTDHANDLES = 256
+AVInt windows.EXTENDED_STARTUPINFO_PRESENT = 524288
+AVInt windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 131074
 AVInt windows.QS_ALLINPUT = 1279
 AVInt windows.MWMO_INPUTAVAILABLE = 4
 
@@ -260,9 +264,13 @@ DLLfunc Ptr kernel32::GetModuleHandleW(Ptr module_name)
 DLLfunc Ptr kernel32::LoadLibraryW(Ptr file_name)
 DLLfunc Bool kernel32::FreeLibrary(Ptr module)
 DLLfunc Bool kernel32::CloseHandle(Ptr handle)
+DLLfunc Bool kernel32::SetHandleInformation(Ptr handle, U32 mask, U32 flags)
 DLLfunc Bool kernel32::CreatePipe(Ptr read_pipe, Ptr write_pipe, Ptr security_attributes, U32 size)
 DLLfunc Bool kernel32::ReadFile(Ptr handle, Ptr buffer, U32 count, Ptr bytes_read, Ptr overlapped)
 DLLfunc Bool kernel32::WriteFile(Ptr handle, Ptr buffer, U32 count, Ptr bytes_written, Ptr overlapped)
+DLLfunc Bool kernel32::InitializeProcThreadAttributeList(Ptr attributes, U32 count, U32 flags, Ptr size)
+DLLfunc Bool kernel32::UpdateProcThreadAttribute(Ptr attributes, U32 flags, U64 attribute, Ptr value, U64 size, Ptr previous, Ptr previous_size)
+DLLfunc Void kernel32::DeleteProcThreadAttributeList(Ptr attributes)
 DLLfunc Bool kernel32::CreateProcessW(Ptr application_name, Ptr command_line, Ptr process_attributes, Ptr thread_attributes, Bool inherit_handles, U32 creation_flags, Ptr environment, Ptr current_directory, Ptr startup_info, Ptr process_info)
 DLLfunc U32 kernel32::WaitForSingleObject(Ptr handle, U32 milliseconds)
 DLLfunc Bool kernel32::GetExitCodeProcess(Ptr process, Ptr exit_code)

@@ -38,6 +38,10 @@ Current modules:
   endpoints; `write(bytes)` and `read(capacity)` use synchronous Win32 I/O;
   `close_writer()`, `close_reader()`, and `close()` release both the OS handles
   and their APL capabilities.
+  `ProcessHandle.start_piped` builds three such pipes for stdin, stdout, and
+  stderr and uses a `STARTUPINFOEXW` handle list to inherit only the child's
+  three endpoints. Its `write_stdin`, `read_stdout`, `read_stderr`, and
+  `close_stdin` methods expose the parent endpoints.
 
 `.aplmod` files are generated artifacts. Build them with:
 

@@ -4,6 +4,7 @@
 include >> windows
 include >> raw_memory
 include >> classes
+include >> bitops
 
 AVInt winABS.MB_OK = 0
 AVInt winABS.MB_OKCANCEL = 1
@@ -216,6 +217,9 @@ class Pipe {
 class ProcessHandle {
   List process = []
   List thread = []
+  List stdin_writer = []
+  List stdout_reader = []
+  List stderr_reader = []
   AVInt pid = 0
   AVInt tid = 0
   AVStr directory = ""
@@ -244,6 +248,60 @@ class ProcessHandle {
     return true
   }
 
+  # Three anonymous pipes; only their child ends enter the new process.
+  func AVBool start_piped(AVStr application, AVStr command_line) {
+    if (std::len(self.process) != 0) or (std::len(self.thread) != 0) {
+      return false
+    }
+    if (self.creation_flags < 0) or (self.creation_flags > 4294967295) {
+      return false
+    }
+    VTime launched = winABS._start_piped_process(application, command_line, self.directory, self.creation_flags)
+    if launched == NONE {
+      return false
+    }
+    self.process = launched[0]
+    self.thread = launched[1]
+    self.pid = launched[2]
+    self.tid = launched[3]
+    self.stdin_writer = launched[4]
+    self.stdout_reader = launched[5]
+    self.stderr_reader = launched[6]
+    return true
+  }
+
+  func anys VTime write_stdin(AVBytes data) {
+    if std::len(self.stdin_writer) == 0 {
+      return NONE
+    }
+    return winABS._pipe_write(self.stdin_writer, data)
+  }
+
+  func AVBool close_stdin() {
+    if std::len(self.stdin_writer) == 0 {
+      return true
+    }
+    if winABS._close_os_handle(self.stdin_writer) != true {
+      return false
+    }
+    self.stdin_writer = []
+    return true
+  }
+
+  func anys VTime read_stdout(AVInt capacity) {
+    if std::len(self.stdout_reader) == 0 {
+      return NONE
+    }
+    return winABS._pipe_read(self.stdout_reader, capacity)
+  }
+
+  func anys VTime read_stderr(AVInt capacity) {
+    if std::len(self.stderr_reader) == 0 {
+      return NONE
+    }
+    return winABS._pipe_read(self.stderr_reader, capacity)
+  }
+
   func anys VTime wait(AVInt milliseconds) {
     if (std::len(self.process) == 0) or ((milliseconds < 0) or (milliseconds > 4294967295)) {
       return NONE
@@ -259,6 +317,21 @@ class ProcessHandle {
   }
 
   func AVBool close() {
+    if self.close_stdin() != true {
+      return false
+    }
+    if std::len(self.stdout_reader) != 0 {
+      if winABS._close_os_handle(self.stdout_reader) != true {
+        return false
+      }
+      self.stdout_reader = []
+    }
+    if std::len(self.stderr_reader) != 0 {
+      if winABS._close_os_handle(self.stderr_reader) != true {
+        return false
+      }
+      self.stderr_reader = []
+    }
     if std::len(self.thread) != 0 {
       if kernel32::CloseHandle(self.thread) != true {
         return false
@@ -527,9 +600,34 @@ func anys VTime winABS._open_pipe(AVBool inheritable) {
   if kernel32::CreatePipe(read_slot, write_slot, attributes, 0) != true {
     return NONE
   }
-  VTime reader = windows::adopt_handle(winABS._read_unsigned(read_slot, 0, 8))
-  VTime writer = windows::adopt_handle(winABS._read_unsigned(write_slot, 0, 8))
-  return [reader, writer]
+  AVInt raw_reader = winABS._read_unsigned(read_slot, 0, 8)
+  AVInt raw_writer = winABS._read_unsigned(write_slot, 0, 8)
+  VTime reader = windows::adopt_handle(raw_reader)
+  VTime writer = windows::adopt_handle(raw_writer)
+  return [reader, writer, raw_reader, raw_writer]
+}
+
+func AVBool winABS._close_os_handle(anys VTime handle) {
+  if kernel32::CloseHandle(handle) != true {
+    return false
+  }
+  return windows::retire(handle)
+}
+
+func AVBool winABS._close_pipe_pair(anys VTime ends) {
+  if ends == NONE {
+    return true
+  }
+  AVBool reader_closed = winABS._close_os_handle(ends[0])
+  AVBool writer_closed = winABS._close_os_handle(ends[1])
+  return (reader_closed == true) and (writer_closed == true)
+}
+
+func AVBool winABS._close_three_pipes(anys VTime stdin_pair, anys VTime stdout_pair, anys VTime stderr_pair) {
+  AVBool stdin_closed = winABS._close_pipe_pair(stdin_pair)
+  AVBool stdout_closed = winABS._close_pipe_pair(stdout_pair)
+  AVBool stderr_closed = winABS._close_pipe_pair(stderr_pair)
+  return ((stdin_closed == true) and (stdout_closed == true)) and (stderr_closed == true)
 }
 
 @marked
@@ -628,6 +726,140 @@ func anys VTime winABS._start_process(AVStr application, AVStr command_line, AVS
   AVInt pid = winABS._read_unsigned(information, 16, 4)
   AVInt tid = winABS._read_unsigned(information, 20, 4)
   return [process, thread, pid, tid]
+}
+
+# STARTUPINFOEXW on x64: STARTUPINFOW (104 bytes) followed by the attribute
+# list pointer. Its whitelist keeps unrelated inheritable handles out of the
+# child even though CreateProcessW requires bInheritHandles=true here.
+@marked
+@flee
+func anys VTime winABS._start_piped_process(AVStr application, AVStr command_line, AVStr directory, AVInt creation_flags) {
+  if command_line == "" {
+    return NONE
+  }
+  VTime input_pair = winABS._open_pipe(true)
+  if input_pair == NONE {
+    return NONE
+  }
+  VTime output_pair = winABS._open_pipe(true)
+  if output_pair == NONE {
+    winABS._close_pipe_pair(input_pair)
+    return NONE
+  }
+  VTime error_pair = winABS._open_pipe(true)
+  if error_pair == NONE {
+    winABS._close_pipe_pair(input_pair)
+    winABS._close_pipe_pair(output_pair)
+    return NONE
+  }
+
+  AVBool ready = true
+  if kernel32::SetHandleInformation(input_pair[1], windows.HANDLE_FLAG_INHERIT, 0) != true {
+    ready = false
+  }
+  if kernel32::SetHandleInformation(output_pair[0], windows.HANDLE_FLAG_INHERIT, 0) != true {
+    ready = false
+  }
+  if kernel32::SetHandleInformation(error_pair[0], windows.HANDLE_FLAG_INHERIT, 0) != true {
+    ready = false
+  }
+
+  VTime application_ptr = 0
+  VTime command_ptr = NONE
+  VTime directory_ptr = 0
+  VTime startup = NONE
+  VTime information = NONE
+  VTime size_slot = NONE
+  VTime attribute_list = NONE
+  VTime child_handles = NONE
+  AVBool attributes_initialized = false
+  if ready {
+    if application != "" {
+      application_ptr = winABS.wide_ptr(application)
+      if application_ptr == NONE {
+        ready = false
+      }
+    }
+    command_ptr = winABS.wide_ptr(command_line)
+    if command_ptr == NONE {
+      ready = false
+    }
+    if directory != "" {
+      directory_ptr = winABS.wide_ptr(directory)
+      if directory_ptr == NONE {
+        ready = false
+      }
+    }
+  }
+  if ready {
+    startup = memory::malloc(112)
+    information = memory::malloc(24)
+    size_slot = memory::malloc(8)
+    child_handles = memory::malloc(24)
+    if (((startup == NONE) or (information == NONE)) or ((size_slot == NONE) or (child_handles == NONE))) {
+      ready = false
+    }
+  }
+  if ready {
+    # The first call is expected to fail while reporting the required size.
+    kernel32::InitializeProcThreadAttributeList(0, 1, 0, size_slot)
+    AVInt attribute_size = winABS._read_unsigned(size_slot, 0, 8)
+    if (attribute_size <= 0) or (attribute_size > 65536) {
+      ready = false
+    } else {
+      attribute_list = memory::malloc(attribute_size)
+      if attribute_list == NONE {
+        ready = false
+      }
+    }
+  }
+  if ready {
+    if kernel32::InitializeProcThreadAttributeList(attribute_list, 1, 0, size_slot) != true {
+      ready = false
+    } else {
+      attributes_initialized = true
+    }
+  }
+  if ready {
+    if (((memory::write_le(child_handles, 0, input_pair[2], 8) != true) or (memory::write_le(child_handles, 8, output_pair[3], 8) != true)) or (memory::write_le(child_handles, 16, error_pair[3], 8) != true)) {
+      ready = false
+    }
+  }
+  if ready {
+    if kernel32::UpdateProcThreadAttribute(attribute_list, 0, windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, child_handles, 24, 0, 0) != true {
+      ready = false
+    }
+  }
+  if ready {
+    if (((memory::write_le(startup, 0, 112, 4) != true) or (memory::write_le(startup, 60, windows.STARTF_USESTDHANDLES, 4) != true)) or ((memory::write_le(startup, 80, input_pair[2], 8) != true) or (memory::write_le(startup, 88, output_pair[3], 8) != true))) {
+      ready = false
+    }
+    if (((memory::write_le(startup, 96, error_pair[3], 8) != true) or (memory::write_le(startup, 104, memory::where(attribute_list, 0), 8) != true))) {
+      ready = false
+    }
+  }
+  if ready {
+    VTime flags = bitops::bit_or(creation_flags, windows.EXTENDED_STARTUPINFO_PRESENT)
+    if kernel32::CreateProcessW(application_ptr, command_ptr, 0, 0, true, flags, 0, directory_ptr, startup, information) != true {
+      ready = false
+    }
+  }
+  if attributes_initialized {
+    kernel32::DeleteProcThreadAttributeList(attribute_list)
+  }
+  if ready != true {
+    winABS._close_three_pipes(input_pair, output_pair, error_pair)
+    return NONE
+  }
+
+  VTime process = windows::adopt_handle(winABS._read_unsigned(information, 0, 8))
+  VTime thread = windows::adopt_handle(winABS._read_unsigned(information, 8, 8))
+  AVInt pid = winABS._read_unsigned(information, 16, 4)
+  AVInt tid = winABS._read_unsigned(information, 20, 4)
+  winABS._close_os_handle(input_pair[0])
+  winABS._close_os_handle(output_pair[1])
+  winABS._close_os_handle(error_pair[1])
+  return [process, thread, pid, tid, input_pair[1], output_pair[0], error_pair[0]]
 }
 
 # Load a caller-owned HICON from an .ico file. Zero dimensions request the
