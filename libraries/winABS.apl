@@ -144,6 +144,65 @@ class ControlConfig {
   }
 }
 
+# Owns both handles returned by CreateProcessW. Close explicitly after waiting.
+class ProcessHandle {
+  List process = []
+  List thread = []
+  AVInt pid = 0
+  AVInt tid = 0
+
+  func anys VTime __init__() {
+    return true
+  }
+
+  func AVBool start(AVStr application, AVStr command_line) {
+    if (std::len(self.process) != 0) or (std::len(self.thread) != 0) {
+      return false
+    }
+    VTime launched = winABS._start_process(application, command_line)
+    if launched == NONE {
+      return false
+    }
+    self.process = launched[0]
+    self.thread = launched[1]
+    self.pid = launched[2]
+    self.tid = launched[3]
+    return true
+  }
+
+  func anys VTime wait(AVInt milliseconds) {
+    if (std::len(self.process) == 0) or ((milliseconds < 0) or (milliseconds > 4294967295)) {
+      return NONE
+    }
+    return kernel32::WaitForSingleObject(self.process, milliseconds)
+  }
+
+  func anys VTime exit_code() {
+    if std::len(self.process) == 0 {
+      return NONE
+    }
+    return winABS.process_exit_code(self.process)
+  }
+
+  func AVBool close() {
+    if std::len(self.thread) != 0 {
+      if kernel32::CloseHandle(self.thread) != true {
+        return false
+      }
+      windows::retire(self.thread)
+      self.thread = []
+    }
+    if std::len(self.process) != 0 {
+      if kernel32::CloseHandle(self.process) != true {
+        return false
+      }
+      windows::retire(self.process)
+      self.process = []
+    }
+    return true
+  }
+}
+
 # One compatible bitmap and memory DC for a complete frame. Open and close
 # explicitly; callers can draw several shapes before a single presentation.
 class Backbuffer {
@@ -356,6 +415,68 @@ func anys VTime winABS.wide_ptr(AVStr text) {
     return NONE
   }
   return pointer
+}
+
+func anys VTime winABS._read_unsigned(anys VTime pointer, AVInt offset, AVInt width) {
+  AVBytes encoded = memory::read(pointer, offset, width)
+  AVInt value = 0
+  AVInt factor = 1
+  AVInt index = 0
+  while (index < width) (8) {
+    value += std::int(encoded[index]) * factor
+    if index + 1 < width {
+      factor *= 256
+    }
+    index += 1
+  }
+  return value
+}
+
+@marked
+@flee
+func anys VTime winABS.process_exit_code(anys VTime process) {
+  VTime result = memory::malloc(4)
+  if result == NONE {
+    return NONE
+  }
+  if kernel32::GetExitCodeProcess(process, result) != true {
+    return NONE
+  }
+  return winABS._read_unsigned(result, 0, 4)
+}
+
+# Command line is passed as a writable UTF-16 buffer, as CreateProcessW
+# requires. An empty application name lets Windows parse argv[0] from it.
+@marked
+@flee
+func anys VTime winABS._start_process(AVStr application, AVStr command_line) {
+  if command_line == "" {
+    return NONE
+  }
+  VTime application_ptr = 0
+  if application != "" {
+    application_ptr = winABS.wide_ptr(application)
+    if application_ptr == NONE {
+      return NONE
+    }
+  }
+  VTime command_ptr = winABS.wide_ptr(command_line)
+  VTime startup = memory::malloc(104)
+  VTime information = memory::malloc(24)
+  if ((command_ptr == NONE) or (startup == NONE)) or (information == NONE) {
+    return NONE
+  }
+  if memory::write_le(startup, 0, 104, 4) != true {
+    return NONE
+  }
+  if kernel32::CreateProcessW(application_ptr, command_ptr, 0, 0, false, 0, 0, 0, startup, information) != true {
+    return NONE
+  }
+  VTime process = windows::adopt_handle(winABS._read_unsigned(information, 0, 8))
+  VTime thread = windows::adopt_handle(winABS._read_unsigned(information, 8, 8))
+  AVInt pid = winABS._read_unsigned(information, 16, 4)
+  AVInt tid = winABS._read_unsigned(information, 20, 4)
+  return [process, thread, pid, tid]
 }
 
 # Load a caller-owned HICON from an .ico file. Zero dimensions request the

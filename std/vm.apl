@@ -926,7 +926,7 @@ func anys VTime vm.is_builtin_call(anys VTime name) {
   if ((name == "windows_create_callback") or (name == "windows_next_callback")) or (name == "windows_destroy_callback") {
     return true
   }
-  if ((((name == "windows_close_library") or (name == "windows_retire_handle")) or (name == "windows_last_error")) or (name == "windows_utf16")) or (name == "windows_message_box") {
+  if (((((name == "windows_close_library") or (name == "windows_retire_handle")) or (name == "windows_adopt_handle")) or (name == "windows_last_error")) or (name == "windows_utf16")) or (name == "windows_message_box") {
     return true
   }
   if name == "windows_create_window_configured" {
@@ -1329,6 +1329,9 @@ func anys VTime vm.call_builtin(anys VTime name, anys VTime arg_exprs, anys VTim
   }
   if name == "windows_retire_handle" {
     return vm.expr_ok(std::windows_retire_handle(get(args, 0)), env, output, "AV")
+  }
+  if name == "windows_adopt_handle" {
+    return vm.expr_ok(std::windows_adopt_handle(get(args, 0)), env, output, "AV")
   }
   if name == "windows_last_error" {
     return vm.expr_ok(std::windows_last_error(), env, output, "AV")

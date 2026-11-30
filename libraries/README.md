@@ -22,7 +22,7 @@ Current modules:
 - `raw_memory.apl` - capability-gated tracked allocation, external address
   registration, indirect calls, and explicit reclamation scopes.
 - `windows.apl` - low-level, explicit Win32 DLL declarations and constants:
-  Kernel32 process/timing calls, User32 window/DC calls, and the first GDI
+  Kernel32 process, pipe, and timing calls, User32 window/DC calls, and GDI
   backbuffer primitives. It does not hide ABI shapes behind host-specific
   Rust wrappers.
 - `winABS.apl` - the ergonomic layer above `windows` and `raw_memory`:
@@ -30,6 +30,9 @@ Current modules:
   RGB values, and small compatible-DC backbuffer presentation helpers for
   solid surfaces, crosses, and rectangle batches. `Backbuffer` keeps one bitmap
   open across multiple drawing calls and presents the completed frame once.
+  `ProcessHandle` offers `start(application, command_line)`,
+  `wait(milliseconds)`, `exit_code()`, and `close()`; the last method closes
+  both Win32 handles and retires their APL capabilities.
 
 `.aplmod` files are generated artifacts. Build them with:
 

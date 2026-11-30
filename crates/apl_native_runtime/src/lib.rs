@@ -1514,6 +1514,22 @@ pub unsafe extern "C" fn apl_rt_builtin_windows_retire_handle(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_windows_adopt_handle(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 1, |context, args| {
+        if args[0].protection != Protection::Av {
+            return Err("refusing secret Windows handle adoption".to_owned());
+        }
+        let raw = native_int(&args[0], "windows::adopt_handle value")?;
+        Ok(native_descriptor(
+            context.raw_memory.register_runtime_handle(raw)?,
+        ))
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn apl_rt_builtin_windows_close_library(
     context: *mut NativeContext,
     _targets: *const *const AbiRecord,

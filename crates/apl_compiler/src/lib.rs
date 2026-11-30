@@ -2276,6 +2276,16 @@ fn native_runtime_root(source_path: &Path) -> Result<PathBuf, CompileError> {
         return Ok(path);
     }
 
+    // Development binaries live under target/{debug,release}. Their source
+    // tree is independent of the APL program's current working directory.
+    if let Some(path) = env::current_exe().ok().and_then(|exe| {
+        exe.ancestors()
+            .map(|ancestor| ancestor.join("crates/apl_native_runtime"))
+            .find(|candidate| is_runtime(candidate))
+    }) {
+        return Ok(path);
+    }
+
     let workspace = workspace_root_from_source(source_path);
     let path = workspace.join("crates/apl_native_runtime");
     if is_runtime(&path) {

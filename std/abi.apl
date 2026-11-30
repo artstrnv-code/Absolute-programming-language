@@ -46,6 +46,7 @@ add(abi.BUILTINS, "keypl")
 add(abi.BUILTINS, "reserve")
 add(abi.BUILTINS, "lock")
 add(abi.BUILTINS, "unlock")
+add(abi.BUILTINS, "windows_adopt_handle")
 
 List abi.UNARY_OPERATORS = ["-", "not", "^"]
 List abi.BINARY_OPERATORS = ["==", "!=", ">", "<", ">=", "<=", "and", "or", "+", "-", "*", "/", "**", "%"]

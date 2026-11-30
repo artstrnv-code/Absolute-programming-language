@@ -1610,6 +1610,7 @@ impl Checker {
             | "windows_call"
             | "windows_close_library"
             | "windows_retire_handle"
+            | "windows_adopt_handle"
             | "windows_last_error"
             | "windows_utf16"
             | "windows_message_box"
@@ -1686,6 +1687,7 @@ impl Checker {
                     "windows_load_library"
                     | "windows_close_library"
                     | "windows_retire_handle"
+                    | "windows_adopt_handle"
                     | "windows_utf16"
                     | "windows_show_window"
                     | "windows_destroy_window"
@@ -1817,6 +1819,7 @@ impl Checker {
                     | "windows_close_process_stdin" => ValueType::Bool,
                     "windows_get_procedure"
                     | "windows_create_callback"
+                    | "windows_adopt_handle"
                     | "windows_selection"
                     | "windows_run_process"
                     | "windows_poll_process"
@@ -2707,6 +2710,7 @@ const STANDARD_EXPORTS: &[&str] = &[
     "windows_call",
     "windows_close_library",
     "windows_retire_handle",
+    "windows_adopt_handle",
     "windows_last_error",
     "windows_utf16",
     "windows_message_box",

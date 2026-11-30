@@ -2357,6 +2357,19 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     ProtectionLevel::Av,
                 ))
             }
+            "windows_adopt_handle" => {
+                if args[0].protection != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message(
+                        "refusing secret Windows handle adoption".to_owned(),
+                    ));
+                }
+                let raw = runtime_int(&args[0], "windows::adopt_handle value")?;
+                let descriptor = self
+                    .raw_memory
+                    .register_runtime_handle(raw)
+                    .map_err(RuntimeError::Message)?;
+                Ok(runtime_descriptor(descriptor))
+            }
             "windows_close_library" => {
                 let library = runtime_int(&args[0], "windows::close_library library")?;
                 let pointers = self

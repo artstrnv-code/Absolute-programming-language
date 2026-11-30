@@ -144,7 +144,7 @@ func anys VTime verifier.builtin_arity(anys VTime name) {
   if ((((name == "windows_available") or (name == "windows_last_error")) or (name == "windows_run_message_loop")) or (name == "windows_pump_messages")) or (name == "windows_next_event") {
     return 0
   }
-  if (((((name == "windows_load_library") or (name == "windows_close_library")) or (name == "windows_retire_handle")) or (name == "windows_utf16")) or (name == "windows_show_window")) or (name == "windows_destroy_window") {
+  if ((((((name == "windows_load_library") or (name == "windows_close_library")) or (name == "windows_retire_handle")) or (name == "windows_adopt_handle")) or (name == "windows_utf16")) or (name == "windows_show_window")) or (name == "windows_destroy_window") {
     return 1
   }
   if name == "windows_call" {

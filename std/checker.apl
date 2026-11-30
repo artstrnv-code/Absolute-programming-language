@@ -20,6 +20,7 @@ add(checker.STANDARD_EXPORTS, "fs_write_bytes")
 add(checker.STANDARD_EXPORTS, "fs_exists")
 add(checker.STANDARD_EXPORTS, "fs_remove")
 add(checker.STANDARD_EXPORTS, "windows_retire_handle")
+add(checker.STANDARD_EXPORTS, "windows_adopt_handle")
 add(checker.STANDARD_EXPORTS, "windows_start_interactive_process")
 add(checker.STANDARD_EXPORTS, "windows_write_process_stdin")
 add(checker.STANDARD_EXPORTS, "windows_close_process_stdin")
@@ -934,7 +935,7 @@ func anys VTime checker.builtin_arity(anys VTime name) {
   if ((((name == "windows_available") or (name == "windows_last_error")) or (name == "windows_run_message_loop")) or (name == "windows_pump_messages")) or (name == "windows_next_event") {
     return 0
   }
-  if (((((name == "windows_load_library") or (name == "windows_close_library")) or (name == "windows_retire_handle")) or (name == "windows_utf16")) or (name == "windows_show_window")) or (name == "windows_destroy_window") {
+  if ((((((name == "windows_load_library") or (name == "windows_close_library")) or (name == "windows_retire_handle")) or (name == "windows_adopt_handle")) or (name == "windows_utf16")) or (name == "windows_show_window")) or (name == "windows_destroy_window") {
     return 1
   }
   if name == "windows_call" {
@@ -1428,6 +1429,9 @@ func anys VTime checker.call_result_type(anys VTime name, anys VTime args, anys 
     return "Bool"
   }
   if ((((((name == "windows_get_procedure") or (name == "windows_create_callback")) or (name == "windows_selection")) or (name == "windows_run_process")) or (name == "windows_poll_process")) or (name == "windows_wait_process")) or (name == "windows_terminate_process") {
+    return "List"
+  }
+  if name == "windows_adopt_handle" {
     return "List"
   }
   if (((((name == "windows_next_event") or (name == "windows_next_callback")) or (name == "windows_find_text")) or (name == "windows_open_file_dialog")) or (name == "windows_save_file_dialog")) or (name == "windows_wait_event") {
@@ -2604,6 +2608,12 @@ func anys VTime checker.validate_builtin_argument_types(anys VTime expression, a
   }
   if name == "windows_retire_handle" {
     return checker.validate_public_expression(get(args, 0), names, "windows::retire_handle")
+  }
+  if name == "windows_adopt_handle" {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Int") {
+      return checker.validate_public_expression(get(args, 0), names, "windows::adopt_handle")
+    }
+    return checker.fail(names, "windows::adopt_handle(raw) requires Int")
   }
   if name == "windows_utf16" {
     if checker.type_allows(checker.expr_type(get(args, 0), names), "Str") {
