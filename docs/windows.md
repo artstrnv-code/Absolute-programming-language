@@ -529,10 +529,19 @@ rejected before it reaches a DLL. After the owning Win32 API releases an OS
 resource, call `windows::retire(handle)` to revoke its APL capability.
 `memory::call` remains restricted to a registered executable capability.
 
+Some Win32 calls write a HANDLE into an output structure or pointer instead
+of returning it. `windows::adopt_handle(raw)` registers a nonzero handle read
+from such an output and returns an opaque, non-dereferenceable capability.
+It cannot be used with `memory::read` or `memory::write`. The caller still owns
+the OS handle: call the matching Win32 close function first, then
+`windows::retire`. `CreatePipe` and `CreateProcessW` exercise this path in
+portable and native tests.
+
 Currently declared imports cover the first practical slice:
 
 - Kernel32: process ID, errors, monotonic tick count, sleep, module handles,
-  library/handle teardown, and process exit.
+  pipe and process creation, process wait and exit status, library/handle
+  teardown, and process exit.
 - User32: `MessageBoxW`, `CreateWindowExW`, `RegisterClassExW`,
   `UnregisterClassW`, window show/update/destroy, client rectangles, enabled
   state and keyboard focus, client invalidation, text reads and updates, password-character
@@ -553,6 +562,30 @@ return value still require synchronous VM reentry.
 ## High-Level `winABS`
 
 `winABS` keeps convenience at the APL layer. It provides:
+
+```apl
+include >> winABS
+
+AVInt std::main() {
+  ProcessHandle child = ProcessHandle()
+  if child.start("", "cmd.exe /D /C exit 7") != true {
+    return 1
+  }
+  if child.wait(10000) == windows.WAIT_OBJECT_0 {
+    out child.exit_code()
+  }
+  child.close()
+  return 0
+}
+```
+
+`ProcessHandle.start(application, command_line)` stores the process and
+primary-thread handles plus `pid` and `tid`. An empty `application` lets
+Windows find the executable from the command line. The command line is a
+writable UTF-16 buffer because `CreateProcessW` may modify it. `wait` returns
+the Win32 wait status; `exit_code` can return `259` while the process is still
+running, so wait before treating it as a final status. `close` closes both OS
+handles and retires their APL capabilities; it is safe to call again.
 
 - `winABS::wide_ptr(text)` - caller-scoped NUL-terminated UTF-16 pointer, or
   `NONE` if its temporary buffer cannot be allocated or written;

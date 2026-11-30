@@ -1,15 +1,19 @@
-include >> windows
+include >> winABS
 
 AVInt std::main() {
-  if windows::available() != true {
-    out "Windows API is unavailable\n"
-    return 0
+  ProcessHandle child = ProcessHandle()
+  if child.start("", "cmd.exe /D /C exit 7") != true {
+    return(ERR=["CreateProcessW failed"][1])
   }
 
-  ProcessResult child = ProcessResult(windows::run_process("cmd.exe", ["/D", "/S", "/C", "echo APL child process"], "", ""))
-  out child.stdout
-  if child.stderr != "" {
-    out child.stderr
+  VTime wait_status = child.wait(10000)
+  if wait_status != windows.WAIT_OBJECT_0 {
+    child.close()
+    return(ERR=["process did not finish in time"][2])
   }
-  return std::int(child.exit_code)
+
+  out child.exit_code()
+  out "\n"
+  child.close()
+  return 0
 }

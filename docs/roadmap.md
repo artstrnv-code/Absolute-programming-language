@@ -37,7 +37,8 @@ counter and tainting effects performed under it.
     timer, and thread callback endpoints are capability-gated and queued;
     owned window timers, control enablement, client invalidation, client-size
     queries, minimum-size constraints, batched backbuffer drawing for text,
-    lines, rectangles, ellipses, and polygons, keyboard
+    lines, rectangles, ellipses, and polygons, APL-owned `CreateProcessW`
+    handles and pipe output handles, keyboard
     accelerators, decoded mouse-wheel input, and scoped mouse capture for drag
     handling are also available for GUI orchestration. Synchronous callback dispatch into
     arbitrary APL functions remains.
