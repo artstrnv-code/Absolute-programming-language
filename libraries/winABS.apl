@@ -150,6 +150,9 @@ class ProcessHandle {
   List thread = []
   AVInt pid = 0
   AVInt tid = 0
+  AVStr directory = ""
+  AVBool inherit_handles = false
+  AVInt creation_flags = 0
 
   func anys VTime __init__() {
     return true
@@ -159,7 +162,10 @@ class ProcessHandle {
     if (std::len(self.process) != 0) or (std::len(self.thread) != 0) {
       return false
     }
-    VTime launched = winABS._start_process(application, command_line)
+    if (self.creation_flags < 0) or (self.creation_flags > 4294967295) {
+      return false
+    }
+    VTime launched = winABS._start_process(application, command_line, self.directory, self.inherit_handles, self.creation_flags)
     if launched == NONE {
       return false
     }
@@ -449,7 +455,7 @@ func anys VTime winABS.process_exit_code(anys VTime process) {
 # requires. An empty application name lets Windows parse argv[0] from it.
 @marked
 @flee
-func anys VTime winABS._start_process(AVStr application, AVStr command_line) {
+func anys VTime winABS._start_process(AVStr application, AVStr command_line, AVStr directory, AVBool inherit_handles, AVInt creation_flags) {
   if command_line == "" {
     return NONE
   }
@@ -461,6 +467,13 @@ func anys VTime winABS._start_process(AVStr application, AVStr command_line) {
     }
   }
   VTime command_ptr = winABS.wide_ptr(command_line)
+  VTime directory_ptr = 0
+  if directory != "" {
+    directory_ptr = winABS.wide_ptr(directory)
+    if directory_ptr == NONE {
+      return NONE
+    }
+  }
   VTime startup = memory::malloc(104)
   VTime information = memory::malloc(24)
   if ((command_ptr == NONE) or (startup == NONE)) or (information == NONE) {
@@ -469,7 +482,7 @@ func anys VTime winABS._start_process(AVStr application, AVStr command_line) {
   if memory::write_le(startup, 0, 104, 4) != true {
     return NONE
   }
-  if kernel32::CreateProcessW(application_ptr, command_ptr, 0, 0, false, 0, 0, 0, startup, information) != true {
+  if kernel32::CreateProcessW(application_ptr, command_ptr, 0, 0, inherit_handles, creation_flags, 0, directory_ptr, startup, information) != true {
     return NONE
   }
   VTime process = windows::adopt_handle(winABS._read_unsigned(information, 0, 8))

@@ -32,7 +32,8 @@ Current modules:
   open across multiple drawing calls and presents the completed frame once.
   `ProcessHandle` offers `start(application, command_line)`,
   `wait(milliseconds)`, `exit_code()`, and `close()`; the last method closes
-  both Win32 handles and retires their APL capabilities.
+  both Win32 handles and retires their APL capabilities. Its editable
+  `directory`, `creation_flags`, and `inherit_handles` fields configure launch.
 
 `.aplmod` files are generated artifacts. Build them with:
 

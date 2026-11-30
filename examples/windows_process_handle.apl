@@ -2,6 +2,7 @@ include >> winABS
 
 AVInt std::main() {
   ProcessHandle child = ProcessHandle()
+  child.directory = "."
   if child.start("", "cmd.exe /D /C exit 7") != true {
     return(ERR=["CreateProcessW failed"][1])
   }

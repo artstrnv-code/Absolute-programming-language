@@ -2,6 +2,9 @@ include >> winABS
 
 AVInt std::main() {
   ProcessHandle child = ProcessHandle()
+  child.directory = "."
+  child.creation_flags = 0
+  child.inherit_handles = false
   if child.start("", "cmd.exe /D /C exit 7") != true {
     return 1
   }
