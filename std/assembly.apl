@@ -426,12 +426,89 @@ func anys VTime assembly.emit_instruction(anys VTime instruction, anys VTime ind
   return state
 }
 
+func anys VTime assembly.emit_public_int_literal_update(anys VTime state, anys VTime instruction, anys VTime assignment, anys VTime index, anys VTime tag, anys VTime target, anys VTime epilogue) {
+  VTime name = assembly.pool_label(get(assignment, 1))
+  VTime literal = assembly.pool_label(get(instruction, 1))
+  VTime slow = join([".Lapl_int_slow_", tag, "_", str(index)], "")
+  VTime done = join([".Lapl_int_done_", tag, "_", str(index)], "")
+  VTime operation = "add"
+  if get(assignment, 2) == 2 {
+    operation = "sub"
+  }
+  state = assembly.emit(state, join([
+    "  mov ", assembly.argument_register(target, 0), ", r12\n",
+    "  lea ", assembly.argument_register(target, 1), ", [rip + ", name, "]\n",
+    "  lea ", assembly.argument_register(target, 2), ", [rip + ", literal, "]\n",
+    "  call apl_rt_public_int_literal_slot\n",
+    "  test rax, rax\n",
+    "  je ", slow, "\n",
+    "  mov r10, qword ptr [rax]\n",
+    "  mov r11, qword ptr [rip + ", literal, " + 16]\n",
+    "  ", operation, " r10, r11\n",
+    "  jo ", slow, "\n",
+    "  mov qword ptr [rax], r10\n",
+    "  jmp ", done, "\n",
+    slow, ":\n"
+  ], ""))
+  state = assembly.emit_checked(state, target, "apl_rt_push_const", [assembly.arg_pointer(literal)], epilogue)
+  state = assembly.emit_checked(state, target, "apl_rt_assign", [assembly.arg_pointer(name), assembly.arg_immediate(get(assignment, 2))], epilogue)
+  return assembly.emit(state, join([done, ":\n"], ""))
+}
+
+func anys VTime assembly.emit_public_int_compare_branch(anys VTime state, anys VTime left, anys VTime right, anys VTime binary, anys VTime branch, anys VTime index, anys VTime tag, anys VTime target, anys VTime epilogue) {
+  VTime left_name = assembly.pool_label(get(left, 1))
+  VTime right_name = assembly.pool_label(get(right, 1))
+  VTime branch_label = assembly.block_label(tag, get(branch, 1))
+  VTime slow = join([".Lapl_cmp_slow_", tag, "_", str(index)], "")
+  VTime done = join([".Lapl_cmp_done_", tag, "_", str(index)], "")
+  state = assembly.emit(state, join([
+    assembly.call_prefix(target, "apl_rt_public_int_compare_names", [
+      assembly.arg_pointer(left_name),
+      assembly.arg_pointer(right_name),
+      assembly.arg_immediate(get(binary, 1))
+    ]),
+    "  test eax, eax\n",
+    "  js ", slow, "\n",
+    "  jne ", branch_label, "\n",
+    "  jmp ", done, "\n",
+    slow, ":\n"
+  ], ""))
+  state = assembly.emit_checked(state, target, "apl_rt_load", [assembly.arg_pointer(left_name)], epilogue)
+  state = assembly.emit_checked(state, target, "apl_rt_load", [assembly.arg_pointer(right_name)], epilogue)
+  state = assembly.emit_checked(state, target, "apl_rt_binary", [assembly.arg_immediate(get(binary, 1))], epilogue)
+  state = assembly.emit(state, assembly.branch_call(target, "apl_rt_branch_false", [], branch_label, epilogue))
+  return assembly.emit(state, join([done, ":\n"], ""))
+}
+
 func anys VTime assembly.emit_code(anys VTime code, anys VTime tag, anys VTime target, anys VTime epilogue, anys VTime state) {
+  VTime public_int_names = []
+  pick(code): candidate {
+    if get(candidate, 0) == abi.OP_DECLARE {
+      if get(candidate, 1) == 0 {
+        add(public_int_names, get(candidate, 2))
+      }
+    }
+  }
   VTime index = 0
 
   while (index < len(code)) (-1) {
     VTime instruction = get(code, index)
     VTime opcode = get(instruction, 0)
+
+    if (opcode == abi.OP_LOAD) and (index + 3 < len(code)) {
+      VTime right = get(code, index + 1)
+      VTime binary = get(code, index + 2)
+      VTime branch = get(code, index + 3)
+      if (get(right, 0) == abi.OP_LOAD) and (get(binary, 0) == abi.OP_BINARY) {
+        if (get(branch, 0) == abi.OP_JUMP_IF_FALSE) and (get(binary, 1) <= 5) {
+          if (parser.includes_value(public_int_names, get(instruction, 1))) and (parser.includes_value(public_int_names, get(right, 1))) {
+            state = assembly.emit_public_int_compare_branch(state, instruction, right, binary, branch, index, tag, target, epilogue)
+            index += 4
+            continue
+          }
+        }
+      }
+    }
 
     if (opcode == abi.OP_LOAD) and (index + 2 < len(code)) {
       VTime right = get(code, index + 1)
@@ -475,6 +552,15 @@ func anys VTime assembly.emit_code(anys VTime code, anys VTime tag, anys VTime t
 
     if (opcode == abi.OP_CONST) and (index + 1 < len(code)) {
       VTime binary = get(code, index + 1)
+      if get(binary, 0) == abi.OP_ASSIGN {
+        if (get(binary, 2) == 1) or (get(binary, 2) == 2) {
+          if parser.includes_value(public_int_names, get(binary, 1)) {
+            state = assembly.emit_public_int_literal_update(state, instruction, binary, index, tag, target, epilogue)
+            index += 2
+            continue
+          }
+        }
+      }
       if get(binary, 0) == abi.OP_BINARY {
         state = assembly.emit_checked(state, target, "apl_rt_binary_const", [
           assembly.arg_pointer(assembly.pool_label(get(instruction, 1))),

@@ -38,6 +38,7 @@ $requiredFiles = @(
     "README.md",
     "LICENSE",
     "examples\package_smoke.apl",
+    "examples\native_int_loop.apl",
     "docs\installation.md",
     "compiler\std\bootstrap.apl",
     "compiler\std\lexer.apl",
@@ -237,6 +238,26 @@ if ($NativeSmoke) {
         $releaseOutput = (& $releaseExecutable 2>&1 | Out-String).Trim()
         if ($LASTEXITCODE -ne 0 -or $releaseOutput -ne "hello world") {
             throw "Release smoke executable returned unexpected output: '$releaseOutput'"
+        }
+
+        $typedExample = Join-Path $package "examples\native_int_loop.apl"
+        $typedDirectory = Join-Path $smokeDirectory "typed"
+        Push-Location $package
+        try {
+            & $cli compile-native-release $typedExample $typedDirectory
+            if ($LASTEXITCODE -ne 0) {
+                throw "Packaged APL CLI failed to compile the typed native smoke executable."
+            }
+        } finally {
+            Pop-Location
+        }
+        $typedExecutable = Join-Path $typedDirectory "target\release\native_int_loop_compiled_native.exe"
+        if (-not (Test-Path -LiteralPath $typedExecutable -PathType Leaf)) {
+            throw "Typed smoke executable was not produced at '$typedExecutable'."
+        }
+        $typedOutput = (& $typedExecutable 2>&1 | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or $typedOutput -ne "2000000") {
+            throw "Typed smoke executable returned unexpected output: '$typedOutput'"
         }
     } finally {
         if ($null -eq $previousNativeRuntimeDirectory) {

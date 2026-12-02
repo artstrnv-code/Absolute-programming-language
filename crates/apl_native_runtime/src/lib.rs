@@ -904,12 +904,16 @@ unsafe fn record_bytes<'a>(record: *const AbiRecord) -> Result<&'a [u8], String>
     Ok(slice::from_raw_parts(payload, length))
 }
 
-unsafe fn record_name(record: *const AbiRecord) -> Result<String, String> {
+unsafe fn record_name_view<'a>(record: *const AbiRecord) -> Result<&'a str, String> {
     if record.is_null() || (*record).kind != 0 {
         return Err("invalid ABI name record".to_owned());
     }
-    String::from_utf8(record_bytes(record)?.to_vec())
+    std::str::from_utf8(record_bytes(record)?)
         .map_err(|_| "ABI name is not UTF-8".to_owned())
+}
+
+unsafe fn record_name(record: *const AbiRecord) -> Result<String, String> {
+    record_name_view(record).map(str::to_owned)
 }
 
 unsafe fn record_value(record: *const AbiRecord) -> Result<Value, String> {
@@ -3640,6 +3644,106 @@ pub unsafe extern "C" fn apl_rt_assign(
     })
 }
 
+/// Returns a short-lived pointer for a public AVInt literal update. Generated
+/// code must finish the arithmetic and store before making another runtime call.
+/// A null pointer sends the generated code through the ordinary assignment path.
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_public_int_literal_slot(
+    context_ptr: *mut NativeContext,
+    name_record: *const AbiRecord,
+    literal_record: *const AbiRecord,
+) -> *mut i64 {
+    let Ok(context) = context(context_ptr) else {
+        return ptr::null_mut();
+    };
+    if !matches!(context.termination, Termination::Running)
+        || literal_record.is_null()
+        || (*literal_record).kind != 1
+        || (*literal_record).length != 8
+    {
+        return ptr::null_mut();
+    }
+    let Ok(name) = record_name_view(name_record) else {
+        return ptr::null_mut();
+    };
+    if context.scopes.iter().rev().any(|scope| scope.contains_key(name)) {
+        return ptr::null_mut();
+    }
+    let Some(slot) = context.absolute.get_mut(name) else {
+        return ptr::null_mut();
+    };
+    if slot.value_type != ValueType::Int || slot.protection != Protection::Av {
+        return ptr::null_mut();
+    }
+    if slot.current.protection != Protection::Av {
+        return ptr::null_mut();
+    }
+    let Data::Int(value) = &mut slot.current.data else {
+        return ptr::null_mut();
+    };
+    value as *mut i64
+}
+
+/// Returns the branch status for a comparison of two public AVInt values:
+/// zero for true, one for false, and -2 when generated code must use the
+/// ordinary stack-based comparison and its error checks.
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_public_int_compare_names(
+    context_ptr: *mut NativeContext,
+    left_record: *const AbiRecord,
+    right_record: *const AbiRecord,
+    operator: i64,
+) -> i32 {
+    let Ok(context) = context(context_ptr) else {
+        return -2;
+    };
+    if !matches!(context.termination, Termination::Running) {
+        return -2;
+    }
+    let (Ok(left_name), Ok(right_name)) =
+        (record_name_view(left_record), record_name_view(right_record))
+    else {
+        return -2;
+    };
+    if context
+        .scopes
+        .iter()
+        .rev()
+        .any(|scope| scope.contains_key(left_name) || scope.contains_key(right_name))
+    {
+        return -2;
+    }
+    let (Some(left_slot), Some(right_slot)) =
+        (context.absolute.get(left_name), context.absolute.get(right_name))
+    else {
+        return -2;
+    };
+    if left_slot.value_type != ValueType::Int
+        || right_slot.value_type != ValueType::Int
+        || left_slot.protection != Protection::Av
+        || right_slot.protection != Protection::Av
+        || left_slot.current.protection != Protection::Av
+        || right_slot.current.protection != Protection::Av
+    {
+        return -2;
+    }
+    let (Data::Int(left), Data::Int(right)) =
+        (&left_slot.current.data, &right_slot.current.data)
+    else {
+        return -2;
+    };
+    let result = match operator {
+        0 => left == right,
+        1 => left != right,
+        2 => left > right,
+        3 => left < right,
+        4 => left >= right,
+        5 => left <= right,
+        _ => return -2,
+    };
+    i32::from(!result)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn apl_rt_info_assign(
     context: *mut NativeContext,
@@ -4196,6 +4300,53 @@ mod tests {
             Value::new(Data::Int(3), Protection::Av)
         ));
         assert_eq!(public.protection, Protection::Asv);
+    }
+
+    #[test]
+    fn public_int_literal_slot_rejects_secret_or_shadowed_values() {
+        let mut context = NativeContext::new(Vec::new());
+        let name_record = [0_u64, 1, u64::from(b'x')];
+        let other_record = [0_u64, 1, u64::from(b'y')];
+        let literal_record = [1_u64, 8, 1];
+        let name = name_record.as_ptr().cast::<AbiRecord>();
+        let other = other_record.as_ptr().cast::<AbiRecord>();
+        let literal = literal_record.as_ptr().cast::<AbiRecord>();
+        context.absolute.insert(
+            "x".to_owned(),
+            AbsoluteSlot {
+                value_type: ValueType::Int,
+                protection: Protection::Av,
+                initial: Value::new(Data::Int(2), Protection::Av),
+                current: Value::new(Data::Int(2), Protection::Av),
+            },
+        );
+        let slot = unsafe { apl_rt_public_int_literal_slot(&mut context, name, literal) };
+        assert!(!slot.is_null());
+        unsafe { *slot = 3 };
+        assert!(matches!(context.absolute["x"].current.data, Data::Int(3)));
+        context.absolute.insert(
+            "y".to_owned(),
+            AbsoluteSlot {
+                value_type: ValueType::Int,
+                protection: Protection::Av,
+                initial: Value::new(Data::Int(5), Protection::Av),
+                current: Value::new(Data::Int(5), Protection::Av),
+            },
+        );
+        assert_eq!(unsafe { apl_rt_public_int_compare_names(&mut context, name, other, 3) }, 0);
+        assert_eq!(unsafe { apl_rt_public_int_compare_names(&mut context, name, other, 2) }, 1);
+
+        context.scopes[0].insert("x".to_owned(), Value::new(Data::Int(4), Protection::Av));
+        assert!(unsafe { apl_rt_public_int_literal_slot(&mut context, name, literal) }.is_null());
+        assert_eq!(unsafe { apl_rt_public_int_compare_names(&mut context, name, other, 3) }, -2);
+        context.scopes[0].remove("x");
+        context.absolute.get_mut("x").unwrap().protection = Protection::Asv;
+        assert!(unsafe { apl_rt_public_int_literal_slot(&mut context, name, literal) }.is_null());
+        assert_eq!(unsafe { apl_rt_public_int_compare_names(&mut context, name, other, 3) }, -2);
+        context.absolute.get_mut("x").unwrap().protection = Protection::Av;
+        context.absolute.get_mut("x").unwrap().current = Value::none(Protection::Av);
+        assert!(unsafe { apl_rt_public_int_literal_slot(&mut context, name, literal) }.is_null());
+        assert_eq!(unsafe { apl_rt_public_int_compare_names(&mut context, name, other, 3) }, -2);
     }
 
     #[test]

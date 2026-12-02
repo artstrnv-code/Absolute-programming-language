@@ -2798,9 +2798,11 @@ func anys VTime inc(anys VTime value) {
 }
 AVInt std::main() {
   AVInt x = 0
-  while (x < 2) (3) {
+  AVInt limit = 2
+  while (x < limit) (3) {
     x += 1
   }
+  x -= 1
   List values = [x]
   pick(values): item {
     out inc(item)
@@ -2809,6 +2811,10 @@ AVInt std::main() {
 }"#;
         let assembly =
             compile_assembly_for_source(Path::new("assembly_smoke.apl"), source, target).unwrap();
+        assert!(assembly.contains("call apl_rt_public_int_literal_slot\n"));
+        assert!(assembly.contains("call apl_rt_public_int_compare_names\n"));
+        assert!(assembly.contains("  add r10, r11\n"));
+        assert!(assembly.contains("  sub r10, r11\n"));
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -2862,6 +2868,8 @@ AVInt std::main() {
             "apl_rt_declare_list",
             "apl_rt_declare_vtime",
             "apl_rt_assign",
+            "apl_rt_public_int_literal_slot",
+            "apl_rt_public_int_compare_names",
             "apl_rt_info_assign",
             "apl_rt_drop",
             "apl_rt_secretup",
