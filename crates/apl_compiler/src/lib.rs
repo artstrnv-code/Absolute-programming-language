@@ -2770,7 +2770,7 @@ mod tests {
         assert!(assembly.contains(".globl apl_program_entry"));
         assert!(assembly.contains("sub rsp, 40"));
         assert!(assembly.contains("call apl_fn_0"));
-        assert!(assembly.contains("call apl_rt_binary"));
+        assert!(assembly.contains("call apl_rt_binary_load_const\n"));
         assert!(assembly.contains("call apl_rt_finish"));
         assert!(assembly.contains(".section .rdata,\"dr\""));
 
@@ -2832,7 +2832,11 @@ AVInt std::main() {
             "apl_rt_load",
             "apl_rt_unary",
             "apl_rt_binary",
+            "apl_rt_binary_const",
+            "apl_rt_binary_load_const",
+            "apl_rt_binary_load",
             "apl_rt_builtin_get",
+            "apl_rt_builtin_get_named",
             "apl_rt_builtin_split",
             "apl_rt_builtin_join",
             "apl_rt_builtin_contains",

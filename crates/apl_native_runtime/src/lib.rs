@@ -1121,8 +1121,13 @@ fn replace_list_value(list: &mut Value, index: Value, value: Value) -> bool {
         return false;
     };
     let protection = value.protection.max(index.protection);
-    Rc::make_mut(values)[position] = value.with_protection(protection);
-    list.refresh_list_protection();
+    let replacement = value.with_protection(protection);
+    let stays_public = list.protection == Protection::Av
+        && replacement.effective_protection() == Protection::Av;
+    Rc::make_mut(values)[position] = replacement;
+    if !stays_public {
+        list.refresh_list_protection();
+    }
     true
 }
 
@@ -1333,6 +1338,53 @@ pub unsafe extern "C" fn apl_rt_binary(context: *mut NativeContext, operator: i6
     operation(context, |context| {
         let right = context.pop()?;
         let left = context.pop()?;
+        context.stack.push(eval_binary(operator, left, right)?);
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_binary_const(
+    context: *mut NativeContext,
+    record: *const AbiRecord,
+    operator: i64,
+) -> i32 {
+    operation(context, |context| {
+        let right = record_value(record)?;
+        let left = context.pop()?;
+        context.stack.push(eval_binary(operator, left, right)?);
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_binary_load_const(
+    context: *mut NativeContext,
+    name: *const AbiRecord,
+    record: *const AbiRecord,
+    operator: i64,
+) -> i32 {
+    operation(context, |context| {
+        let name = record_name(name)?;
+        let left = context.lookup(&name)?;
+        let right = record_value(record)?;
+        context.stack.push(eval_binary(operator, left, right)?);
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_binary_load(
+    context: *mut NativeContext,
+    left_name: *const AbiRecord,
+    right_name: *const AbiRecord,
+    operator: i64,
+) -> i32 {
+    operation(context, |context| {
+        let left_name = record_name(left_name)?;
+        let right_name = record_name(right_name)?;
+        let left = context.lookup(&left_name)?;
+        let right = context.lookup(&right_name)?;
         context.stack.push(eval_binary(operator, left, right)?);
         Ok(())
     })
@@ -3023,6 +3075,22 @@ pub unsafe extern "C" fn apl_rt_builtin_get(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_get_named(
+    context: *mut NativeContext,
+    target_name: *const AbiRecord,
+    index_name: *const AbiRecord,
+) -> i32 {
+    operation(context, |context| {
+        let target_name = record_name(target_name)?;
+        let index_name = record_name(index_name)?;
+        let target = context.lookup(&target_name)?;
+        let index = context.lookup(&index_name)?;
+        context.stack.push(eval_index(target, index));
+        Ok(())
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn apl_rt_builtin_get_default(context: *mut NativeContext, _targets: *const *const AbiRecord) -> i32 {
     builtin(context, 3, |_, args| {
         let protection = args[0].protection.max(args[1].effective_protection()).max(args[2].effective_protection());
@@ -4114,6 +4182,20 @@ mod tests {
             Value::new(Data::Int(99), Protection::Av),
             Value::new(Data::Int(5), Protection::Av)
         ));
+
+        let mut public = Value::list(vec![Value::new(Data::Int(1), Protection::Av)]);
+        assert!(replace_list_value(
+            &mut public,
+            Value::new(Data::Int(0), Protection::Av),
+            Value::new(Data::Int(2), Protection::Av)
+        ));
+        assert_eq!(public.protection, Protection::Av);
+        assert!(replace_list_value(
+            &mut public,
+            Value::new(Data::Int(0), Protection::Asv),
+            Value::new(Data::Int(3), Protection::Av)
+        ));
+        assert_eq!(public.protection, Protection::Asv);
     }
 
     #[test]

@@ -429,7 +429,62 @@ func anys VTime assembly.emit_instruction(anys VTime instruction, anys VTime ind
 func anys VTime assembly.emit_code(anys VTime code, anys VTime tag, anys VTime target, anys VTime epilogue, anys VTime state) {
   VTime index = 0
 
-  pick(code): instruction {
+  while (index < len(code)) (-1) {
+    VTime instruction = get(code, index)
+    VTime opcode = get(instruction, 0)
+
+    if (opcode == abi.OP_LOAD) and (index + 2 < len(code)) {
+      VTime right = get(code, index + 1)
+      VTime operation = get(code, index + 2)
+      if get(right, 0) == abi.OP_LOAD {
+        if get(operation, 0) == abi.OP_BINARY {
+          state = assembly.emit_checked(state, target, "apl_rt_binary_load", [
+            assembly.arg_pointer(assembly.pool_label(get(instruction, 1))),
+            assembly.arg_pointer(assembly.pool_label(get(right, 1))),
+            assembly.arg_immediate(get(operation, 1))
+          ], epilogue)
+          index += 3
+          continue
+        }
+        if (get(operation, 0) == abi.OP_CALL_BUILTIN) and (get(operation, 2) == 2) {
+          if get(abi.BUILTINS, get(operation, 1)) == "get" {
+            state = assembly.emit_checked(state, target, "apl_rt_builtin_get_named", [
+              assembly.arg_pointer(assembly.pool_label(get(instruction, 1))),
+              assembly.arg_pointer(assembly.pool_label(get(right, 1)))
+            ], epilogue)
+            index += 3
+            continue
+          }
+        }
+      }
+    }
+
+    if (opcode == abi.OP_LOAD) and (index + 2 < len(code)) {
+      VTime constant = get(code, index + 1)
+      VTime binary = get(code, index + 2)
+      if (get(constant, 0) == abi.OP_CONST) and (get(binary, 0) == abi.OP_BINARY) {
+        state = assembly.emit_checked(state, target, "apl_rt_binary_load_const", [
+          assembly.arg_pointer(assembly.pool_label(get(instruction, 1))),
+          assembly.arg_pointer(assembly.pool_label(get(constant, 1))),
+          assembly.arg_immediate(get(binary, 1))
+        ], epilogue)
+        index += 3
+        continue
+      }
+    }
+
+    if (opcode == abi.OP_CONST) and (index + 1 < len(code)) {
+      VTime binary = get(code, index + 1)
+      if get(binary, 0) == abi.OP_BINARY {
+        state = assembly.emit_checked(state, target, "apl_rt_binary_const", [
+          assembly.arg_pointer(assembly.pool_label(get(instruction, 1))),
+          assembly.arg_immediate(get(binary, 1))
+        ], epilogue)
+        index += 2
+        continue
+      }
+    }
+
     state = assembly.emit_instruction(instruction, index, tag, target, epilogue, state)
     index += 1
   }

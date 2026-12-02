@@ -202,6 +202,13 @@ assembly should progressively lose calls from the inner loop. The current
 benchmark uses dynamic `VTime` variables, so a separate typed benchmark will
 be needed to measure `AVInt` specialization directly.
 
+On a local Windows x64 run (2026-12-02), the release benchmark fell from about
+1.9-2.0 s to 1.0-1.2 s after fusing common load/constant/binary and named-get
+sequences and skipping a full protection scan for public-list `set`. The
+generated program's static runtime call sites fell from 491 to 415. These are
+workload and machine-specific measurements; dynamic list access remains a
+separate optimization target.
+
 The proposed `automod` capture `}: result` writes into a previously declared
 variable. It does not declare one implicitly. A compiled dynamic call has an
 explicit finite target set; its call targets must have compatible contracts.
