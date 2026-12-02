@@ -104,11 +104,17 @@ if (Test-Path -LiteralPath $compilerLibraryOutput) {
 }
 New-Item -ItemType Directory -Path $compilerLibraryOutput -Force | Out-Null
 
-$libraries = Get-ChildItem -LiteralPath (Join-Path $root "libraries") -Filter "*.apl" -File |
-    Sort-Object Name |
-    ForEach-Object { $_.BaseName }
+$libraries = Get-Content -LiteralPath (Join-Path $root "libraries\release.txt") |
+    ForEach-Object { $_.Trim() } |
+    Where-Object { $_ -and -not $_.StartsWith("#") }
+if ($libraries.Count -ne @($libraries | Select-Object -Unique).Count) {
+    throw "libraries/release.txt contains duplicate module names."
+}
 foreach ($library in $libraries) {
     $source = Join-Path $root "libraries\$library.apl"
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+        throw "Release module source is missing: $source"
+    }
     $artifact = Join-Path $libraryOutput "$library.aplmod"
     & $cli build-lib $source $artifact
     if ($LASTEXITCODE -ne 0) {
@@ -150,6 +156,15 @@ if ($LASTEXITCODE -ne 0) {
     throw "Cargo failed to vendor the locked portable native runtime dependencies offline."
 }
 
+$absPackage = Join-Path $root "build\abs-release"
+& $cli compile-native (Join-Path $root "tools\abs\abs.apl") $absPackage
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to compile the APL-owned ABS project tool."
+}
+$absExecutable = Join-Path $absPackage "target\debug\abs_compiled_native.exe"
+Copy-Item -LiteralPath $absExecutable -Destination (Join-Path $stage "abs_core.exe")
+Copy-Item -LiteralPath (Join-Path $root "tools\abs\abs.cmd") -Destination (Join-Path $stage "abs.cmd")
+
 Get-ChildItem -LiteralPath (Join-Path $root "examples") -Filter "*.apl" -File |
     Copy-Item -Destination $exampleOutput
 Get-ChildItem -LiteralPath (Join-Path $root "docs") -Filter "*.md" -File |
@@ -166,6 +181,7 @@ target = "windows-x64"
 [tools]
 cli = "apl.exe"
 studio = "apl_studio.exe"
+abs = "abs.cmd"
 
 [compiler]
 self_hosted_source = "compiler/std"

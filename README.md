@@ -153,12 +153,24 @@ powershell -ExecutionPolicy Bypass -File .\tools\build_release.ps1
 .\dist\package\apl_studio.exe
 ```
 
+The package also includes `abs`, a project tool written in APL. For example:
+
+```powershell
+.\dist\package\abs.cmd new hello
+cd hello
+..\dist\package\abs.cmd check
+..\dist\package\abs.cmd build
+```
+
+Run `abs help` for the command list. The [ABS guide](docs/abs.md) covers
+project and library layouts, build formats, and current limits.
+
 For a smaller compiler-only start:
 
 ```powershell
 cargo build -p apl
-.\target\debug\apl.exe check .\examples\std_main.apl
-.\target\debug\apl.exe run .\examples\std_main.apl
+.\target\debug\apl.exe check .\examples\package_smoke.apl
+.\target\debug\apl.exe run .\examples\package_smoke.apl
 ```
 
 Build a native executable from the command line:
@@ -219,6 +231,7 @@ Generated data lives under `build/`, `target/`, and `dist/`. It is not source.
 - [Windows library contract](docs/windows.md)
 - [Tracked raw memory](docs/raw-memory.md)
 - [Installation and distribution](docs/installation.md)
+- [ABS project tool](docs/abs.md)
 - [Roadmap and accepted future design](docs/roadmap.md)
 
 `APL_CONTEXT.md` is the short development handoff. Historical journals remain

@@ -17,6 +17,9 @@ fn main() {
     }
 
     match command.as_str() {
+        "version" | "--version" => {
+            println!("APL compiler {}", env!("CARGO_PKG_VERSION"));
+        }
         "check" | "run" => {
             let Some(path) = args.next() else {
                 eprintln!("missing source path");

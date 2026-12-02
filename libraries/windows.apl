@@ -256,6 +256,8 @@ AVStr windows.CALLBACK_THREAD = "THREAD"
 
 # Kernel32 process, module, and timing surface.
 DLLfunc U32 kernel32::GetLastError()
+DLLfunc Bool kernel32::CreateDirectoryW(Ptr path, Ptr security_attributes)
+DLLfunc Bool kernel32::CopyFileW(Ptr source, Ptr destination, Bool fail_if_exists)
 DLLfunc U32 kernel32::GetCurrentProcessId()
 DLLfunc I32 kernel32::MultiByteToWideChar(U32 code_page, U32 flags, Ptr source, I32 source_length, Ptr destination, I32 capacity)
 DLLfunc U64 kernel32::GetTickCount64()

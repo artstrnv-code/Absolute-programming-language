@@ -10,6 +10,7 @@ directory and does not require administrator rights:
 
 - `apl.exe` command-line compiler and runner;
 - `apl_studio.exe` Win32 editor, runner, debugger, and native build shell;
+- `abs.cmd` and its APL-compiled core for project creation, checks, and builds;
 - the APL-written compiler sources used to build the embedded toolchain;
 - the native runtime crate used by the current F7 bootstrap linker path;
 - its vendored `apl_raw_memory`, `apl_crypto`, and `apl_windows` system-boundary
@@ -63,6 +64,10 @@ powershell -ExecutionPolicy Bypass -File .\tools\build_release.ps1 `
   -CargoTargetDirectory "$env:TEMP\apl-release-target"
 ```
 
+The shipped standard modules are listed in `libraries/release.txt`. Incomplete
+experimental sources stay in the repository until they pass `build-lib` and
+are added to that list.
+
 Results are written under `dist/`:
 
 - `package/` - unpacked installer payload;
@@ -70,6 +75,8 @@ Results are written under `dist/`:
 - `APL-<version>-windows-x64.zip.sha256` - checksum;
 - `package/apl_studio.exe` - the single canonical Studio binary, already beside
   its CLI, compiler components, and libraries.
+- `package/abs.cmd` - the project command; keep it beside `abs_core.exe` and
+  `apl.exe` when copying the portable package.
 
 Before an archive is created, the release script validates the distribution
 manifest, compiler/runtime payload, source/artifact pairs, and packaged CLI.

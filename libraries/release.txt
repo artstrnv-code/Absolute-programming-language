@@ -1,0 +1,14 @@
+# Standard modules shipped with the portable Windows package.
+# Keep experimental APL sources outside this list until build-lib passes.
+bitops
+classes
+console
+crypto
+datetime
+fs
+math
+random
+raw_memory
+timer
+windows
+winABS

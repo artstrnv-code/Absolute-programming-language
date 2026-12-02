@@ -32,10 +32,12 @@ function Require-File([string]$RelativePath) {
 $requiredFiles = @(
     "apl.exe",
     "apl_studio.exe",
+    "abs.cmd",
+    "abs_core.exe",
     "apl-distribution.toml",
     "README.md",
     "LICENSE",
-    "examples\std_main.apl",
+    "examples\package_smoke.apl",
     "docs\installation.md",
     "compiler\std\bootstrap.apl",
     "compiler\std\lexer.apl",
@@ -63,6 +65,7 @@ $manifestEntries = @(
     'target = "windows-x64"',
     'cli = "apl.exe"',
     'studio = "apl_studio.exe"',
+    'abs = "abs.cmd"',
     'self_hosted_source = "compiler/std"',
     'native_runtime = "compiler/native-runtime"',
     'native_vendor = "compiler/native-runtime/vendor"',
@@ -138,9 +141,26 @@ if ($forbiddenFiles.Count -ne 0) {
 }
 
 $cli = Join-Path $package "apl.exe"
-$example = Join-Path $package "examples\std_main.apl"
+$abs = Join-Path $package "abs.cmd"
+$example = Join-Path $package "examples\package_smoke.apl"
 Push-Location $package
 try {
+    $absHello = (& $abs hello 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $absHello -ne "world") {
+        throw "Packaged ABS hello failed: '$absHello'"
+    }
+    $previousErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $null = & $abs unknown 2>&1
+        $absUnknownExit = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousErrorAction
+    }
+    if ($absUnknownExit -ne 2) {
+        throw "Packaged ABS did not return exit code 2 for an unknown command."
+    }
+
     $checkOutput = (& $cli --check $example 2>&1 | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) {
         throw "Packaged APL CLI check failed: $checkOutput"
@@ -187,7 +207,7 @@ if ($NativeSmoke) {
             Pop-Location
         }
 
-        $nativeExecutable = Join-Path $smokeDirectory "target\debug\std_main_compiled_native.exe"
+        $nativeExecutable = Join-Path $smokeDirectory "target\debug\package_smoke_compiled_native.exe"
         if (-not (Test-Path -LiteralPath $nativeExecutable -PathType Leaf)) {
             throw "Native smoke executable was not produced at '$nativeExecutable'."
         }
