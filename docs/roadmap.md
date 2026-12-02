@@ -45,16 +45,19 @@ counter and tainting effects performed under it.
     APL functions remains; its runtime boundary is specified in
     `docs/windows-callbacks.md`. Preserve and fix this working surface, but do
     not make full Win32 coverage a gate for other language work.
-5. Broaden the usable baseline across the stack: prioritize useful threads
-   and networking alongside reliable diagnostics, common library gaps, and
-   project tooling. Build each against the smallest needed host primitives;
-   completing Windows or Linux API coverage is not a prerequisite.
-6. Add a minimal tested Linux compilation path and system layer. Explore a
+5. Improve the speed of compiled programs first. `abs build` now uses a release
+   runtime; continue with typed native operations and measured inner-loop
+   improvements. Keep compilation speed a separate metric.
+6. Then broaden the usable baseline with useful threads and networking,
+   reliable diagnostics, common library gaps, and project tooling. Build each
+   against the smallest needed host primitives; full Windows or Linux API
+   coverage is not a prerequisite.
+7. Add a minimal tested Linux compilation path and system layer. Explore a
    focused database library and `automod` after the shared interfaces they
    require are stable; neither needs to become a core-language feature.
-7. Improve compiler speed and generated-code performance against measured
-   workloads, then reduce the Rust bridge from the build and runtime path.
-8. Define a freestanding APL target: startup, linking, runtime, and a
+8. Reduce the Rust bridge from the build and runtime path after the measured
+   performance and target work has stable acceptance tests.
+9. Define a freestanding APL target: startup, linking, runtime, and a
    hardware-facing library boundary. This is the milestone for beginning OS
    development in APL. OS, threads, Linux, and library work can then continue
    in parallel; each delivered target still needs a tested compiler path.
@@ -187,8 +190,7 @@ Long-term work includes object emission, PE/ELF/Mach-O linking, AppImage and ISO
 packaging, hardware/system libraries, higher-level allocation policies, and a
 freestanding runtime suitable for operating-system development.
 
-The next backend performance milestone, currently paused, is typed
-specialization. When the
+The next backend performance milestone is typed specialization. When the
 checker proves an `AVInt`, arithmetic and comparisons should lower to direct
 machine operations instead of `apl_rt_binary` calls. Proven homogeneous
 integer-list indexing and replacement should lower to bounds-checked native
@@ -196,7 +198,13 @@ loads/stores instead of `get`/`set` ABI calls. Dynamic `VTime`, mixed lists,
 and protected values retain the general runtime path. A worst-case 600-element
 bubble-sort benchmark in `examples/bubble_sort_datetime.apl` is the initial
 inspection/performance regression: release output must remain sorted, and its
-assembly should progressively lose calls from the inner loop.
+assembly should progressively lose calls from the inner loop. The current
+benchmark uses dynamic `VTime` variables, so a separate typed benchmark will
+be needed to measure `AVInt` specialization directly.
+
+The proposed `automod` capture `}: result` writes into a previously declared
+variable. It does not declare one implicitly. A compiled dynamic call has an
+explicit finite target set; its call targets must have compatible contracts.
 
 ### Tracked External Addresses
 

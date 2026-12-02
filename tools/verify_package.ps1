@@ -181,6 +181,8 @@ try {
 }
 
 if ($NativeSmoke) {
+    $previousNativeRuntimeDirectory = $env:APL_NATIVE_RUNTIME_DIR
+    $env:APL_NATIVE_RUNTIME_DIR = Join-Path $package "compiler\native-runtime"
     $temp = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
     $smokeDirectory = [System.IO.Path]::GetFullPath(
         (Join-Path $temp ("apl-package-native-smoke-{0}" -f [guid]::NewGuid().ToString("N")))
@@ -218,7 +220,30 @@ if ($NativeSmoke) {
         if ($nativeOutput -ne "hello world") {
             throw "Native smoke executable returned unexpected output: '$nativeOutput'"
         }
+
+        Push-Location $package
+        try {
+            & $cli compile-native-release $example $smokeDirectory
+            if ($LASTEXITCODE -ne 0) {
+                throw "Packaged APL CLI failed to compile the release smoke executable."
+            }
+        } finally {
+            Pop-Location
+        }
+        $releaseExecutable = Join-Path $smokeDirectory "target\release\package_smoke_compiled_native.exe"
+        if (-not (Test-Path -LiteralPath $releaseExecutable -PathType Leaf)) {
+            throw "Release smoke executable was not produced at '$releaseExecutable'."
+        }
+        $releaseOutput = (& $releaseExecutable 2>&1 | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or $releaseOutput -ne "hello world") {
+            throw "Release smoke executable returned unexpected output: '$releaseOutput'"
+        }
     } finally {
+        if ($null -eq $previousNativeRuntimeDirectory) {
+            Remove-Item Env:APL_NATIVE_RUNTIME_DIR -ErrorAction SilentlyContinue
+        } else {
+            $env:APL_NATIVE_RUNTIME_DIR = $previousNativeRuntimeDirectory
+        }
         if (Test-Path -LiteralPath $smokeDirectory) {
             Remove-Item -LiteralPath $smokeDirectory -Recurse -Force
         }

@@ -469,7 +469,7 @@ fn main() {
                 Err(error) => exit_compile_error("emit-assembly-native", error),
             }
         }
-        "build-native" | "compile-native" => {
+        "build-native" | "compile-native" | "compile-native-release" => {
             let Some(path) = args.next() else {
                 eprintln!("missing source path");
                 process::exit(2);
@@ -485,10 +485,10 @@ fn main() {
                     .to_owned(),
             };
 
-            if command == "compile-native"
+            if (command == "compile-native" || command == "compile-native-release")
                 && target != apl_compiler::host_native_target().unwrap_or("")
             {
-                eprintln!("compile-native target `{target}` does not match this host");
+                eprintln!("{command} target `{target}` does not match this host");
                 process::exit(2);
             }
 
@@ -497,7 +497,11 @@ fn main() {
                 &output_dir,
                 &target,
             ) {
-                Ok(output) => finish_native_build(output, command == "compile-native"),
+                Ok(output) => finish_native_build(
+                    output,
+                    command != "build-native",
+                    command == "compile-native-release",
+                ),
                 Err(error) => exit_compile_error("build-native", error),
             }
         }
@@ -518,7 +522,7 @@ fn main() {
                 &output_dir,
                 &target,
             ) {
-                Ok(output) => finish_native_build(output, command == "compile-native-linked"),
+                Ok(output) => finish_native_build(output, command == "compile-native-linked", false),
                 Err(error) => exit_compile_error("build-native-linked", error),
             }
         }
@@ -531,7 +535,7 @@ fn main() {
             ensure_host_target_for_compile(&command, "compile-native-bootstrap", &target);
 
             match apl_compiler::build_native_bootstrap_compiler_package(&output_dir, &target) {
-                Ok(output) => finish_native_build(output, command == "compile-native-bootstrap"),
+                Ok(output) => finish_native_build(output, command == "compile-native-bootstrap", false),
                 Err(error) => exit_compile_error("build-native-bootstrap", error),
             }
         }
@@ -544,7 +548,7 @@ fn main() {
             ensure_host_target_for_compile(&command, "compile-native-toolchain", &target);
 
             match apl_compiler::build_native_toolchain_package(&output_dir, &target) {
-                Ok(output) => finish_native_build(output, command == "compile-native-toolchain"),
+                Ok(output) => finish_native_build(output, command == "compile-native-toolchain", false),
                 Err(error) => exit_compile_error("build-native-toolchain", error),
             }
         }
@@ -570,7 +574,7 @@ fn main() {
                 &output_dir,
                 &target,
             ) {
-                Ok(output) => finish_native_build(output, command == "compile-native-selfhost"),
+                Ok(output) => finish_native_build(output, command == "compile-native-selfhost", false),
                 Err(error) => exit_compile_error("build-native-selfhost", error),
             }
         }
@@ -744,7 +748,7 @@ fn read_input_arguments(args: &mut impl Iterator<Item = String>) -> Vec<String> 
 
 fn print_usage() {
     eprintln!(
-        "usage: apl --check <file>\n       apl build-lib <source.apl> [output.aplmod]\n       apl <check|run|emit|run-ir|emit-module|emit-standard-module|emit-bootstrap-compiler|extend-module|emit-linked|emit-linked-module|emit-linked-bootstrap|emit-linked-native-bootstrap|run-linked|inspect-linked|emit-native-ir|inspect-native-ir|emit-assembly|emit-assembly-native|build-native|compile-native|build-native-linked|compile-native-linked|build-native-bootstrap|compile-native-bootstrap|build-native-toolchain|compile-native-toolchain|build-native-selfhost|compile-native-selfhost|build|compile|build-linked|compile-linked|build-host|compile-host> <file> [-- -1 value -2 value ...]"
+        "usage: apl --check <file>\n       apl build-lib <source.apl> [output.aplmod]\n       apl <check|run|emit|run-ir|emit-module|emit-standard-module|emit-bootstrap-compiler|extend-module|emit-linked|emit-linked-module|emit-linked-bootstrap|emit-linked-native-bootstrap|run-linked|inspect-linked|emit-native-ir|inspect-native-ir|emit-assembly|emit-assembly-native|build-native|compile-native|compile-native-release|build-native-linked|compile-native-linked|build-native-bootstrap|compile-native-bootstrap|build-native-toolchain|compile-native-toolchain|build-native-selfhost|compile-native-selfhost|build|compile|build-linked|compile-linked|build-host|compile-host> <file> [-- -1 value -2 value ...]"
     );
 }
 
@@ -866,16 +870,17 @@ fn ensure_host_target_for_compile(command: &str, compile_command: &str, target: 
     }
 }
 
-fn finish_native_build(output: apl_compiler::NativeBuildOutput, compile: bool) {
+fn finish_native_build(output: apl_compiler::NativeBuildOutput, compile: bool, release: bool) {
     println!("generated native package: {}", output.package_dir.display());
     println!("target: {}", output.target);
     println!("assembly: {}", output.assembly_path.display());
     println!("manifest: {}", output.manifest_path.display());
     if compile {
-        compile_generated_package(
+        compile_generated_package_with_profile(
             &output.package_name,
             &output.package_dir,
             &output.manifest_path,
+            release,
         );
     } else {
         println!(
@@ -886,12 +891,24 @@ fn finish_native_build(output: apl_compiler::NativeBuildOutput, compile: bool) {
 }
 
 fn compile_generated_package(package_name: &str, package_dir: &Path, manifest_path: &Path) {
+    compile_generated_package_with_profile(package_name, package_dir, manifest_path, false);
+}
+
+fn compile_generated_package_with_profile(
+    package_name: &str,
+    package_dir: &Path,
+    manifest_path: &Path,
+    release: bool,
+) {
     let manifest_path = manifest_path
         .canonicalize()
         .unwrap_or_else(|_| manifest_path.to_path_buf());
-    let status = process::Command::new("cargo")
-        .arg("build")
-        .arg("--offline")
+    let mut command = process::Command::new("cargo");
+    command.arg("build").arg("--offline");
+    if release {
+        command.arg("--release");
+    }
+    let status = command
         .arg("--manifest-path")
         .arg(&manifest_path)
         .current_dir(package_dir)
@@ -908,7 +925,7 @@ fn compile_generated_package(package_name: &str, package_dir: &Path, manifest_pa
     let executable_name = format!("{}{}", package_name, env::consts::EXE_SUFFIX);
     let executable_path = package_dir
         .join("target")
-        .join("debug")
+        .join(if release { "release" } else { "debug" })
         .join(executable_name);
     println!("executable: {}", executable_path.display());
 }

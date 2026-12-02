@@ -15,7 +15,7 @@ Run `abs.cmd` from the package directory or add that directory to `PATH`.
 | `abs create math/core` | Creates a library project in `math/`, with `core.apl` and `math.metadata.toml`. |
 | `abs check [file]` | Checks an executable source without building it. |
 | `abs check [file] as library` | Checks a library by building a temporary module and removing it. |
-| `abs build [file]` | Builds an executable or uses the project kind from `abs.toml`. |
+| `abs build [file]` | Builds an optimized executable or uses the project kind from `abs.toml`. |
 | `abs build [file] as library` | Builds a `.aplmod` module and copies its metadata. |
 | `abs run [file]` | Builds and runs a native executable. |
 | `abs help` | Prints the command list. |
@@ -28,7 +28,13 @@ generates, not arbitrary TOML expressions. Build results go to `dist/`; native
 intermediate files go to `build/`. Both directories are ignored by Git.
 
 `abs build main.apl as exe` explicitly selects the executable format. The
-`appimage` name is reserved, but returns an unavailable-backend error until
+executable is compiled with Cargo's release profile. `abs run` uses the debug
+profile for quicker repeated runs and leaves the optimized `dist/` executable
+intact. The CLI also exposes
+`apl compile-native-release <file> [output-directory]`; its executable is under
+`target/release/` in the generated package.
+
+The `appimage` name is reserved, but returns an unavailable-backend error until
 the Linux native target exists. Current Windows native builds still invoke
 the Rust/Cargo linker through `apl.exe`, so building and running require a
 local Rust toolchain. Project creation and checks do not need Cargo, except

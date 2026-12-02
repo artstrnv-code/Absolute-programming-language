@@ -183,7 +183,7 @@ func AVInt abs.create_library(AVStr spec) {
   return 0
 }
 
-func AVInt abs.build(AVStr compiler, AVStr path, AVStr kind) {
+func AVInt abs.build(AVStr compiler, AVStr path, AVStr kind, AVBool release) {
   if fs::exists(path) != true {
     out "ABS: source file not found\n"
     return 2
@@ -230,12 +230,21 @@ func AVInt abs.build(AVStr compiler, AVStr path, AVStr kind) {
       return 1
     }
   }
-  AVInt native_status = abs.invoke(std::join([abs.quote(compiler), " compile-native ", abs.quote(path), " ", abs.quote(work)], ""))
+  VTime compile_command = " compile-native "
+  VTime profile = "debug"
+  if release {
+    compile_command = " compile-native-release "
+    profile = "release"
+  }
+  AVInt native_status = abs.invoke(std::join([abs.quote(compiler), compile_command, abs.quote(path), " ", abs.quote(work)], ""))
   if native_status != 0 {
     return native_status
   }
-  VTime built = std::join([work, "/target/debug/", abs.stem(path), "_compiled_native.exe"], "")
+  VTime built = std::join([work, "/target/", profile, "/", abs.stem(path), "_compiled_native.exe"], "")
   VTime exe_target = std::join(["dist/", name, ".exe"], "")
+  if release != true {
+    exe_target = std::join(["build/", name, "-run.exe"], "")
+  }
   if abs.copy(built, exe_target) != true {
     out "ABS: could not copy compiled executable\n"
     return 1
@@ -276,7 +285,7 @@ AVInt std::main() {
       out "ABS: source path required\n"
       return std::int(abs.finish(2))
     }
-    AVInt status = abs.build(compiler, run_path, "exe")
+    AVInt status = abs.build(compiler, run_path, "exe", false)
     if status != 0 {
       return std::int(abs.finish(status))
     }
@@ -284,7 +293,7 @@ AVInt std::main() {
     if name == "" {
       name = abs.stem(run_path)
     }
-    return std::int(abs.finish(abs.invoke(abs.quote(std::join(["dist/", name, ".exe"], "")))))
+    return std::int(abs.finish(abs.invoke(abs.quote(std::join(["build/", name, "-run.exe"], "")))))
   }
   if (command == "check") or (command == "build") {
     VTime path = first
@@ -314,7 +323,7 @@ AVInt std::main() {
       kind = "library"
     }
     if command == "build" {
-      AVInt build_status = abs.build(compiler, path, kind)
+      AVInt build_status = abs.build(compiler, path, kind, true)
       if build_status == 0 {
         out "Built in dist/\n"
       }
