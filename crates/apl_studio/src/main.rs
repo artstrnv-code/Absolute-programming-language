@@ -2394,15 +2394,15 @@ mod windows_app {
     ) -> String {
         let program = match apl_parser::parse_program(source) {
             Ok(program) => program,
-            Err(error) => return portable_compile_error(error.into()),
+            Err(error) => return portable_compile_error(source, error.into()),
         };
         if let Err(error) = apl_core::validate_executable_structure(&program) {
-            return portable_compile_error(error.into());
+            return portable_compile_error(source, error.into());
         }
 
         let external_libraries = match apl_compiler::requested_external_libraries(source) {
             Ok(libraries) => libraries,
-            Err(error) => return portable_compile_error(error),
+            Err(error) => return portable_compile_error(source, error),
         };
 
         let libraries = if external_libraries.is_empty() {
@@ -2424,7 +2424,7 @@ mod windows_app {
                         "Library error:\r\n`{name}` was not found. Searched:\r\n{searched}"
                     );
                 }
-                Err(error) => return portable_compile_error(error),
+                Err(error) => return portable_compile_error(source, error),
             }
         };
 
@@ -2435,7 +2435,7 @@ mod windows_app {
         };
         let artifact = match artifact {
             Ok(artifact) => artifact,
-            Err(error) => return portable_compile_error(error),
+            Err(error) => return portable_compile_error(source, error),
         };
 
         match apl_compiler::run_linked_artifact(&artifact, input) {
@@ -2449,7 +2449,7 @@ mod windows_app {
                         if let Err(error) =
                             apl_core::validate_executable_program_with_prelude(&prelude, &program)
                         {
-                            return portable_compile_error(error.into());
+                            return portable_compile_error(source, error.into());
                         }
                     }
                 }
@@ -2462,18 +2462,29 @@ mod windows_app {
         }
     }
 
-    fn portable_compile_error(error: apl_compiler::CompileError) -> String {
+    fn portable_compile_error(source: &str, error: apl_compiler::CompileError) -> String {
         match error {
-            apl_compiler::CompileError::Parse(error) => format!(
-                "Compile error:\r\nparse error at {}:{}: {}",
-                error.line, error.column, error.message
-            ),
+            apl_compiler::CompileError::Parse(error) => {
+                let diagnostics = apl_compiler::syntax_diagnostics(source);
+                if diagnostics.len() > 1 {
+                    return format!("Compile error:\r\n{}", diagnostics.join("\r\n\r\n"));
+                }
+                let message = format!("parse error at {}:{}: {}", error.line, error.column, error.message);
+                format!("Compile error:\r\n{}", apl_compiler::render_source_diagnostic(source, &message))
+            }
             apl_compiler::CompileError::Check(error) => {
                 format!("Compile error:\r\ncheck error: {error:?}")
             }
             apl_compiler::CompileError::Runtime(apl_runtime::RuntimeError::Failed(message))
             | apl_compiler::CompileError::Bootstrap(message) => {
-                format!("Compile error:\r\n{message}")
+                if message == "invalid loaded image" {
+                    let mut errors = apl_compiler::misspelled_declarations(source);
+                    errors.extend(apl_compiler::syntax_diagnostics(source));
+                    if !errors.is_empty() {
+                        return format!("Compile error:\r\n{}", errors.join("\r\n\r\n"));
+                    }
+                }
+                format!("Compile error:\r\n{}", apl_compiler::render_source_diagnostic(source, &message))
             }
             apl_compiler::CompileError::Runtime(apl_runtime::RuntimeError::FailedWithCode {
                 message,
@@ -2843,7 +2854,7 @@ AVInt std::main() {
         fn reports_invalid_source_in_output_panel() {
             assert_eq!(
                 execute_source("AVInt = 4", Vec::new()),
-                "Compile error:\r\nparse error at 1:7: expected identifier"
+                "Compile error:\r\ncompile error at 1:7\n\n>> AVInt = 4\n         ^\nexpected identifier"
             );
         }
 

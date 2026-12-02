@@ -7,6 +7,9 @@ use std::{
     thread,
 };
 
+mod diagnostics;
+pub use diagnostics::{misspelled_declarations, render_source_diagnostic, syntax_diagnostics};
+
 pub const RUNTIME_PRELUDE: &str = include_str!("../../../std/runtime.apl");
 pub const LEXER_PRELUDE: &str = include_str!("../../../std/lexer.apl");
 pub const PARSER_PRELUDE: &str = include_str!("../../../std/parser.apl");

@@ -26,6 +26,34 @@ pub fn parse_program_with_locations(source: &str) -> Result<ParsedProgram, Parse
     parse_program_internal(source, true)
 }
 
+/// Collect independent syntax errors while synchronizing at statement lines.
+/// The regular parser remains fail-fast and is used for compilation.
+pub fn parse_program_diagnostics(source: &str) -> Vec<ParseError> {
+    let tokenized = match tokenize(source) {
+        Ok(tokens) => tokens,
+        Err(error) => return vec![error],
+    };
+    let std_namespace_open = tokens_open_std_namespace(&tokenized.tokens);
+    let strict_executable = tokens_have_main(&tokenized.tokens, std_namespace_open);
+    let mut parser = Parser {
+        tokens: tokenized.tokens,
+        offsets: tokenized.offsets,
+        source,
+        cursor: 0,
+        std_namespace_open,
+        strict_executable,
+        track_locations: false,
+        current_path: Vec::new(),
+        locations: Vec::new(),
+        recover_errors: true,
+        diagnostics: Vec::new(),
+    };
+    if let Err(error) = parser.parse_program() {
+        parser.diagnostics.push(error);
+    }
+    parser.diagnostics
+}
+
 fn parse_program_internal(
     source: &str,
     track_locations: bool,
@@ -43,6 +71,8 @@ fn parse_program_internal(
         track_locations,
         current_path: Vec::new(),
         locations: Vec::new(),
+        recover_errors: false,
+        diagnostics: Vec::new(),
     };
     parser.parse_program()
 }
@@ -157,6 +187,8 @@ struct Parser<'a> {
     track_locations: bool,
     current_path: Vec<usize>,
     locations: Vec<StatementLocation>,
+    recover_errors: bool,
+    diagnostics: Vec<ParseError>,
 }
 
 impl Parser<'_> {
@@ -167,12 +199,27 @@ impl Parser<'_> {
 
         while !self.is_done() {
             let statement = if self.track_locations {
-                self.parse_statement_at(vec![statements.len()])?
+                self.parse_statement_at(vec![statements.len()])
             } else {
-                self.parse_statement()?
+                self.parse_statement()
             };
-            statements.push(statement);
-            self.expect_statement_end()?;
+            match statement {
+                Ok(statement) => statements.push(statement),
+                Err(error) if self.recover_errors => {
+                    self.diagnostics.push(error);
+                    self.recover_to_line_end(true);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+            if let Err(error) = self.expect_statement_end() {
+                if !self.recover_errors {
+                    return Err(error);
+                }
+                self.diagnostics.push(error);
+                self.recover_to_line_end(true);
+                continue;
+            }
             self.skip_newlines();
         }
 
@@ -180,6 +227,19 @@ impl Parser<'_> {
             program: Program::new(statements),
             locations: std::mem::take(&mut self.locations),
         })
+    }
+
+    fn recover_to_line_end(&mut self, top_level: bool) {
+        while !self.is_done() && !matches!(self.peek(), Some(Token::Newline)) {
+            if self.check_symbol(Symbol::RightBrace) {
+                if top_level {
+                    self.next();
+                }
+                break;
+            }
+            self.next();
+        }
+        self.skip_newlines();
     }
 
     fn parse_statement_at(&mut self, path: Vec<usize>) -> Result<Statement, ParseError> {
@@ -1005,12 +1065,27 @@ impl Parser<'_> {
             let statement = if self.track_locations {
                 let mut path = self.current_path.clone();
                 path.extend([segment, statements.len()]);
-                self.parse_statement_at(path)?
+                self.parse_statement_at(path)
             } else {
-                self.parse_statement()?
+                self.parse_statement()
             };
-            statements.push(statement);
-            self.expect_statement_end()?;
+            match statement {
+                Ok(statement) => statements.push(statement),
+                Err(error) if self.recover_errors => {
+                    self.diagnostics.push(error);
+                    self.recover_to_line_end(false);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+            if let Err(error) = self.expect_statement_end() {
+                if !self.recover_errors {
+                    return Err(error);
+                }
+                self.diagnostics.push(error);
+                self.recover_to_line_end(false);
+                continue;
+            }
             self.skip_newlines();
         }
 
@@ -2240,6 +2315,15 @@ fn is_ident_continue(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gathers_separate_syntax_errors_inside_main() {
+        let source = "AVInt std::main() {\n  AVInt x\n  AVBool y\n  return 0\n}";
+        let errors = parse_program_diagnostics(source);
+        assert_eq!(errors.len(), 2);
+        assert!(errors.iter().all(|error| error.message.contains("expected `=`")));
+        assert!(parse_program(source).is_err());
+    }
     use apl_core::{validate_program, VariableKind};
 
     #[test]

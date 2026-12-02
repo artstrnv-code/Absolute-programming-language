@@ -227,6 +227,7 @@ Generated data lives under `build/`, `target/`, and `dist/`. It is not source.
 - [Language reference](docs/language.md)
 - [Current implementation status](docs/status.md)
 - [Compiler architecture](docs/architecture.md)
+- [Compiler diagnostics](docs/diagnostics.md)
 - [APL Studio](docs/studio.md)
 - [Windows library contract](docs/windows.md)
 - [Tracked raw memory](docs/raw-memory.md)

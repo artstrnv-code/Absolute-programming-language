@@ -52,7 +52,25 @@ fn main() {
                         apl_runtime::RuntimeError::Failed(message),
                     ))
                     | Err(apl_compiler::CompileError::Bootstrap(message)) => {
-                        eprintln!("{command} error: {message}");
+                        if message == "invalid loaded image" {
+                            let mut errors = apl_compiler::misspelled_declarations(&source);
+                            errors.extend(apl_compiler::syntax_diagnostics(&source));
+                            if !errors.is_empty() {
+                                eprintln!("{}", errors.join("\n\n"));
+                                process::exit(1);
+                            }
+                        }
+                        eprintln!("{}", apl_compiler::render_source_diagnostic(&source, &message));
+                        process::exit(1);
+                    }
+                    Err(apl_compiler::CompileError::Parse(error)) => {
+                        let diagnostics = apl_compiler::syntax_diagnostics(&source);
+                        if diagnostics.len() > 1 {
+                            eprintln!("{}", diagnostics.join("\n\n"));
+                            process::exit(1);
+                        }
+                        let message = format!("parse error at {}:{}: {}", error.line, error.column, error.message);
+                        eprintln!("{}", apl_compiler::render_source_diagnostic(&source, &message));
                         process::exit(1);
                     }
                     Err(error) => exit_compile_error(&command, error),
