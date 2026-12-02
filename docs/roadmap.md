@@ -25,7 +25,7 @@ counter and tainting effects performed under it.
    inheritance, override, and exclusion rules.
 3. Completed: the tracked raw-memory library and pointer table after the
    object model supplies suitable descriptors and identities.
-4. In progress: the Windows backend. Its DLL/typed-call capability layer is
+4. Paused as of 2026-12-02: further Windows backend expansion. Its DLL/typed-call capability layer is
    implemented together with window registration, mutable window/control
    defaults, child controls, pointer-free decoded message dispatch, and
    RichEdit text/search, foreground/background/bold formatting with preserved
@@ -43,14 +43,22 @@ counter and tainting effects performed under it.
     accelerators, decoded mouse-wheel input, and scoped mouse capture for drag
     handling are also available for GUI orchestration. Synchronous callback dispatch into
     APL functions remains; its runtime boundary is specified in
-    `docs/windows-callbacks.md`.
-5. After Windows, add a Linux compilation target and system library.
+    `docs/windows-callbacks.md`. Preserve and fix this working surface, but do
+    not make full Win32 coverage a gate for other language work.
+5. Broaden the usable baseline across the stack: finish reliable diagnostics,
+   fill common library gaps, strengthen project tooling, and add a minimal
+   tested Linux compilation path and system layer. Each part should be useful
+   on its own before expanding platform-specific wrappers.
 6. Improve compiler speed and generated-code performance against measured
-   workloads, then remove the Rust bridge from the build and runtime path.
+   workloads, then reduce the Rust bridge from the build and runtime path.
 7. Define a freestanding APL target: startup, linking, runtime, and a
    hardware-facing library boundary. This is the milestone for beginning OS
    development in APL. OS, threads, Linux, and library work can then continue
    in parallel; each delivered target still needs a tested compiler path.
+
+The goal is useful breadth rather than complete coverage of one operating
+system API. Resume major Windows library work only when a concrete program
+needs it and the common language and tooling gaps no longer block that program.
 
 ## Error Model
 
