@@ -3,8 +3,9 @@
 Status: planned design. None of the syntax in this document is implemented or
 accepted as final parser syntax.
 
-The `threads` library is planned as a large library after the Windows and Linux
-system libraries. Its scheduler and static ownership checks will require
+The `threads` library can begin after minimal worker, parking, and wakeup
+primitives work on one supported host; complete Windows and Linux libraries
+are not prerequisites. Its scheduler and static ownership checks will require
 compiler/runtime primitives, but the user-facing model belongs to the library
 rather than to the procedural core of APL.
 

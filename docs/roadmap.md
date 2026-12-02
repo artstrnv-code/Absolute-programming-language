@@ -45,13 +45,16 @@ counter and tainting effects performed under it.
     APL functions remains; its runtime boundary is specified in
     `docs/windows-callbacks.md`. Preserve and fix this working surface, but do
     not make full Win32 coverage a gate for other language work.
-5. Broaden the usable baseline across the stack: finish reliable diagnostics,
-   fill common library gaps, strengthen project tooling, and add a minimal
-   tested Linux compilation path and system layer. Each part should be useful
-   on its own before expanding platform-specific wrappers.
-6. Improve compiler speed and generated-code performance against measured
+5. Broaden the usable baseline across the stack: prioritize useful threads
+   and networking alongside reliable diagnostics, common library gaps, and
+   project tooling. Build each against the smallest needed host primitives;
+   completing Windows or Linux API coverage is not a prerequisite.
+6. Add a minimal tested Linux compilation path and system layer. Explore a
+   focused database library and VM-only `automod` after the shared interfaces
+   they require are stable; neither needs to become a core-language feature.
+7. Improve compiler speed and generated-code performance against measured
    workloads, then reduce the Rust bridge from the build and runtime path.
-7. Define a freestanding APL target: startup, linking, runtime, and a
+8. Define a freestanding APL target: startup, linking, runtime, and a
    hardware-facing library boundary. This is the milestone for beginning OS
    development in APL. OS, threads, Linux, and library work can then continue
    in parallel; each delivered target still needs a tested compiler path.
@@ -90,13 +93,15 @@ dependencies without changing the global store.
 
 The first source modules are math, console, bit operations, calendar datetime,
 deterministic random operations, monotonic timers, crypto, classes, tracked raw
-memory, and the initial Windows system module. Planned packages still include
-filesystem, path, system, wall-clock time, text, formatting, containers,
+memory, filesystem, and the initial Windows system module. Planned packages
+still include path, system, wall-clock time, text, formatting, containers,
 higher-level allocators, networking, foreign interfaces, build/packaging,
-lightweight safe threads, and the Linux system module.
+lightweight safe threads, databases, VM-only code modification, and the Linux
+system module.
 
-The lightweight `threads` package can advance in parallel once the needed
-Windows and Linux system primitives are defined. It is a large concurrency
+The lightweight `threads` package can advance once minimal scheduling and
+parking primitives work on a supported host. A second platform does not gate
+its first useful implementation. It is a large concurrency
 layer rather than an early core-language addition. Its accepted design uses M:N virtual threads,
 exclusive state-owning stations, a statically checked directed movement graph,
 FIFO admission, guarded entry, private initialized thread state, and explicit
