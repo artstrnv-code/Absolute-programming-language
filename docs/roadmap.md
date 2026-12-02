@@ -50,8 +50,8 @@ counter and tainting effects performed under it.
    project tooling. Build each against the smallest needed host primitives;
    completing Windows or Linux API coverage is not a prerequisite.
 6. Add a minimal tested Linux compilation path and system layer. Explore a
-   focused database library and VM-only `automod` after the shared interfaces
-   they require are stable; neither needs to become a core-language feature.
+   focused database library and `automod` after the shared interfaces they
+   require are stable; neither needs to become a core-language feature.
 7. Improve compiler speed and generated-code performance against measured
    workloads, then reduce the Rust bridge from the build and runtime path.
 8. Define a freestanding APL target: startup, linking, runtime, and a
@@ -96,8 +96,13 @@ deterministic random operations, monotonic timers, crypto, classes, tracked raw
 memory, filesystem, and the initial Windows system module. Planned packages
 still include path, system, wall-clock time, text, formatting, containers,
 higher-level allocators, networking, foreign interfaces, build/packaging,
-lightweight safe threads, databases, VM-only code modification, and the Linux
+lightweight safe threads, databases, code modification, and the Linux
 system module.
+
+`automod` is planned with two versions: a wider VM implementation and a
+compiled implementation for the operations that can be supported there. The
+exact shared and backend-specific operations are still to be designed; VM-only
+operations must be identified explicitly when compiling a program.
 
 The lightweight `threads` package can advance once minimal scheduling and
 parking primitives work on a supported host. A second platform does not gate
