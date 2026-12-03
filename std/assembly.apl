@@ -480,6 +480,72 @@ func anys VTime assembly.emit_public_int_compare_branch(anys VTime state, anys V
   return assembly.emit(state, join([done, ":\n"], ""))
 }
 
+# Recognize only a generated while with one integer update and empty limit/else
+# blocks. The original instructions remain immediately after the fast probe.
+func anys VTime assembly.simple_int_loop_shape(anys VTime code, anys VTime index, anys VTime public_int_names) {
+  if index + 30 >= len(code) {
+    return NONE
+  }
+  VTime expected = [
+    abi.OP_CONST, abi.OP_LOOP_ENTER, abi.OP_LOAD, abi.OP_LOAD, abi.OP_BINARY,
+    abi.OP_JUMP_IF_FALSE, abi.OP_LABEL, abi.OP_LOOP_CHECK, abi.OP_SCOPE_ENTER,
+    abi.OP_CONST, abi.OP_ASSIGN, abi.OP_SCOPE_EXIT, abi.OP_LABEL,
+    abi.OP_LOAD, abi.OP_LOAD, abi.OP_BINARY, abi.OP_JUMP_IF_FALSE, abi.OP_JUMP,
+    abi.OP_LABEL, abi.OP_LOOP_EXIT, abi.OP_SCOPE_ENTER, abi.OP_SCOPE_EXIT,
+    abi.OP_JUMP, abi.OP_LABEL, abi.OP_LOOP_EXIT, abi.OP_SCOPE_ENTER,
+    abi.OP_SCOPE_EXIT, abi.OP_JUMP, abi.OP_LABEL, abi.OP_LOOP_EXIT,
+    abi.OP_LABEL
+  ]
+  VTime offset = 0
+  pick(expected): opcode {
+    if get(get(code, index + offset), 0) != opcode {
+      return NONE
+    }
+    offset += 1
+  }
+  VTime counter = get(get(code, index + 2), 1)
+  VTime bound = get(get(code, index + 3), 1)
+  VTime comparison = get(get(code, index + 4), 1)
+  VTime assignment = get(get(code, index + 10), 2)
+  VTime loop_id = get(get(code, index + 1), 1)
+  VTime check_label = get(get(code, index + 6), 1)
+  VTime limit_label = get(get(code, index + 18), 1)
+  VTime else_label = get(get(code, index + 23), 1)
+  VTime normal_label = get(get(code, index + 28), 1)
+  VTime end_label = get(get(code, index + 30), 1)
+  if (counter == bound) or (comparison > 5) {
+    return NONE
+  }
+  if (assignment != 1) and (assignment != 2) {
+    return NONE
+  }
+  if (parser.includes_value(public_int_names, counter) != true) or (parser.includes_value(public_int_names, bound) != true) {
+    return NONE
+  }
+  if (get(get(code, index + 10), 1) != counter) or (get(get(code, index + 13), 1) != counter) {
+    return NONE
+  }
+  if (get(get(code, index + 14), 1) != bound) or (get(get(code, index + 15), 1) != comparison) {
+    return NONE
+  }
+  if (get(get(code, index + 7), 1) != loop_id) or (get(get(code, index + 19), 1) != loop_id) {
+    return NONE
+  }
+  if (get(get(code, index + 24), 1) != loop_id) or (get(get(code, index + 29), 1) != loop_id) {
+    return NONE
+  }
+  if (get(get(code, index + 7), 2) != limit_label) or (get(get(code, index + 17), 1) != check_label) {
+    return NONE
+  }
+  if (get(get(code, index + 5), 1) != else_label) or (get(get(code, index + 16), 1) != normal_label) {
+    return NONE
+  }
+  if (get(get(code, index + 22), 1) != end_label) or (get(get(code, index + 27), 1) != end_label) {
+    return NONE
+  }
+  return [counter, bound, get(get(code, index + 9), 1), get(get(code, index), 1), comparison, assignment, end_label]
+}
+
 func anys VTime assembly.emit_code(anys VTime code, anys VTime tag, anys VTime target, anys VTime epilogue, anys VTime state) {
   VTime public_int_names = []
   pick(code): candidate {
@@ -494,6 +560,19 @@ func anys VTime assembly.emit_code(anys VTime code, anys VTime tag, anys VTime t
   while (index < len(code)) (-1) {
     VTime instruction = get(code, index)
     VTime opcode = get(instruction, 0)
+
+    if opcode == abi.OP_CONST {
+      VTime simple_loop = assembly.simple_int_loop_shape(code, index, public_int_names)
+      if simple_loop != NONE {
+        VTime table_label = assembly.target_table_label(tag, index)
+        state = assembly.emit_table(state, assembly.ref_table(table_label, simple_loop[:4]))
+        state = assembly.emit(state, assembly.branch_call(target, "apl_rt_public_int_simple_loop", [
+          assembly.arg_pointer(table_label),
+          assembly.arg_immediate(get(simple_loop, 4)),
+          assembly.arg_immediate(get(simple_loop, 5))
+        ], assembly.block_label(tag, get(simple_loop, 6)), epilogue))
+      }
+    }
 
     if (opcode == abi.OP_LOAD) and (index + 3 < len(code)) {
       VTime right = get(code, index + 1)

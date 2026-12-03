@@ -193,15 +193,21 @@ freestanding runtime suitable for operating-system development.
 Typed specialization is underway. A public `AVInt` updated by `+=` or `-=`
 with an integer literal now uses a checked machine add/sub after a runtime slot
 guard. Comparisons of two public `AVInt` names in branch conditions use a
-specialized runtime branch. Shadowed names, `NONE`, protected values, and
-overflow fall back to the general runtime path. Broader arithmetic and proven
+specialized runtime branch. Shadowed names, `NONE`, and protected values fall
+back to the general runtime path; checked arithmetic still rejects overflow.
+Broader arithmetic and proven
 homogeneous integer-list indexing/replacement still need native lowering;
 dynamic `VTime` and mixed lists retain the general path. A worst-case 600-element
 bubble-sort benchmark in `examples/bubble_sort_datetime.apl` is the initial
 inspection/performance regression: release output must remain sorted, and its
 assembly should progressively lose calls from the inner loop. The current
 benchmark uses dynamic `VTime` variables. `examples/native_int_loop.apl`
-measures the `AVInt` update and comparison path separately.
+measures the `AVInt` update and comparison path separately. A generated while
+loop with only one literal `AVInt` update, two public integer operands, and
+empty `else`/`limit` bodies can now run in one checked native runtime call.
+The runtime first verifies the slots and falls back to the original loop if
+their types, secrecy, or scope do not match. Iteration limits and arithmetic
+overflow retain their ordinary behavior.
 
 On a local Windows x64 run (2026-12-02), the release benchmark fell from about
 1.9-2.0 s to 1.0-1.2 s after fusing common load/constant/binary and named-get
@@ -212,9 +218,10 @@ separate optimization target.
 
 On the same Windows x64 host, two million iterations of
 `examples/native_int_loop.apl` took about 1.8 s with the earlier release
-backend and 0.6 s with the typed fast paths after warm-up (2026-12-02).
-Both executables printed `2000000`. This benchmark is intentionally narrow;
-it does not measure other arithmetic or list-heavy programs.
+backend, 0.6 s with the typed update/compare paths, and 28-29 ms with the
+simple whole-loop path after warm-up (2026-12-02). One first run took 173 ms.
+All executables printed `2000000`. This benchmark is intentionally narrow;
+it does not measure general loops, other arithmetic, or list-heavy programs.
 
 The proposed `automod` capture `}: result` writes into a previously declared
 variable. It does not declare one implicitly. A compiled dynamic call has an

@@ -2813,6 +2813,7 @@ AVInt std::main() {
             compile_assembly_for_source(Path::new("assembly_smoke.apl"), source, target).unwrap();
         assert!(assembly.contains("call apl_rt_public_int_literal_slot\n"));
         assert!(assembly.contains("call apl_rt_public_int_compare_names\n"));
+        assert!(assembly.contains("call apl_rt_public_int_simple_loop\n"));
         assert!(assembly.contains("  add r10, r11\n"));
         assert!(assembly.contains("  sub r10, r11\n"));
         let unique = std::time::SystemTime::now()
@@ -2870,6 +2871,7 @@ AVInt std::main() {
             "apl_rt_assign",
             "apl_rt_public_int_literal_slot",
             "apl_rt_public_int_compare_names",
+            "apl_rt_public_int_simple_loop",
             "apl_rt_info_assign",
             "apl_rt_drop",
             "apl_rt_secretup",

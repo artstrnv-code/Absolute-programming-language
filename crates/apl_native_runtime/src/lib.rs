@@ -3744,6 +3744,122 @@ pub unsafe extern "C" fn apl_rt_public_int_compare_names(
     i32::from(!result)
 }
 
+/// Executes a loop whose only body operation is a public integer literal
+/// update. A zero result leaves the context untouched so generated code can
+/// execute the original loop. One means the entire loop completed; -1 means
+/// the same checked arithmetic error that the ordinary assignment would raise.
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_public_int_simple_loop(
+    context_ptr: *mut NativeContext,
+    records: *const *const AbiRecord,
+    comparison: i64,
+    assignment: i64,
+) -> i32 {
+    let Ok(context) = context(context_ptr) else {
+        return 0;
+    };
+    if !matches!(context.termination, Termination::Running)
+        || records.is_null()
+        || !(0..=5).contains(&comparison)
+        || !(1..=2).contains(&assignment)
+    {
+        return 0;
+    }
+    let counter_record = ptr::read(records);
+    let bound_record = ptr::read(records.add(1));
+    let step_record = ptr::read(records.add(2));
+    let limit_record = ptr::read(records.add(3));
+    let (Ok(counter_name), Ok(bound_name)) =
+        (record_name_view(counter_record), record_name_view(bound_record))
+    else {
+        return 0;
+    };
+    if counter_name == bound_name
+        || context.scopes.iter().rev().any(|scope| {
+            scope.contains_key(counter_name) || scope.contains_key(bound_name)
+        })
+    {
+        return 0;
+    }
+    let (Ok(step_value), Ok(limit_value)) =
+        (record_value(step_record), record_value(limit_record))
+    else {
+        return 0;
+    };
+    let (Data::Int(step), Data::Int(iteration_limit)) = (step_value.data, limit_value.data)
+    else {
+        return 0;
+    };
+    if iteration_limit < -1 {
+        return 0;
+    }
+    let Some(bound_slot) = context.absolute.get(bound_name) else {
+        return 0;
+    };
+    if bound_slot.value_type != ValueType::Int
+        || bound_slot.protection != Protection::Av
+        || bound_slot.current.protection != Protection::Av
+    {
+        return 0;
+    }
+    let Data::Int(bound) = bound_slot.current.data else {
+        return 0;
+    };
+    let Some(counter_slot) = context.absolute.get_mut(counter_name) else {
+        return 0;
+    };
+    if counter_slot.value_type != ValueType::Int
+        || counter_slot.protection != Protection::Av
+        || counter_slot.current.protection != Protection::Av
+    {
+        return 0;
+    }
+    let Data::Int(mut counter) = counter_slot.current.data else {
+        return 0;
+    };
+    let mut iterations = 0_i64;
+    let mut overflow = false;
+    loop {
+        let condition = match comparison {
+            0 => counter == bound,
+            1 => counter != bound,
+            2 => counter > bound,
+            3 => counter < bound,
+            4 => counter >= bound,
+            _ => counter <= bound,
+        };
+        if !condition {
+            break;
+        }
+        if iteration_limit != -1 {
+            if iterations >= iteration_limit {
+                break;
+            }
+            iterations += 1;
+        }
+        let next = if assignment == 1 {
+            counter.checked_add(step)
+        } else {
+            counter.checked_sub(step)
+        };
+        let Some(next) = next else {
+            overflow = true;
+            break;
+        };
+        counter = next;
+    }
+    counter_slot.current.data = Data::Int(counter);
+    if overflow {
+        context.fail(if assignment == 1 {
+            "integer overflow in add"
+        } else {
+            "integer overflow in sub"
+        })
+    } else {
+        1
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn apl_rt_info_assign(
     context: *mut NativeContext,
@@ -4347,6 +4463,48 @@ mod tests {
         context.absolute.get_mut("x").unwrap().current = Value::none(Protection::Av);
         assert!(unsafe { apl_rt_public_int_literal_slot(&mut context, name, literal) }.is_null());
         assert_eq!(unsafe { apl_rt_public_int_compare_names(&mut context, name, other, 3) }, -2);
+    }
+
+    #[test]
+    fn simple_public_int_loop_preserves_limit_and_overflow() {
+        let mut context = NativeContext::new(Vec::new());
+        let counter_record = [0_u64, 1, u64::from(b'x')];
+        let bound_record = [0_u64, 1, u64::from(b'y')];
+        let step_record = [1_u64, 8, 1];
+        let limit_record = [1_u64, 8, 2];
+        let records = [
+            counter_record.as_ptr().cast::<AbiRecord>(),
+            bound_record.as_ptr().cast::<AbiRecord>(),
+            step_record.as_ptr().cast::<AbiRecord>(),
+            limit_record.as_ptr().cast::<AbiRecord>(),
+        ];
+        for (name, value) in [("x", 0), ("y", 3)] {
+            context.absolute.insert(
+                name.to_owned(),
+                AbsoluteSlot {
+                    value_type: ValueType::Int,
+                    protection: Protection::Av,
+                    initial: Value::new(Data::Int(value), Protection::Av),
+                    current: Value::new(Data::Int(value), Protection::Av),
+                },
+            );
+        }
+        assert_eq!(unsafe { apl_rt_public_int_simple_loop(&mut context, records.as_ptr(), 3, 1) }, 1);
+        assert!(matches!(context.absolute["x"].current.data, Data::Int(2)));
+        assert!(context.loops.is_empty());
+
+        context.absolute.get_mut("x").unwrap().protection = Protection::Asv;
+        assert_eq!(unsafe { apl_rt_public_int_simple_loop(&mut context, records.as_ptr(), 3, 1) }, 0);
+        assert!(matches!(context.absolute["x"].current.data, Data::Int(2)));
+        context.absolute.get_mut("x").unwrap().protection = Protection::Av;
+        context.absolute.get_mut("x").unwrap().current = Value::new(Data::Int(4), Protection::Av);
+        assert_eq!(unsafe { apl_rt_public_int_simple_loop(&mut context, records.as_ptr(), 3, 1) }, 1);
+        assert!(matches!(context.absolute["x"].current.data, Data::Int(4)));
+        context.absolute.get_mut("x").unwrap().current = Value::new(Data::Int(i64::MAX), Protection::Av);
+        context.absolute.get_mut("y").unwrap().current = Value::new(Data::Int(0), Protection::Av);
+        assert_eq!(unsafe { apl_rt_public_int_simple_loop(&mut context, records.as_ptr(), 2, 1) }, -1);
+        assert!(matches!(context.absolute["x"].current.data, Data::Int(i64::MAX)));
+        assert!(matches!(context.termination, Termination::Error(ref text) if text == "integer overflow in add"));
     }
 
     #[test]
