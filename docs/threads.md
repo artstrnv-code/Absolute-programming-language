@@ -48,6 +48,27 @@ thread counter {
 `start` names a station symbol rather than a string so the compiler can check
 the graph. The exact declaration and movement syntax remains open design work.
 
+## Execution Lifecycle
+
+Each spawned train receives its own initialized private fields. It begins by
+requesting admission to its declared start station; declaring `start` alone
+does not give it ownership of that station. The graph and the owner of each
+shared field are fixed before execution. Station state is created once for the
+graph and persists across visits by different trains.
+
+A train can execute station work only while admitted. At a scheduling point it
+is either runnable on a worker, parked for admission or another supported
+asynchronous operation, or finished. A parked train retains its continuation
+and private fields but does not occupy a worker while it waits. Finishing,
+failing, or being cancelled releases any occupied station. The worker itself
+then remains available for another runnable train.
+
+Moves are explicit; the scheduler does not guess a next station from graph
+order. A train can have only one current station, and no station can have two
+current trains. These two rules are runtime invariants as well as compiler
+goals. Whether falling off a station body completes the train or is a compile
+error remains an interface decision.
+
 ## Station Ownership
 
 - At most one virtual thread occupies a station at a time.
@@ -57,6 +78,9 @@ the graph. The exact declaration and movement syntax remains open design work.
   the same variable in another station is a compile-time error.
 - `read` grants read access while the train occupies the station. `write`
   grants read and mutation access.
+- Both declarations identify station-owned fields, not copies placed into the
+  train. The same field name cannot be declared by two stations, even if both
+  declarations are `read`.
 - A reference or alias to station-owned mutable data cannot leave the station.
 - Returning, storing in thread state, or otherwise exporting such an alias is
   a compile-time error.
@@ -79,10 +103,15 @@ blocks both processing and through traffic. An explicit direct connection is
 an explicit permission to bypass that barrier. Empty stations are useful as
 ordering gates, synchronization points, or depots.
 
-Station queues and directed-edge queues are FIFO. This preserves causal order
-for trains leaving one station over the same route and prevents a later train
-from overtaking an earlier one at the next station. Ordering across unrelated
-incoming routes is not implied.
+Requests from the same directed edge retain FIFO order. A start station has
+the equivalent of a start-edge queue. A destination may receive several edges;
+their requests have no promised total order. Among requests whose guards are
+currently true on one edge, the oldest eligible request enters first. A train
+whose guard is false stays queued without reserving the station, so a later
+eligible train may pass it. If the earlier guard becomes true later, its
+original queue position still orders it ahead of younger eligible requests on
+that edge. This is FIFO for runnable traffic without letting an unready train
+block the producer of the data it needs.
 
 A move has the following runtime order:
 
@@ -102,9 +131,19 @@ Guarded admission is planned for data dependencies. The illustrative form
 go inbox when message != NONE
 ```
 
-means that the scheduler checks the guard atomically before admission. A false
-guard leaves the train parked without occupying the station, allowing another
-train to enter and produce the required state.
+means that the scheduler checks the guard atomically with admission. A guard
+may read only the requesting train's private fields and fields owned by the
+destination station. It cannot inspect the station being left or a third
+station. A false guard leaves the train parked without occupying a worker or
+the station, allowing another train to enter and produce the required state.
+After station state changes, the scheduler rechecks parked guards before the
+next admission decision; it does not spin on a false guard.
+
+For example, train A can enter `inbox`, leave a message, and move out. Train B
+may then enter `inbox`, take the message, and carry it to another station.
+Train C that only wants to pass through `inbox` still needs admission and waits
+while A or B occupies it. A declared direct edge around `inbox` is the only
+way for C to bypass that barrier.
 
 ## Private Thread State
 
@@ -144,9 +183,23 @@ semantics but are not final syntax. After a take, the source slot is empty.
 After a put, the train no longer owns the transferred value. Silent shared
 mutable aliases are forbidden.
 
+Copies and snapshots retain the source value's effective AV/ASV/SASV
+protection. Transfer changes the owner, not the protection. A `take` leaves an
+empty slot with its declared type and protection, so another train cannot read
+an old value by arriving later. An attempted read of an empty slot needs an
+explicit result such as `NONE`; the exact library API remains to be selected.
+
 The failure route for cargo taken from a station remains to be specified. The
 design should not silently discard owned cargo when a train fails before
 delivery; a depot/error-station policy is the current direction.
+
+## Unsettled Interface Decisions
+
+The declaration sketch above is not parser syntax. The final forms for
+spawning, station work, movement, `copy`/`take`/`put`/`snapshot`, and joining a
+train are still open. The recovery route for owned cargo after a failed train
+remains open as described above. Arbitration and starvation policy between
+unrelated incoming edges also remains to be specified.
 
 ## Safety Boundary
 
@@ -154,6 +207,13 @@ Within managed values, the station graph is intended to prevent data races and
 blocking native mutex waits by construction. It does not make every schedule
 logically correct. Incorrect routes, guards, or message protocols remain
 ordinary program errors.
+
+Admission and route choice are observable through timing and station occupancy.
+A `when` guard or `go` decision derived from ASV/SASV data can therefore leak a
+protected value even when no `out` prints it. The checker needs an explicit
+noninterference rule before those expressions are enabled. The conservative
+first version should require public AV control values; any later release of a
+secret into scheduling decisions must use an explicit, reviewed contract.
 
 Raw memory, FFI calls, operating-system handles, and external processes can
 bypass the managed ownership model. Their libraries must declare a narrower
