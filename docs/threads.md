@@ -91,6 +91,31 @@ The first version should keep station admission exclusive even when every
 declared access is read-only. Shared read admission can be considered later,
 after immutable values have a complete language contract.
 
+## Station Fields And Train Baggage
+
+A station field is one persistent slot with a declared value type and
+protection level. It is initialized once for the graph, not once per arriving
+train. A `read` declaration permits observation of that field while admitted;
+`write` also permits mutation and ownership transfer out of or into the slot.
+Neither declaration creates a second copy of the field in a train. A station
+field cannot be addressed from the program's ordinary global scope or through
+another station.
+
+A train field is a private slot with its own declared type and protection. Each
+spawned instance initializes its own set of these slots. The slots travel with
+that instance through moves and parking; changing the native worker that runs
+the train does not create another logical copy. At most one native worker may
+execute a particular train at a time. Another train cannot name, borrow, or
+mutate these fields, including while their owner is parked.
+
+Being admitted gives a train temporary permission to the current station's
+declared fields. It does not change their owner. A view obtained through this
+permission expires when the train leaves the station and cannot be stored in
+private baggage. To keep data across a move, the train must make a permitted
+independent copy or explicitly take ownership. Its own baggage remains
+available to its computation and to guards across moves. Publishing baggage
+to station state requires an explicit copy or transfer.
+
 ## Graph And Movement
 
 A thread may move only along declared directed connections. There is no
@@ -157,10 +182,10 @@ state.
 
 Publication uses an explicit snapshot made by the owner. A snapshot is an
 independent immutable value and may then be placed in station state. Primitive
-values and copied structures are the initial snapshot candidates. Lists,
-classes, pointers, and other identity-bearing or reference-backed values need
-an explicit deep-copy, immutable, or ownership-transfer contract before they
-can be snapshotted.
+values and structures whose transitive fields can be copied independently are
+the initial snapshot candidates. Lists, classes, pointers, and other
+identity-bearing or reference-backed values need an explicit deep-copy,
+immutable, or ownership-transfer contract before they can be snapshotted.
 
 ## Moving Data
 
@@ -172,16 +197,25 @@ There are only two mutable owners in the model:
 Data moves between stations through a train. Direct station-to-station mutation
 is not part of the model. The planned operations need to distinguish:
 
-- reading a value only while admitted;
-- copying a value while the station retains its copy;
-- taking a value so ownership moves from the station to the train;
-- putting a value so ownership moves from the train to the destination
-  station.
+| Operation | Source | Result | Required permission |
+| --- | --- | --- | --- |
+| `read` | Current station field | Temporary view; source unchanged | `read` or `write` |
+| `copy` | Current station field | Independent value in train baggage; source unchanged | `read` or `write` |
+| `take` | Current station field | Owned value in train baggage; station slot becomes empty | `write` |
+| `snapshot` | Train baggage | Independent immutable value; baggage unchanged | Owner train |
+| `put` | Train baggage | Station slot receives ownership; baggage slot becomes empty | `write` |
 
 Names such as `copy`, `take`, `put`, and `snapshot` describe the agreed
 semantics but are not final syntax. After a take, the source slot is empty.
 After a put, the train no longer owns the transferred value. Silent shared
 mutable aliases are forbidden.
+
+Each operation must either complete or leave both owners' slots unchanged.
+`take` and `put` happen while the train has write permission at the station;
+the destination's type and protection requirements are checked before the
+source is cleared. A train cannot hold a borrowed view of station state and
+then move it as cargo. The value it takes is owned cargo, not a reference back
+to the station.
 
 Copies and snapshots retain the source value's effective AV/ASV/SASV
 protection. Transfer changes the owner, not the protection. A `take` leaves an
@@ -199,7 +233,9 @@ The declaration sketch above is not parser syntax. The final forms for
 spawning, station work, movement, `copy`/`take`/`put`/`snapshot`, and joining a
 train are still open. The recovery route for owned cargo after a failed train
 remains open as described above. Arbitration and starvation policy between
-unrelated incoming edges also remains to be specified.
+unrelated incoming edges also remains to be specified. The declaration site
+for station fields, the policy for putting into an occupied slot, and the
+first set of baggage types are also open.
 
 ## Safety Boundary
 
