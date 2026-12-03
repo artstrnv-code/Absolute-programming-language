@@ -212,9 +212,10 @@ A baggage `List` may cross a station boundary as a whole through `take` or
 owner. A list containing another list is transferable only if its reachable
 contents also satisfy the transfer contract. A list containing a class
 reference, raw pointer, or other shared mutable identity is not transferable
-under this first contract. Scheduler handoff between native workers must
-preserve this logical move without exposing a mutable alias or simply sharing
-the current single-threaded list representation across workers.
+under this first contract. The VM now stores lists, strings, and dictionaries
+in `Arc` containers; mutation uses copy-on-write, so a cloned value cannot
+become a mutable alias on another worker. The APL train bridge still needs to
+move values between private baggage and station slots under this contract.
 
 Publication uses an explicit snapshot made by the owner. A snapshot is an
 independent immutable value and may then be placed in station state. Primitive

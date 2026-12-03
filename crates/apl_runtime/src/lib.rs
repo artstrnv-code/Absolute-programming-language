@@ -11,7 +11,7 @@ use apl_windows::WindowsHost;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fs,
-    rc::Rc,
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -1124,11 +1124,11 @@ enum RuntimeData {
     Int(i64),
     Float(f64),
     Bool(bool),
-    Str(Rc<RuntimeString>),
+    Str(Arc<RuntimeString>),
     Bytes(Vec<u8>),
     Json(String),
-    List(Rc<Vec<RuntimeValue>>),
-    Dict(Rc<RuntimeDictionary>),
+    List(Arc<Vec<RuntimeValue>>),
+    Dict(Arc<RuntimeDictionary>),
     None,
 }
 
@@ -1647,7 +1647,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                         value_type: entry.value_type, protection: entry_protection, values,
                     });
                 }
-                self.declare_vtime(decl.name.clone(), RuntimeValue::new(RuntimeData::Dict(Rc::new(dictionary)), ProtectionLevel::Av));
+                self.declare_vtime(decl.name.clone(), RuntimeValue::new(RuntimeData::Dict(Arc::new(dictionary)), ProtectionLevel::Av));
                 Ok(Flow::None)
             }
             StatementOp::SetDictElement { dict_name, key, value } => {
@@ -3531,7 +3531,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                         return Err(RuntimeError::Message("duplicate dict key".into()));
                     }
                 }
-                Ok(RuntimeValue::new(RuntimeData::Dict(Rc::new(dictionary)), key_protection))
+                Ok(RuntimeValue::new(RuntimeData::Dict(Arc::new(dictionary)), key_protection))
             }
             "dict_index_named" => {
                 let key = if matches!(args[0].data, RuntimeData::Dict(_)) { args[1].clone() }
@@ -3550,7 +3550,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 let RuntimeData::Dict(dictionary) = &mut dictionary_value.data else {
                     return Err(RuntimeError::Message(format!("`{target}` is not a Dict")));
                 };
-                let dictionary = Rc::make_mut(dictionary);
+                let dictionary = Arc::make_mut(dictionary);
                 if name == "lock" {
                     dictionary.depth = dictionary.depth.checked_add(1).ok_or_else(|| RuntimeError::Message("dict lock depth overflow".to_owned()))?;
                 } else if name == "unlock" {
@@ -3599,7 +3599,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     return Err(RuntimeError::Message("del requires List".to_owned()));
                 };
                 let index = resolve_value_index(values.len(), &args[1]).ok_or_else(|| RuntimeError::Message("del index out of bounds or invalid".to_owned()))?;
-                let value = Rc::make_mut(values).remove(index).with_protection(protection);
+                let value = Arc::make_mut(values).remove(index).with_protection(protection);
                 list.refresh_list_protection();
                 list.protection = list.protection.max(protection);
                 Ok(value)
@@ -4135,7 +4135,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
         let RuntimeData::Dict(dictionary) = &mut dict.data else {
             return Err(RuntimeError::Message(format!("`{name}` is not a dict")));
         };
-        let dictionary = Rc::make_mut(dictionary);
+        let dictionary = Arc::make_mut(dictionary);
         if let Some(entry) = dictionary.entries.get_mut(&key) {
             if !matches!(value.data, RuntimeData::None) && !value.matches_type(entry.value_type) {
                 return Err(RuntimeError::Message(format!("dict value type for {key:?} is {}, got {}", entry.value_type, value.data.type_name())));
@@ -4330,7 +4330,7 @@ fn push_list_value(
         return Err(RuntimeError::Message(format!("`{name}` is not a list")));
     };
     list.protection = list.protection.max(value.effective_protection());
-    Rc::make_mut(values).push(value);
+    Arc::make_mut(values).push(value);
     Ok(())
 }
 
@@ -4346,7 +4346,7 @@ fn replace_list_value(
     let position = resolve_value_index(values.len(), &index)
         .ok_or_else(|| RuntimeError::Message("set index out of bounds or invalid".to_owned()))?;
     let protection = index.protection.max(value.effective_protection());
-    Rc::make_mut(values)[position] = value.with_protection(protection);
+    Arc::make_mut(values)[position] = value.with_protection(protection);
     list.refresh_list_protection();
     Ok(())
 }
@@ -4356,7 +4356,7 @@ fn pop_list_value(list: &mut RuntimeValue) -> Result<RuntimeValue, RuntimeError>
     let RuntimeData::List(values) = &mut list.data else {
         return Ok(RuntimeValue::none(protection));
     };
-    let popped = Rc::make_mut(values)
+    let popped = Arc::make_mut(values)
         .pop()
         .unwrap_or_else(|| RuntimeValue::none(protection));
     list.refresh_list_protection();
@@ -4378,12 +4378,12 @@ impl RuntimeValue {
             .map(RuntimeValue::effective_protection)
             .max()
             .unwrap_or(ProtectionLevel::Av);
-        Self::new(RuntimeData::List(Rc::new(values)), protection)
+        Self::new(RuntimeData::List(Arc::new(values)), protection)
     }
 
     fn str(value: String) -> Self {
         Self::new(
-            RuntimeData::Str(Rc::new(RuntimeString::new(value))),
+            RuntimeData::Str(Arc::new(RuntimeString::new(value))),
             ProtectionLevel::Av,
         )
     }
@@ -4393,7 +4393,7 @@ impl RuntimeValue {
             AstValue::Int(value) => RuntimeData::Int(value),
             AstValue::Float(value) => RuntimeData::Float(value),
             AstValue::Bool(value) => RuntimeData::Bool(value),
-            AstValue::Str(value) => RuntimeData::Str(Rc::new(RuntimeString::new(value))),
+            AstValue::Str(value) => RuntimeData::Str(Arc::new(RuntimeString::new(value))),
             AstValue::Bytes(value) => RuntimeData::Bytes(value),
             AstValue::Json(value) => RuntimeData::Json(value),
         };
@@ -4464,7 +4464,7 @@ impl RuntimeValue {
                 "false" => Some(RuntimeData::Bool(false)),
                 _ => None,
             },
-            ValueType::Str => Some(RuntimeData::Str(Rc::new(RuntimeString::new(self.render())))),
+            ValueType::Str => Some(RuntimeData::Str(Arc::new(RuntimeString::new(self.render())))),
             // `bytes()` is a conversion, not a serialization operation.  In
             // particular the bootstrap VM receives real Bytes values from
             // intrinsics such as `windows_utf16`; rendering those values first
@@ -4664,6 +4664,25 @@ mod tests {
     };
 
     #[test]
+    fn runtime_list_can_move_between_workers_without_mutable_aliasing() {
+        fn require_send_sync<T: Send + Sync>() {}
+        require_send_sync::<RuntimeValue>();
+
+        let original = RuntimeValue::list(vec![RuntimeValue::from_ast(AstValue::Int(1))]);
+        let worker_copy = original.clone();
+        let changed = std::thread::spawn(move || {
+            let mut value = worker_copy;
+            let RuntimeData::List(ref mut items) = value.data else { unreachable!() };
+            Arc::make_mut(items).push(RuntimeValue::from_ast(AstValue::Int(2)));
+            value
+        }).join().unwrap();
+        let RuntimeData::List(original_items) = original.data else { unreachable!() };
+        let RuntimeData::List(changed_items) = changed.data else { unreachable!() };
+        assert_eq!(original_items.len(), 1);
+        assert_eq!(changed_items.len(), 2);
+    }
+
+    #[test]
     fn timer_accumulates_pauses_and_rejects_invalid_transitions() {
         let mut timer = TimerState::default();
         assert_eq!(timer.elapsed(), Ok(Duration::ZERO));
@@ -4824,6 +4843,8 @@ out items[index]
             include_str!("../../../std/parser.apl"),
             "\n\n",
             include_str!("../../../std/raw_memory.apl"),
+            "\n\n",
+            include_str!("../../../std/dll.apl"),
             "\n\n",
             include_str!("../../../std/structures.apl"),
             "\n\n",
