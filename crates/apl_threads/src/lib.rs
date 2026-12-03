@@ -32,6 +32,8 @@ pub enum ScheduleError {
     NoConnection { from: StationId, to: StationId },
     InvalidWorkerCount,
     ContinuationPanicked,
+    GuardFailed { train: TrainId, reason: String },
+    GuardPanicked { train: TrainId },
 }
 
 /// A station field or a train's private cargo field. `Some(Vec::new())` is an
@@ -83,7 +85,7 @@ impl<V> Slot<V> {
 /// The only inputs to an admission guard are the requesting train's baggage
 /// and the destination station's state. APL's checker will also have to reject
 /// secret-dependent guards before constructing one of these callbacks.
-pub type Guard<S, T> = Box<dyn Fn(&T, &S) -> bool + Send + Sync>;
+pub type Guard<S, T> = Box<dyn Fn(&T, &S) -> Result<bool, String> + Send + Sync>;
 
 struct Station<S> {
     state: Option<S>,
@@ -176,7 +178,7 @@ impl<S, T> Scheduler<S, T> {
     /// false guards, preserving FIFO among eligible trains from each edge.
     /// Free stations are scanned round-robin so one busy route cannot stop
     /// unrelated work.
-    pub fn admit_next(&mut self) -> Option<(TrainId, StationId)> {
+    pub fn admit_next(&mut self) -> Result<Option<(TrainId, StationId)>, ScheduleError> {
         let count = self.stations.len();
         for offset in 0..count {
             let station_id = StationId((self.next_station + offset) % count);
@@ -184,15 +186,46 @@ impl<S, T> Scheduler<S, T> {
             if station.occupant.is_some() {
                 continue;
             }
-            let candidate = station.queue.iter().position(|train_id| {
+            let mut candidate = None;
+            let mut failure = None;
+            for (position, train_id) in station.queue.iter().copied().enumerate() {
                 let train = &self.trains[train_id.0];
-                train.guard.as_ref().is_none_or(|guard| {
-                    guard(
-                        train.baggage.as_ref().expect("queued train has baggage"),
-                        station.state.as_ref().expect("free station has state"),
-                    )
-                })
-            });
+                let outcome = train.guard.as_ref().map_or(Ok(Ok(true)), |guard| {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        guard(
+                            train.baggage.as_ref().expect("queued train has baggage"),
+                            station.state.as_ref().expect("free station has state"),
+                        )
+                    }))
+                });
+                match outcome {
+                    Ok(Ok(true)) => {
+                        candidate = Some(position);
+                        break;
+                    }
+                    Ok(Ok(false)) => {}
+                    Ok(Err(reason)) => {
+                        failure = Some(ScheduleError::GuardFailed {
+                            train: train_id,
+                            reason,
+                        });
+                        break;
+                    }
+                    Err(_) => {
+                        failure = Some(ScheduleError::GuardPanicked { train: train_id });
+                        break;
+                    }
+                }
+            }
+            if let Some(error) = failure {
+                let train_id = match &error {
+                    ScheduleError::GuardFailed { train, .. }
+                    | ScheduleError::GuardPanicked { train } => *train,
+                    _ => unreachable!(),
+                };
+                self.cancel(train_id)?;
+                return Err(error);
+            }
             let Some(position) = candidate else {
                 continue;
             };
@@ -204,9 +237,9 @@ impl<S, T> Scheduler<S, T> {
             self.trains[train_id.0].state = TrainState::Admitted(station_id);
             self.trains[train_id.0].guard = None;
             self.next_station = (station_id.0 + 1) % count;
-            return Some((train_id, station_id));
+            return Ok(Some((train_id, station_id)));
         }
-        None
+        Ok(None)
     }
 
     /// Runs one piece of station work with exclusive access to the station's
@@ -399,7 +432,7 @@ impl<S, T> Engine<S, T> {
     }
 
     pub fn run_one(&mut self) -> Result<Option<TrainId>, ScheduleError> {
-        let Some(mut work) = self.dispatch_next() else {
+        let Some(mut work) = self.dispatch_next()? else {
             return Ok(None);
         };
         let train_id = work.train_id;
@@ -414,19 +447,21 @@ impl<S, T> Engine<S, T> {
         Ok(Some(train_id))
     }
 
-    fn dispatch_next(&mut self) -> Option<WorkUnit<S, T>> {
-        let (train_id, _) = self.scheduler.admit_next()?;
+    fn dispatch_next(&mut self) -> Result<Option<WorkUnit<S, T>>, ScheduleError> {
+        let Some((train_id, _)) = self.scheduler.admit_next()? else {
+            return Ok(None);
+        };
         let (station_id, baggage, station) = self.scheduler.take_admitted(train_id);
         let continuation = self.continuations[train_id.0]
             .take()
             .expect("admitted train has continuation");
-        Some(WorkUnit {
+        Ok(Some(WorkUnit {
             train_id,
             station_id,
             baggage,
             station,
             continuation,
-        })
+        }))
     }
 
     fn complete(
@@ -531,9 +566,17 @@ fn pool_worker<S: Send, T: Send>(shared: &(Mutex<PoolState<S, T>>, Condvar)) {
             if state.error.is_some() {
                 return;
             }
-            if let Some(work) = state.engine.dispatch_next() {
-                state.active += 1;
-                break work;
+            match state.engine.dispatch_next() {
+                Ok(Some(work)) => {
+                    state.active += 1;
+                    break work;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    state.error.get_or_insert(error);
+                    shared.1.notify_all();
+                    return;
+                }
             }
             if state.active == 0 {
                 return;
@@ -584,25 +627,25 @@ mod tests {
             .spawn(
                 inbox,
                 None,
-                Some(Box::new(|_, state| state.message.is_some())),
+                Some(Box::new(|_, state| Ok(state.message.is_some()))),
             )
             .unwrap();
         let producer = scheduler.spawn(depot, Some("hello".into()), None).unwrap();
 
-        assert_eq!(scheduler.admit_next(), Some((producer, depot)));
-        assert_eq!(scheduler.admit_next(), None);
+        assert_eq!(scheduler.admit_next(), Ok(Some((producer, depot))));
+        assert_eq!(scheduler.admit_next(), Ok(None));
         assert_eq!(
             scheduler.train_state(consumer),
             Ok(TrainState::Queued(inbox))
         );
 
         scheduler.move_to(producer, inbox, None).unwrap();
-        assert_eq!(scheduler.admit_next(), Some((producer, inbox)));
+        assert_eq!(scheduler.admit_next(), Ok(Some((producer, inbox))));
         scheduler
             .with_admitted(producer, |cargo, state| state.message = cargo.take())
             .unwrap();
         scheduler.finish(producer).unwrap();
-        assert_eq!(scheduler.admit_next(), Some((consumer, inbox)));
+        assert_eq!(scheduler.admit_next(), Ok(Some((consumer, inbox))));
         scheduler
             .with_admitted(consumer, |cargo, state| *cargo = state.message.take())
             .unwrap();
@@ -615,15 +658,15 @@ mod tests {
         let mut scheduler = Scheduler::<bool, ()>::new();
         let station = scheduler.add_station(false).unwrap();
         let waiting = scheduler
-            .spawn(station, (), Some(Box::new(|_, ready| *ready)))
+            .spawn(station, (), Some(Box::new(|_, ready| Ok(*ready))))
             .unwrap();
         let arriving = scheduler.spawn(station, (), None).unwrap();
-        assert_eq!(scheduler.admit_next(), Some((arriving, station)));
+        assert_eq!(scheduler.admit_next(), Ok(Some((arriving, station))));
         scheduler
             .with_admitted(arriving, |_, ready| *ready = true)
             .unwrap();
         scheduler.finish(arriving).unwrap();
-        assert_eq!(scheduler.admit_next(), Some((waiting, station)));
+        assert_eq!(scheduler.admit_next(), Ok(Some((waiting, station))));
     }
 
     #[test]
@@ -632,7 +675,7 @@ mod tests {
         let first = scheduler.add_station(()).unwrap();
         let second = scheduler.add_station(()).unwrap();
         let train = scheduler.spawn(first, (), None).unwrap();
-        scheduler.admit_next();
+        scheduler.admit_next().unwrap();
         assert_eq!(
             scheduler.move_to(train, second, None),
             Err(ScheduleError::NoConnection {
@@ -655,16 +698,16 @@ mod tests {
         let holder = scheduler.spawn(destination, (), None).unwrap();
         let mover = scheduler.spawn(origin, (), None).unwrap();
         let follower = scheduler.spawn(origin, (), None).unwrap();
-        assert_eq!(scheduler.admit_next(), Some((mover, origin)));
-        assert_eq!(scheduler.admit_next(), Some((holder, destination)));
+        assert_eq!(scheduler.admit_next(), Ok(Some((mover, origin))));
+        assert_eq!(scheduler.admit_next(), Ok(Some((holder, destination))));
         scheduler.move_to(mover, destination, None).unwrap();
         assert_eq!(
             scheduler.train_state(mover),
             Ok(TrainState::Queued(destination))
         );
-        assert_eq!(scheduler.admit_next(), Some((follower, origin)));
+        assert_eq!(scheduler.admit_next(), Ok(Some((follower, origin))));
         scheduler.finish(holder).unwrap();
-        assert_eq!(scheduler.admit_next(), Some((mover, destination)));
+        assert_eq!(scheduler.admit_next(), Ok(Some((mover, destination))));
     }
 
     #[test]
@@ -711,7 +754,7 @@ mod tests {
             .spawn(
                 inbox,
                 Slot::empty(),
-                Some(Box::new(|_, station| station.message.is_some())),
+                Some(Box::new(|_, station| Ok(station.message.is_some()))),
                 |cargo, station| {
                     *cargo = Slot::occupied(station.message.take().unwrap());
                     TrainStep::Finish
@@ -783,9 +826,12 @@ mod tests {
         let mut engine = Engine::<bool, ()>::new();
         let station = engine.add_station(false).unwrap();
         let waiting = engine
-            .spawn(station, (), Some(Box::new(|_, ready| *ready)), |_, _| {
-                TrainStep::Finish
-            })
+            .spawn(
+                station,
+                (),
+                Some(Box::new(|_, ready| Ok(*ready))),
+                |_, _| TrainStep::Finish,
+            )
             .unwrap();
         assert_eq!(engine.run_workers(2), Ok(PoolRun::Parked));
         assert_eq!(
@@ -826,7 +872,7 @@ mod tests {
             .spawn(
                 station,
                 (),
-                Some(Box::new(|_, message| message.is_some())),
+                Some(Box::new(|_, message| Ok(message.is_some()))),
                 |_, message| {
                     assert_eq!(message.take(), Some(42));
                     TrainStep::Finish
@@ -862,5 +908,59 @@ mod tests {
             Ok(TrainState::Cancelled)
         );
         assert_eq!(engine.run_one(), Ok(Some(survivor)));
+    }
+
+    #[test]
+    fn failing_guard_cancels_only_its_train_and_keeps_baggage() {
+        let mut scheduler = Scheduler::<(), Vec<i64>>::new();
+        let station = scheduler.add_station(()).unwrap();
+        let failed = scheduler
+            .spawn(
+                station,
+                vec![1, 2],
+                Some(Box::new(|_, _| Err("guard division by zero".to_owned()))),
+            )
+            .unwrap();
+        let survivor = scheduler.spawn(station, vec![3], None).unwrap();
+        assert_eq!(
+            scheduler.admit_next(),
+            Err(ScheduleError::GuardFailed {
+                train: failed,
+                reason: "guard division by zero".to_owned(),
+            })
+        );
+        assert_eq!(scheduler.train_state(failed), Ok(TrainState::Cancelled));
+        assert_eq!(scheduler.trains[failed.0].baggage, Some(vec![1, 2]));
+        assert_eq!(scheduler.admit_next(), Ok(Some((survivor, station))));
+    }
+
+    #[test]
+    fn panicking_guard_does_not_poison_worker_pool() {
+        let mut engine = Engine::<(), ()>::new();
+        let station = engine.add_station(()).unwrap();
+        let failed = engine
+            .spawn(
+                station,
+                (),
+                Some(Box::new(|_, _| panic!("guard failed"))),
+                |_, _| TrainStep::Finish,
+            )
+            .unwrap();
+        let survivor = engine
+            .spawn(station, (), None, |_, _| TrainStep::Finish)
+            .unwrap();
+        assert_eq!(
+            engine.run_workers(2),
+            Err(ScheduleError::GuardPanicked { train: failed })
+        );
+        assert_eq!(
+            engine.scheduler().train_state(failed),
+            Ok(TrainState::Cancelled)
+        );
+        assert_eq!(engine.run_workers(2), Ok(PoolRun::Completed));
+        assert_eq!(
+            engine.scheduler().train_state(survivor),
+            Ok(TrainState::Finished)
+        );
     }
 }
