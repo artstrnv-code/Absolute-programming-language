@@ -11,6 +11,7 @@ members = [
     "crates/apl_runtime",
     "crates/apl_router",
     "crates/apl_studio",
+    "crates/apl_threads",
     "crates/apl_windows",
 ]
 resolver = "2"

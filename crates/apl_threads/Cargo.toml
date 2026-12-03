@@ -1,0 +1,5 @@
+[package]
+name = "apl_threads"
+edition.workspace = true
+license.workspace = true
+version.workspace = true

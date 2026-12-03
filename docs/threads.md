@@ -8,8 +8,12 @@ signaling, waits, and processor count functions. The
 [`windows_thread_primitives.apl`](../examples/windows_thread_primitives.apl)
 example checks those imports in both execution modes. A `CALLBACK_THREAD`
 endpoint records one native callback and returns a fixed result; it does not
-execute APL code concurrently. The virtual-task scheduler and the station
-syntax below remain unimplemented.
+execute APL code concurrently. The host-independent cooperative scheduler in
+[`apl_threads`](../crates/apl_threads/src/lib.rs) now handles station queues,
+guarded admission, saved continuations, and atomic cargo moves without
+blocking on a waiting train. It currently runs on one calling thread and is
+not yet connected to APL source, the interpreter, or native compilation.
+The station syntax below remains unimplemented.
 
 The `threads` library can begin after minimal worker, parking, and wakeup
 primitives work on one supported host; complete Windows and Linux libraries
