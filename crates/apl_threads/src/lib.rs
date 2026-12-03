@@ -29,6 +29,7 @@ pub enum ScheduleError {
     UnknownStation,
     UnknownTrain,
     NotAdmitted,
+    StationOccupied,
     NoConnection { from: StationId, to: StationId },
     InvalidWorkerCount,
     ContinuationPanicked,
@@ -258,6 +259,23 @@ impl<S, T> Scheduler<S, T> {
         ))
     }
 
+    /// Applies a host event to a free station. This can make a parked guard
+    /// eligible without reserving a worker for the waiting train.
+    pub fn with_free_station<R>(
+        &mut self,
+        station_id: StationId,
+        update: impl FnOnce(&mut S) -> R,
+    ) -> Result<R, ScheduleError> {
+        let station = self
+            .stations
+            .get_mut(station_id.0)
+            .ok_or(ScheduleError::UnknownStation)?;
+        if station.occupant.is_some() {
+            return Err(ScheduleError::StationOccupied);
+        }
+        Ok(update(station.state.as_mut().expect("free station has state")))
+    }
+
     /// Releases the current station before queuing at the next one. A failed
     /// route check leaves the train admitted at its original station.
     pub fn move_to(
@@ -416,6 +434,14 @@ impl<S, T> Engine<S, T> {
 
     pub fn connect(&mut self, from: StationId, to: StationId) -> Result<(), ScheduleError> {
         self.scheduler.connect(from, to)
+    }
+
+    pub fn with_free_station<R>(
+        &mut self,
+        station_id: StationId,
+        update: impl FnOnce(&mut S) -> R,
+    ) -> Result<R, ScheduleError> {
+        self.scheduler.with_free_station(station_id, update)
     }
 
     pub fn spawn(
@@ -838,6 +864,22 @@ mod tests {
             engine.scheduler().train_state(waiting),
             Ok(TrainState::Queued(station))
         );
+        engine.with_free_station(station, |ready| *ready = true).unwrap();
+        assert_eq!(engine.run_workers(2), Ok(PoolRun::Completed));
+        assert_eq!(engine.scheduler().train_state(waiting), Ok(TrainState::Finished));
+    }
+
+    #[test]
+    fn host_cannot_change_station_occupied_by_train() {
+        let mut scheduler = Scheduler::<i64, ()>::new();
+        let station = scheduler.add_station(1).unwrap();
+        scheduler.spawn(station, (), None).unwrap();
+        scheduler.admit_next().unwrap();
+        assert_eq!(
+            scheduler.with_free_station(station, |value| *value = 2),
+            Err(ScheduleError::StationOccupied)
+        );
+        assert_eq!(scheduler.stations[station.0].state, Some(1));
     }
 
     #[test]

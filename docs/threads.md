@@ -14,8 +14,10 @@ execute APL code concurrently. The host-independent cooperative scheduler in
 guarded admission, saved continuations, and atomic cargo moves without
 blocking on a waiting train. Its bounded native worker pool runs admitted
 trains concurrently at different stations and returns when all remaining
-trains are parked. It is not yet connected to APL source, the interpreter, or
-native compilation.
+trains are parked. A host event can update a free station through
+`Engine::with_free_station` and resume those trains; an occupied station rejects
+that update. It is not yet connected to APL source, the interpreter, or native
+compilation.
 
 The station declaration is now recognized by both APL frontends, but execution
 still reports an explicit unsupported-runtime error.
