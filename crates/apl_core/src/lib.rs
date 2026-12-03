@@ -31,6 +31,7 @@ pub enum Statement {
     },
     VTimeDecl(VTimeDecl),
     FunctionDecl(FunctionDecl),
+    StationDecl(StationDecl),
     Assignment(Assignment),
     InfoAssignment(InfoAssignment),
     AddToList {
@@ -108,6 +109,25 @@ pub struct FunctionDecl {
     pub param_contracts: Vec<FunctionContract>,
     pub return_contract: FunctionContract,
     pub body: Vec<Statement>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StationDecl {
+    pub name: String,
+    pub fields: Vec<StationFieldDecl>,
+    pub links: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StationFieldDecl {
+    pub access: StationAccess,
+    pub declaration: Box<Statement>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StationAccess {
+    Read,
+    Write,
 }
 
 /// A function contract is intentionally separate from declaration syntax.
@@ -515,6 +535,7 @@ pub enum CheckError {
 pub fn validate_program(program: &Program) -> Result<(), CheckError> {
     let mut checker = Checker::default();
     let statements = checker.collect_composition(&program.statements)?;
+    validate_station_graph(&statements)?;
     checker.collect_functions(&statements)?;
     checker.check_namespace_conflicts()?;
     checker.check_statements(&statements)
@@ -526,6 +547,7 @@ pub fn validate_executable_program(program: &Program) -> Result<(), CheckError> 
         ..Checker::default()
     };
     let statements = checker.collect_composition(&program.statements)?;
+    validate_station_graph(&statements)?;
     checker.validate_executable_shape(&statements)?;
     checker.collect_functions(&statements)?;
     checker.check_namespace_conflicts()?;
@@ -554,6 +576,7 @@ pub fn validate_executable_structure(program: &Program) -> Result<(), CheckError
         .cloned()
         .collect::<Vec<_>>();
     checker.validate_executable_shape(&statements)?;
+    validate_station_graph(&statements)?;
     validate_standard_call_prefixes(&statements, std_open)
 }
 
@@ -566,6 +589,7 @@ pub fn validate_program_with_prelude(
     checker.check_statements(&prelude.statements)?;
 
     let statements = checker.collect_composition(&program.statements)?;
+    validate_station_graph(&statements)?;
     checker.collect_functions(&statements)?;
     checker.check_namespace_conflicts()?;
     checker.check_statements(&statements)
@@ -581,10 +605,51 @@ pub fn validate_executable_program_with_prelude(
 
     checker.require_std_prefix = true;
     let statements = checker.collect_composition(&program.statements)?;
+    validate_station_graph(&statements)?;
     checker.validate_executable_shape(&statements)?;
     checker.collect_functions(&statements)?;
     checker.check_namespace_conflicts()?;
     checker.check_statements(&statements)
+}
+
+fn validate_station_graph(statements: &[Statement]) -> Result<(), CheckError> {
+    let mut names = HashSet::new();
+    let mut field_owners = HashMap::new();
+    for statement in statements {
+        let Statement::StationDecl(station) = statement else { continue };
+        validate_variable_name(&station.name)?;
+        if !names.insert(station.name.as_str()) {
+            return Err(CheckError::InvalidOperation(format!("duplicate station `{}`", station.name)));
+        }
+        let mut local_fields = HashSet::new();
+        for field in &station.fields {
+            let name = match field.declaration.as_ref() {
+                Statement::VariableDecl(decl) => &decl.name,
+                Statement::ListDecl(decl) => &decl.name,
+                _ => return Err(CheckError::InvalidOperation("station field requires a typed declaration".to_owned())),
+            };
+            validate_variable_name(name)?;
+            if !local_fields.insert(name.as_str()) {
+                return Err(CheckError::InvalidOperation(format!("duplicate field `{name}` in station `{}`", station.name)));
+            }
+            if let Some(owner) = field_owners.insert(name.as_str(), station.name.as_str()) {
+                return Err(CheckError::InvalidOperation(format!("field `{name}` belongs to both `{owner}` and `{}`", station.name)));
+            }
+        }
+    }
+    for statement in statements {
+        let Statement::StationDecl(station) = statement else { continue };
+        let mut links = HashSet::new();
+        for target in &station.links {
+            if !names.contains(target.as_str()) {
+                return Err(CheckError::InvalidOperation(format!("station `{}` links to unknown station `{target}`", station.name)));
+            }
+            if !links.insert(target.as_str()) {
+                return Err(CheckError::InvalidOperation(format!("duplicate link from `{}` to `{target}`", station.name)));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -792,6 +857,7 @@ impl Checker {
                     | Statement::DictDecl(_)
                     | Statement::VTimeDecl(_)
                     | Statement::FunctionDecl(_)
+                    | Statement::StationDecl(_)
             )
         }) {
             return Err(CheckError::TopLevelExecutableStatement);
@@ -861,6 +927,7 @@ impl Checker {
             }
             Statement::VTimeDecl(decl) => self.check_vtime_decl(decl),
             Statement::FunctionDecl(function) => self.check_function_decl(function),
+            Statement::StationDecl(station) => self.check_station_decl(station),
             Statement::Assignment(assignment) => self.check_assignment(assignment),
             Statement::InfoAssignment(assignment) => self.check_info_assignment(assignment),
             Statement::AddToList { list_name, element } => {
@@ -986,6 +1053,30 @@ impl Checker {
                 value_type: decl.value_type,
             },
         );
+        Ok(())
+    }
+
+    fn check_station_decl(&mut self, station: &StationDecl) -> Result<(), CheckError> {
+        if self.function_depth != 0 {
+            return Err(CheckError::InvalidOperation(
+                "station declaration must be top level".to_owned(),
+            ));
+        }
+        for field in &station.fields {
+            match field.declaration.as_ref() {
+                Statement::VariableDecl(decl) => {
+                    let actual = self.check_expression(&decl.initial_value)?;
+                    let protection = decl.kind.protection();
+                    self.ensure_assignable(&decl.name, actual, decl.value_type, protection)?;
+                }
+                Statement::ListDecl(decl) => {
+                    for element in &decl.elements {
+                        self.check_list_element(element)?;
+                    }
+                }
+                _ => unreachable!("station graph validation checked field declarations"),
+            }
+        }
         Ok(())
     }
 
@@ -2980,6 +3071,11 @@ fn validate_standard_call_prefixes(
             }
             Statement::FunctionDecl(function) => {
                 validate_standard_call_prefixes(&function.body, std_open)?
+            }
+            Statement::StationDecl(station) => {
+                for field in &station.fields {
+                    validate_standard_call_prefixes(std::slice::from_ref(field.declaration.as_ref()), std_open)?;
+                }
             }
             Statement::Assignment(assignment) => {
                 validate_expression_prefixes(&assignment.value, std_open)?

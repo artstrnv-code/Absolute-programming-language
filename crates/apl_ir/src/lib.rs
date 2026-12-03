@@ -3,6 +3,7 @@ use apl_core::{
     DictDecl, DictEntry, IfStatement, ListDecl, ListElement, MatchCase, MatchPattern, MatchStatement, PickStatement,
     Program, ProtectionLevel, Statement, UnaryOperator, VTimeDecl, Value, ValueType, VariableDecl,
     VariableKind, WhileStatement,
+    StationDecl, StationFieldDecl, StationAccess,
 };
 
 const MAGIC_V1: &[u8; 8] = b"APLIR001";
@@ -162,6 +163,18 @@ impl Writer {
                     self.function_contract(*contract);
                 }
                 self.statements(&function.body)
+            }
+            Statement::StationDecl(station) => {
+                self.u8(29);
+                self.string(&station.name)?;
+                self.len(station.fields.len())?;
+                for field in &station.fields {
+                    self.u8(match field.access { StationAccess::Read => 0, StationAccess::Write => 1 });
+                    self.statement(&field.declaration)?;
+                }
+                self.len(station.links.len())?;
+                for link in &station.links { self.string(link)?; }
+                Ok(())
             }
             Statement::Assignment(assignment) => {
                 self.u8(4);
@@ -649,6 +662,24 @@ impl<'a> Reader<'a> {
                 initial_value: self.expression()?,
             })),
             3 => Ok(Statement::FunctionDecl(self.function_decl()?)),
+            29 => {
+                let name = self.string()?;
+                let field_count = self.len()?;
+                let mut fields = Vec::with_capacity(field_count);
+                for _ in 0..field_count {
+                    let access = match self.u8()? {
+                        0 => StationAccess::Read,
+                        1 => StationAccess::Write,
+                        tag => return Err(IrError::InvalidTag { kind: "StationAccess", tag }),
+                    };
+                    let declaration = Box::new(self.statement()?);
+                    fields.push(StationFieldDecl { access, declaration });
+                }
+                let link_count = self.len()?;
+                let mut links = Vec::with_capacity(link_count);
+                for _ in 0..link_count { links.push(self.string()?); }
+                Ok(Statement::StationDecl(StationDecl { name, fields, links }))
+            }
             4 => Ok(Statement::Assignment(Assignment {
                 name: self.string()?,
                 operator: self.assignment_operator()?,
@@ -1202,5 +1233,21 @@ mod tests {
     #[test]
     fn rejects_bad_magic() {
         assert_eq!(decode_program(b"nope"), Err(IrError::UnexpectedEof));
+    }
+
+    #[test]
+    fn round_trips_station_graph_and_field_access() {
+        let program = Program::new(vec![Statement::StationDecl(StationDecl {
+            name: "inbox".to_owned(),
+            fields: vec![StationFieldDecl {
+                access: StationAccess::Write,
+                declaration: Box::new(Statement::ListDecl(ListDecl {
+                    name: "messages".to_owned(),
+                    elements: vec![],
+                })),
+            }],
+            links: vec!["depot".to_owned()],
+        })]);
+        assert_eq!(decode_program(&encode_program(&program).unwrap()).unwrap(), program);
     }
 }

@@ -1,7 +1,8 @@
 # Planned Threads Library
 
-Status: planned design. None of the syntax in this document is implemented or
-accepted as final parser syntax.
+Status: partial implementation. The `station` declaration shape shown below
+is provisionally parsed and graph-checked. `thread` and `go` are still design
+syntax; none of these declarations execute APL train code yet.
 
 The Windows low-level module now imports native thread creation, event
 signaling, waits, and processor count functions. The
@@ -15,7 +16,9 @@ blocking on a waiting train. Its bounded native worker pool runs admitted
 trains concurrently at different stations and returns when all remaining
 trains are parked. It is not yet connected to APL source, the interpreter, or
 native compilation.
-The station syntax below remains unimplemented.
+
+The station declaration is now recognized by both APL frontends, but execution
+still reports an explicit unsupported-runtime error.
 
 The `threads` library can begin after minimal worker, parking, and wakeup
 primitives work on one supported host; complete Windows and Linux libraries
@@ -36,7 +39,7 @@ continuation; it must not block a worker thread. The compiler may lower a
 thread to a stackless state machine whose suspension points are station moves,
 guarded waits, and supported asynchronous operations.
 
-The intended declaration shape is:
+The current station declaration and proposed thread declaration look like this:
 
 ```apl
 station inbox {
@@ -55,8 +58,9 @@ thread courier {
 `start` names a station symbol rather than a string so the compiler can check
 the graph. Fields are declared and initialized inside their owning `station`
 or `thread`; `read` and `write` are part of station-field declarations, not
-imports of mutable globals. The example is a declaration sketch, not accepted
-parser syntax. The exact movement and operation syntax remains open.
+imports of mutable globals. The `station` declaration is accepted provisionally;
+`thread` is still a design sketch. The exact movement and operation syntax
+remains open.
 
 ## Execution Lifecycle
 
@@ -268,7 +272,7 @@ delivery; a depot/error-station policy is the current direction.
 
 ## Unsettled Interface Decisions
 
-The declaration sketch above is not parser syntax. The final forms for
+The `thread` declaration sketch above is not parser syntax. The final forms for
 spawning, station work, movement, `copy`/`take`/`put`/`snapshot`, and joining a
 train are still open. The recovery route for owned cargo after a failed train
 remains open as described above. Arbitration and starvation policy between

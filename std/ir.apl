@@ -202,6 +202,10 @@ func anys VTime ir.compile_node(anys VTime node) {
     return [ir.OP_FUNC, get(node, 1), get(node, 2), ir.compile_ast(get(node, 3))]
   }
 
+  if kind == parser.NODE_STATION {
+    return [ir.OP_ERROR, "station execution is not connected to the APL runtime yet"]
+  }
+
   if kind == parser.NODE_RETURN {
     return [ir.OP_RETURN, ir.compile_expr(get(node, 1))]
   }

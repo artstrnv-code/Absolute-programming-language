@@ -13,7 +13,7 @@ AVStr lexer.TOKEN_LIST_NEWLINE = "ListNewline"
 AVStr lexer.TOKEN_ERROR = "Error"
 AVStr lexer.TOKEN_EOF = "Eof"
 
-List lexer.KEYWORDS = ["include", "exclude", "using", "namespace", "nc", "if", "else", "while", "match", "case", "default", "pick", "break", "continue",
+List lexer.KEYWORDS = ["include", "exclude", "using", "namespace", "nc", "if", "else", "while", "match", "case", "default", "pick", "break", "continue", "station",
     "dict", "class", "struct", "override", "func", "DLLfunc", "return", "ERR", "true", "false", "and", "or", "not",
     "out", "input", "secret", "secretup", "info", "stop", "fail", "NONE",
     "VTime", "List", "AV", "ASV", "SASV",

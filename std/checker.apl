@@ -3752,6 +3752,13 @@ func anys VTime checker.validate_statement(anys VTime node, anys VTime names, an
     return checker.fail(names, "composition directive must be top-level")
   }
 
+  if kind == parser.NODE_STATION {
+    if in_function {
+      return checker.fail_at_node(names, "station declaration must be top-level", node)
+    }
+    return checker.ok(names)
+  }
+
   VTime collision_state = checker.validate_decl_collision(node, names, allow_predeclared_func)
 
   if get(collision_state, 0) != checker.STATUS_OK {
@@ -4704,7 +4711,7 @@ func anys VTime checker.validate_executable_shape(anys VTime statements) {
           return checker.fail_at_node([], "std::main may finish without returning AVInt", statement)
         }
       }
-    } else if ((kind != parser.NODE_DECL) and (kind != parser.NODE_LIST_DECL)) and (kind != parser.NODE_VTIME_DECL) {
+    } else if (((kind != parser.NODE_DECL) and (kind != parser.NODE_LIST_DECL)) and (kind != parser.NODE_VTIME_DECL)) and (kind != parser.NODE_STATION) {
       return checker.fail_at_node([], "executable statement must be inside std::main", statement)
     }
   }
@@ -4717,6 +4724,48 @@ func anys VTime checker.validate_executable_shape(anys VTime statements) {
     return checker.fail([], "duplicate std::main")
   }
 
+  return checker.ok([])
+}
+
+func anys VTime checker.validate_station_graph(anys VTime statements) {
+  VTime station_names = []
+  VTime field_owners = []
+  pick(statements): statement {
+    if parser.node_kind(statement) == parser.NODE_STATION {
+      VTime station_name = get(statement, 1)
+      if parser.includes_value(station_names, station_name) {
+        return checker.fail_at_node([], join(["duplicate station `", station_name, "`"], ""), statement)
+      }
+      add(station_names, station_name)
+      pick(get(statement, 2)): field_entry {
+        VTime field = get(field_entry, 1)
+        VTime field_name = get(field, 1)
+        if parser.node_kind(field) == parser.NODE_DECL {
+          field_name = get(field, 2)
+        }
+        pick(field_owners): owner {
+          if get(owner, 0) == field_name {
+            return checker.fail_at_node([], join(["field `", field_name, "` belongs to both `", get(owner, 1), "` and `", station_name, "`"], ""), statement)
+          }
+        }
+        add(field_owners, [field_name, station_name])
+      }
+    }
+  }
+  pick(statements): statement {
+    if parser.node_kind(statement) == parser.NODE_STATION {
+      VTime targets = []
+      pick(get(statement, 3)): target {
+        if parser.includes_value(station_names, target) != true {
+          return checker.fail_at_node([], join(["station `", get(statement, 1), "` links to unknown station `", target, "`"], ""), statement)
+        }
+        if parser.includes_value(targets, target) {
+          return checker.fail_at_node([], join(["duplicate link from `", get(statement, 1), "` to `", target, "`"], ""), statement)
+        }
+        add(targets, target)
+      }
+    }
+  }
   return checker.ok([])
 }
 
@@ -4755,6 +4804,11 @@ func anys VTime checker.validate_report_with_library_symbols_mode(anys VTime sta
     return checker.failure_report(checker.fail_at_node([], get(class_report, 1), get(class_report, 2)))
   }
   checked_statements = get(class_report, 1)
+
+  VTime station_state = checker.validate_station_graph(checked_statements)
+  if get(station_state, 0) != checker.STATUS_OK {
+    return checker.failure_report(station_state)
+  }
 
   if strict_executable {
     VTime shape_state = checker.validate_executable_shape(checked_statements)

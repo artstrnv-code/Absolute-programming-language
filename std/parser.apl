@@ -30,6 +30,7 @@ AVStr parser.NODE_USING = "UsingNamespace"
 AVStr parser.NODE_NC = "NoConflicts"
 AVStr parser.NODE_CLASS = "Class"
 AVStr parser.NODE_STRUCT = "Struct"
+AVStr parser.NODE_STATION = "Station"
 AVStr parser.NODE_CLASS_INSTANCE = "ClassInstance"
 AVStr parser.NODE_ATTRIBUTED = "Attributed"
 AVStr parser.NODE_ERROR = "Error"
@@ -63,7 +64,7 @@ List parser.DECL_KEYWORDS = ["AVInt", "AVFloat", "AVBool", "AVStr", "AVBytes", "
 
 List parser.ASSIGN_OPS = ["=", "+=", "-=", "*=", "/=", "%="]
 List parser.BINARY_OPS = ["==", "!=", ">", "<", ">=", "<=", "and", "or", "+", "-", "*", "/", "**", "%"]
-List parser.STATEMENT_KEYWORDS = ["dict", "include", "exclude", "using", "nc", "class", "struct", "if", "func", "DLLfunc", "while", "match", "pick", "break", "continue", "return", "secretup", "stop", "fail", "out", "VTime", "List"]
+List parser.STATEMENT_KEYWORDS = ["dict", "include", "exclude", "using", "nc", "class", "struct", "station", "if", "func", "DLLfunc", "while", "match", "pick", "break", "continue", "return", "secretup", "stop", "fail", "out", "VTime", "List"]
 
 func anys VTime parser.node_kind(anys VTime node) {
   return get(node, 0)
@@ -1245,6 +1246,75 @@ func anys VTime parser.parse_statement(anys VTime tokens, anys VTime index) {
     }
 
     return [parser.node_at([parser.NODE_NC, namespaces], index), namespace_index]
+  }
+
+  if parser.is_keyword_token(token, "station") {
+    VTime name_token = get(tokens, index + 1)
+    if parser.is_identifier_token(name_token) != true {
+      return parser.error(tokens, "station expects identifier", index + 1)
+    }
+    if parser.is_symbol_token(get(tokens, index + 2), "{") != true {
+      return parser.error(tokens, "station expects {", index + 2)
+    }
+    VTime station_index = index + 3
+    if parser.is_newline_token(get(tokens, station_index)) != true {
+      return parser.error(tokens, "station body must start on a new line", station_index)
+    }
+    station_index = parser.skip_newlines(tokens, station_index)
+    VTime fields = []
+    VTime links = []
+    VTime links_seen = false
+    while (station_index < len(tokens)) (-1) {
+      VTime member = get(tokens, station_index)
+      if parser.is_symbol_token(member, "}") {
+        return [parser.node_at([parser.NODE_STATION, lexer.token_value(name_token), fields, links], index), station_index + 1]
+      }
+      if parser.is_word_token(member, "links") {
+        if links_seen {
+          return parser.error(tokens, "station links may appear only once", station_index)
+        }
+        links_seen = true
+        station_index += 1
+        if parser.is_identifier_token(get(tokens, station_index)) != true {
+          return parser.error(tokens, "links expects station identifier", station_index)
+        }
+        add(links, lexer.token_value(get(tokens, station_index)))
+        station_index += 1
+        while (parser.is_symbol_token(get(tokens, station_index), ",")) (-1) {
+          station_index += 1
+          if parser.is_identifier_token(get(tokens, station_index)) != true {
+            return parser.error(tokens, "links expects station identifier", station_index)
+          }
+          add(links, lexer.token_value(get(tokens, station_index)))
+          station_index += 1
+        }
+      } else {
+        VTime access = NONE
+        if parser.is_word_token(member, "read") {
+          access = "read"
+        } else if parser.is_word_token(member, "write") {
+          access = "write"
+        } else {
+          return parser.error(tokens, "station body expects read, write, or links", station_index)
+        }
+        VTime parsed_field = parser.parse_statement(tokens, station_index + 1)
+        VTime field = get(parsed_field, 0)
+        if parser.node_kind(field) == parser.NODE_ERROR {
+          return parsed_field
+        }
+        if (parser.node_kind(field) != parser.NODE_DECL) and (parser.node_kind(field) != parser.NODE_LIST_DECL) {
+          return parser.error(tokens, "station field requires a typed value or List declaration", station_index + 1)
+        }
+        add(fields, [access, field])
+        station_index = get(parsed_field, 1)
+      }
+      VTime member_end = parser.line_end_index(tokens, station_index)
+      if member_end < 0 {
+        return parser.error(tokens, "expected end of line after station member", station_index)
+      }
+      station_index = member_end
+    }
+    return parser.error(tokens, "station expects }", station_index)
   }
 
   if parser.is_keyword_token(token, "struct") {

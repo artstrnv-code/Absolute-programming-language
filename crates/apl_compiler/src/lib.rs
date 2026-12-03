@@ -2671,6 +2671,21 @@ mod tests {
     }
 
     #[test]
+    fn station_source_reaches_explicit_runtime_boundary() {
+        let source = "station inbox {\n  write AVInt value = 0\n}\nAVInt std::main() {\n  return 0\n}";
+        let error = compile_linked_artifact(source).unwrap_err();
+        assert!(format!("{error:?}").contains("station execution"), "{error:?}");
+
+        let unknown = "station inbox {\n  links missing\n}\nAVInt std::main() {\n  return 0\n}";
+        let error = compile_linked_artifact(unknown).unwrap_err();
+        assert!(format!("{error:?}").contains("unknown station"), "{error:?}");
+
+        let shared = "station a {\n  read AVInt value = 1\n}\nstation b {\n  write AVInt value = 2\n}\nAVInt std::main() {\n  return 0\n}";
+        let error = compile_linked_artifact(shared).unwrap_err();
+        assert!(format!("{error:?}").contains("belongs to both"), "{error:?}");
+    }
+
+    #[test]
     fn linked_artifact_honors_base_composition_directives() {
         let artifact = compile_linked_artifact(
             "include >> base\nexclude \"pick\" << base\nexclude \"len\" << base\nout 42",

@@ -2,7 +2,7 @@ use apl_core::{
     Assignment, AssignmentOperator, BinaryOperator, ElseIfBranch, Expression, FunctionContract, FunctionDecl,
     DictDecl, DictEntry, IfStatement, InfoAssignment, ListDecl, ListElement, MatchCase, MatchPattern, MatchStatement,
     PickStatement, Program, ProtectionLevel, Statement, UnaryOperator, VTimeDecl, Value, ValueType,
-    VariableDecl, WhileStatement,
+    VariableDecl, WhileStatement, StationDecl, StationFieldDecl, StationAccess,
 };
 
 pub fn parse_program(source: &str) -> Result<Program, ParseError> {
@@ -323,6 +323,10 @@ impl Parser<'_> {
             return Ok(Statement::NoConflicts(namespaces));
         }
 
+        if self.eat_keyword("station") {
+            return self.parse_station_decl().map(Statement::StationDecl);
+        }
+
         if self.check_keyword("class") {
             return self.parse_class_placeholder().map(Statement::FunctionDecl);
         }
@@ -501,6 +505,48 @@ impl Parser<'_> {
         }
         self.expect_symbol(Symbol::RightBrace)?;
         Ok(DictDecl { name, entries })
+    }
+
+    fn parse_station_decl(&mut self) -> Result<StationDecl, ParseError> {
+        let name = self.expect_ident()?;
+        self.expect_symbol(Symbol::LeftBrace)?;
+        self.expect_newline("station body must start on a new line")?;
+        self.skip_newlines();
+        let mut fields = Vec::new();
+        let mut links = Vec::new();
+        let mut links_seen = false;
+        while !self.check_symbol(Symbol::RightBrace) {
+            if self.is_done() {
+                return Err(self.error("expected `}` after station body"));
+            }
+            if self.eat_word("links") {
+                if links_seen {
+                    return Err(self.error("station `links` may appear only once"));
+                }
+                links_seen = true;
+                links.push(self.expect_ident()?);
+                while self.eat_symbol(Symbol::Comma) {
+                    links.push(self.expect_ident()?);
+                }
+            } else {
+                let access = if self.eat_word("read") {
+                    StationAccess::Read
+                } else if self.eat_word("write") {
+                    StationAccess::Write
+                } else {
+                    return Err(self.error("station body expects `read`, `write`, or `links`"));
+                };
+                let declaration = self.parse_statement()?;
+                if !matches!(declaration, Statement::VariableDecl(_) | Statement::ListDecl(_)) {
+                    return Err(self.error("station field requires a typed value or List declaration"));
+                }
+                fields.push(StationFieldDecl { access, declaration: Box::new(declaration) });
+            }
+            self.expect_statement_end()?;
+            self.skip_newlines();
+        }
+        self.expect_symbol(Symbol::RightBrace)?;
+        Ok(StationDecl { name, fields, links })
     }
 
     fn looks_like_dict_set(&self) -> bool {
@@ -2275,6 +2321,7 @@ fn is_keyword(value: &str) -> bool {
             | "pick"
             | "class"
             | "struct"
+            | "station"
             | "override"
             | "break"
             | "continue"
@@ -2315,6 +2362,27 @@ fn is_ident_continue(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_station_fields_and_checks_graph() {
+        let source = "station depot {\n  write AVInt ready = 0\n  links inbox\n}\nstation inbox {\n  read List messages = []\n}";
+        let program = parse_program(source).unwrap();
+        let Statement::StationDecl(depot) = &program.statements[0] else { panic!("station expected") };
+        assert_eq!(depot.name, "depot");
+        assert_eq!(depot.links, ["inbox"]);
+        assert_eq!(depot.fields[0].access, StationAccess::Write);
+        assert!(validate_program(&program).is_ok());
+
+        let missing = parse_program("station depot {\n  links unknown\n}").unwrap();
+        assert!(matches!(validate_program(&missing), Err(apl_core::CheckError::InvalidOperation(message)) if message.contains("unknown station")));
+        let shared = parse_program("station a {\n  read AVInt value = 1\n}\nstation b {\n  write AVInt value = 2\n}").unwrap();
+        assert!(matches!(validate_program(&shared), Err(apl_core::CheckError::InvalidOperation(message)) if message.contains("belongs to both")));
+
+        let bad_type = parse_program("station a {\n  read AVInt value = \"wrong\"\n}").unwrap();
+        assert!(matches!(validate_program(&bad_type), Err(apl_core::CheckError::TypeMismatch { .. })));
+        let isolated = parse_program("station a {\n  read AVInt value = 1\n}\nout value").unwrap();
+        assert_eq!(validate_program(&isolated), Err(apl_core::CheckError::UnknownVariable("value".to_owned())));
+    }
 
     #[test]
     fn gathers_separate_syntax_errors_inside_main() {
