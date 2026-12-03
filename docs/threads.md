@@ -33,20 +33,24 @@ guarded waits, and supported asynchronous operations.
 The intended declaration shape is:
 
 ```apl
-station calculate {
-  read x, y
-  write z
-  links depot0, output
+station inbox {
+  read AVInt capacity = 64
+  write List messages = []
+  links depot0, process
 }
 
-thread counter {
-  AVInt register = 0
+thread courier {
+  AVInt delivered = 0
+  List cargo = []
   start depot0
 }
 ```
 
 `start` names a station symbol rather than a string so the compiler can check
-the graph. The exact declaration and movement syntax remains open design work.
+the graph. Fields are declared and initialized inside their owning `station`
+or `thread`; `read` and `write` are part of station-field declarations, not
+imports of mutable globals. The example is a declaration sketch, not accepted
+parser syntax. The exact movement and operation syntax remains open.
 
 ## Execution Lifecycle
 
@@ -94,16 +98,22 @@ after immutable values have a complete language contract.
 ## Station Fields And Train Baggage
 
 A station field is one persistent slot with a declared value type and
-protection level. It is initialized once for the graph, not once per arriving
-train. A `read` declaration permits observation of that field while admitted;
-`write` also permits mutation and ownership transfer out of or into the slot.
+initial value. Its declaration appears inside its owning station and is
+initialized once for the graph, not once per arriving train. Scalar and
+structure fields have explicit secrecy contracts; a `List` retains the
+effective protection of its contents. A `read` declaration permits observation
+of that field while admitted; `write` also permits mutation and ownership
+transfer out of or into the slot.
+
 Neither declaration creates a second copy of the field in a train. A station
 field cannot be addressed from the program's ordinary global scope or through
 another station.
 
-A train field is a private slot with its own declared type and protection. Each
-spawned instance initializes its own set of these slots. The slots travel with
-that instance through moves and parking; changing the native worker that runs
+A train field is a private slot with its own declared type, initial value, and
+protection contract. Each spawned instance initializes its own set of these
+slots, including a separately owned initial `List` rather than a shared
+mutable default. The slots travel with that instance through moves and
+parking; changing the native worker that runs
 the train does not create another logical copy. At most one native worker may
 execute a particular train at a time. Another train cannot name, borrow, or
 mutate these fields, including while their owner is parked.
@@ -178,14 +188,26 @@ publish them. Another thread cannot address or alias them directly.
 
 Persistent thread fields require concrete types. `VTime` is not permitted as a
 thread field because it is a temporary dynamic type, not persistent program
-state.
+state. The first baggage types include scalar values, strings and bytes,
+structures whose contents satisfy the same rules, and `List` transferred by
+ownership. Classes and raw pointers need separate transfer contracts.
+
+A baggage `List` may cross a station boundary as a whole through `take` or
+`put`; the source becomes empty and the destination becomes its only mutable
+owner. A list containing another list is transferable only if its reachable
+contents also satisfy the transfer contract. A list containing a class
+reference, raw pointer, or other shared mutable identity is not transferable
+under this first contract. Scheduler handoff between native workers must
+preserve this logical move without exposing a mutable alias or simply sharing
+the current single-threaded list representation across workers.
 
 Publication uses an explicit snapshot made by the owner. A snapshot is an
 independent immutable value and may then be placed in station state. Primitive
 values and structures whose transitive fields can be copied independently are
 the initial snapshot candidates. Lists, classes, pointers, and other
-identity-bearing or reference-backed values need an explicit deep-copy,
-immutable, or ownership-transfer contract before they can be snapshotted.
+identity-bearing or reference-backed values need an explicit deep-copy or
+immutable contract before they can be snapshotted. The move-only `List`
+contract above does not make `copy` or `snapshot` of a list available.
 
 ## Moving Data
 
@@ -212,10 +234,18 @@ mutable aliases are forbidden.
 
 Each operation must either complete or leave both owners' slots unchanged.
 `take` and `put` happen while the train has write permission at the station;
-the destination's type and protection requirements are checked before the
-source is cleared. A train cannot hold a borrowed view of station state and
+the destination must be empty, and its type and protection requirements are
+checked before the source is cleared. A train cannot hold a borrowed view of station state and
 then move it as cargo. The value it takes is owned cargo, not a reference back
 to the station.
+
+`put` requires an empty destination slot. If the station slot already holds a
+value, `put` reports an error and leaves both that value and the train's cargo
+untouched. An empty `List` (`[]`) is still an occupied value; `NONE` marks an
+empty typed slot. Replacing an occupied field, if needed, must be a separate
+explicit operation rather than an accidental effect of `put`.
+Thus a field initialized to `[]` cannot receive a `put` until its initial
+value has been taken or explicitly cleared.
 
 Copies and snapshots retain the source value's effective AV/ASV/SASV
 protection. Transfer changes the owner, not the protection. A `take` leaves an
@@ -233,9 +263,9 @@ The declaration sketch above is not parser syntax. The final forms for
 spawning, station work, movement, `copy`/`take`/`put`/`snapshot`, and joining a
 train are still open. The recovery route for owned cargo after a failed train
 remains open as described above. Arbitration and starvation policy between
-unrelated incoming edges also remains to be specified. The declaration site
-for station fields, the policy for putting into an occupied slot, and the
-first set of baggage types are also open.
+unrelated incoming edges also remains to be specified. The exact list handoff
+representation and any future class/pointer transfer contract remain
+implementation work.
 
 ## Safety Boundary
 
