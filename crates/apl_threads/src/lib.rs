@@ -6,6 +6,8 @@
 //! belong to the compiler and runtime layers.
 
 use std::collections::VecDeque;
+use std::sync::{Condvar, Mutex};
+use std::thread;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StationId(usize);
@@ -28,6 +30,8 @@ pub enum ScheduleError {
     UnknownTrain,
     NotAdmitted,
     NoConnection { from: StationId, to: StationId },
+    InvalidWorkerCount,
+    ContinuationPanicked,
 }
 
 /// A station field or a train's private cargo field. `Some(Vec::new())` is an
@@ -79,17 +83,17 @@ impl<V> Slot<V> {
 /// The only inputs to an admission guard are the requesting train's baggage
 /// and the destination station's state. APL's checker will also have to reject
 /// secret-dependent guards before constructing one of these callbacks.
-pub type Guard<S, T> = Box<dyn Fn(&T, &S) -> bool>;
+pub type Guard<S, T> = Box<dyn Fn(&T, &S) -> bool + Send + Sync>;
 
 struct Station<S> {
-    state: S,
+    state: Option<S>,
     outgoing: Vec<StationId>,
     occupant: Option<TrainId>,
     queue: VecDeque<TrainId>,
 }
 
 struct Train<S, T> {
-    baggage: T,
+    baggage: Option<T>,
     state: TrainState,
     guard: Option<Guard<S, T>>,
 }
@@ -125,7 +129,7 @@ impl<S, T> Scheduler<S, T> {
         }
         let id = StationId(self.stations.len());
         self.stations.push(Station {
-            state,
+            state: Some(state),
             outgoing: Vec::new(),
             occupant: None,
             queue: VecDeque::new(),
@@ -160,7 +164,7 @@ impl<S, T> Scheduler<S, T> {
         self.sealed = true;
         let id = TrainId(self.trains.len());
         self.trains.push(Train {
-            baggage,
+            baggage: Some(baggage),
             state: TrainState::Queued(start),
             guard,
         });
@@ -182,10 +186,12 @@ impl<S, T> Scheduler<S, T> {
             }
             let candidate = station.queue.iter().position(|train_id| {
                 let train = &self.trains[train_id.0];
-                train
-                    .guard
-                    .as_ref()
-                    .is_none_or(|guard| guard(&train.baggage, &station.state))
+                train.guard.as_ref().is_none_or(|guard| {
+                    guard(
+                        train.baggage.as_ref().expect("queued train has baggage"),
+                        station.state.as_ref().expect("free station has state"),
+                    )
+                })
             });
             let Some(position) = candidate else {
                 continue;
@@ -213,7 +219,10 @@ impl<S, T> Scheduler<S, T> {
         let station_id = self.admitted_station(train_id)?;
         let train = &mut self.trains[train_id.0];
         let station = &mut self.stations[station_id.0];
-        Ok(work(&mut train.baggage, &mut station.state))
+        Ok(work(
+            train.baggage.as_mut().expect("admitted train has baggage"),
+            station.state.as_mut().expect("occupied station has state"),
+        ))
     }
 
     /// Releases the current station before queuing at the next one. A failed
@@ -288,6 +297,32 @@ impl<S, T> Scheduler<S, T> {
             .map(|_| ())
             .ok_or(ScheduleError::UnknownStation)
     }
+
+    /// Temporarily gives a worker sole ownership of the admitted train and
+    /// station. The scheduler lock can then be released while work runs.
+    fn take_admitted(&mut self, train_id: TrainId) -> (StationId, T, S) {
+        let station_id = self.admitted_station(train_id).expect("train was admitted");
+        let baggage = self.trains[train_id.0]
+            .baggage
+            .take()
+            .expect("admitted train has baggage");
+        let state = self.stations[station_id.0]
+            .state
+            .take()
+            .expect("occupied station has state");
+        (station_id, baggage, state)
+    }
+
+    fn restore_admitted(&mut self, train_id: TrainId, station_id: StationId, baggage: T, state: S) {
+        debug_assert_eq!(
+            self.trains[train_id.0].state,
+            TrainState::Admitted(station_id)
+        );
+        debug_assert!(self.trains[train_id.0].baggage.is_none());
+        debug_assert!(self.stations[station_id.0].state.is_none());
+        self.trains[train_id.0].baggage = Some(baggage);
+        self.stations[station_id.0].state = Some(state);
+    }
 }
 
 /// The result of resuming a train's saved continuation once. Compiled APL
@@ -300,14 +335,28 @@ pub enum TrainStep<S, T> {
     Finish,
 }
 
-type Continuation<S, T> = Box<dyn FnMut(&mut T, &mut S) -> TrainStep<S, T>>;
+type Continuation<S, T> = Box<dyn FnMut(&mut T, &mut S) -> TrainStep<S, T> + Send>;
+
+struct WorkUnit<S, T> {
+    train_id: TrainId,
+    station_id: StationId,
+    baggage: T,
+    station: S,
+    continuation: Continuation<S, T>,
+}
+
+impl<S, T> WorkUnit<S, T> {
+    fn resume(&mut self) -> TrainStep<S, T> {
+        (self.continuation)(&mut self.baggage, &mut self.station)
+    }
+}
 
 /// A cooperative execution loop. A continuation is stored separately from a
 /// native worker; when admission fails, `run_one` returns immediately and all
 /// queued continuations remain available for a later call.
 pub struct Engine<S, T> {
     scheduler: Scheduler<S, T>,
-    continuations: Vec<Continuation<S, T>>,
+    continuations: Vec<Option<Continuation<S, T>>>,
 }
 
 impl<S, T> Default for Engine<S, T> {
@@ -341,22 +390,60 @@ impl<S, T> Engine<S, T> {
         start: StationId,
         baggage: T,
         guard: Option<Guard<S, T>>,
-        continuation: impl FnMut(&mut T, &mut S) -> TrainStep<S, T> + 'static,
+        continuation: impl FnMut(&mut T, &mut S) -> TrainStep<S, T> + Send + 'static,
     ) -> Result<TrainId, ScheduleError> {
         let id = self.scheduler.spawn(start, baggage, guard)?;
         debug_assert_eq!(id.0, self.continuations.len());
-        self.continuations.push(Box::new(continuation));
+        self.continuations.push(Some(Box::new(continuation)));
         Ok(id)
     }
 
     pub fn run_one(&mut self) -> Result<Option<TrainId>, ScheduleError> {
-        let Some((train_id, _)) = self.scheduler.admit_next() else {
+        let Some(mut work) = self.dispatch_next() else {
             return Ok(None);
         };
-        let continuation = &mut self.continuations[train_id.0];
-        let step = self
-            .scheduler
-            .with_admitted(train_id, |baggage, station| continuation(baggage, station))?;
+        let train_id = work.train_id;
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.resume()));
+        match outcome {
+            Ok(step) => self.complete(work, step)?,
+            Err(_) => {
+                self.cancel_in_flight(work)?;
+                return Err(ScheduleError::ContinuationPanicked);
+            }
+        }
+        Ok(Some(train_id))
+    }
+
+    fn dispatch_next(&mut self) -> Option<WorkUnit<S, T>> {
+        let (train_id, _) = self.scheduler.admit_next()?;
+        let (station_id, baggage, station) = self.scheduler.take_admitted(train_id);
+        let continuation = self.continuations[train_id.0]
+            .take()
+            .expect("admitted train has continuation");
+        Some(WorkUnit {
+            train_id,
+            station_id,
+            baggage,
+            station,
+            continuation,
+        })
+    }
+
+    fn complete(
+        &mut self,
+        work: WorkUnit<S, T>,
+        step: TrainStep<S, T>,
+    ) -> Result<(), ScheduleError> {
+        let WorkUnit {
+            train_id,
+            station_id,
+            baggage,
+            station,
+            continuation,
+        } = work;
+        self.scheduler
+            .restore_admitted(train_id, station_id, baggage, station);
+        self.continuations[train_id.0] = Some(continuation);
         let result = match step {
             TrainStep::Move { destination, guard } => {
                 self.scheduler.move_to(train_id, destination, guard)
@@ -368,13 +455,119 @@ impl<S, T> Engine<S, T> {
             self.scheduler.cancel(train_id)?;
         }
         result?;
-        Ok(Some(train_id))
+        Ok(())
+    }
+
+    fn cancel_in_flight(&mut self, work: WorkUnit<S, T>) -> Result<(), ScheduleError> {
+        let WorkUnit {
+            train_id,
+            station_id,
+            baggage,
+            station,
+            continuation,
+        } = work;
+        self.scheduler
+            .restore_admitted(train_id, station_id, baggage, station);
+        self.continuations[train_id.0] = Some(continuation);
+        self.scheduler.cancel(train_id)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PoolRun {
+    Completed,
+    Parked,
+}
+
+struct PoolState<S, T> {
+    engine: Engine<S, T>,
+    active: usize,
+    error: Option<ScheduleError>,
+}
+
+impl<S: Send, T: Send> Engine<S, T> {
+    /// Runs ready trains on a bounded native worker pool. Workers take a train
+    /// and its station state out of the scheduler, release the scheduler lock,
+    /// and execute independently. A train queued behind a false guard consumes
+    /// no worker. `Parked` means live trains remain but none can currently run;
+    /// a later external event can call this method again after updating state.
+    pub fn run_workers(&mut self, worker_count: usize) -> Result<PoolRun, ScheduleError> {
+        if worker_count == 0 {
+            return Err(ScheduleError::InvalidWorkerCount);
+        }
+        let shared = (
+            Mutex::new(PoolState {
+                engine: std::mem::take(self),
+                active: 0,
+                error: None,
+            }),
+            Condvar::new(),
+        );
+        thread::scope(|scope| {
+            for _ in 0..worker_count {
+                scope.spawn(|| pool_worker(&shared));
+            }
+        });
+        let state = shared
+            .0
+            .into_inner()
+            .expect("worker released scheduler lock");
+        *self = state.engine;
+        if let Some(error) = state.error {
+            return Err(error);
+        }
+        Ok(if self.scheduler.has_live_trains() {
+            PoolRun::Parked
+        } else {
+            PoolRun::Completed
+        })
+    }
+}
+
+fn pool_worker<S: Send, T: Send>(shared: &(Mutex<PoolState<S, T>>, Condvar)) {
+    loop {
+        let mut state = shared.0.lock().expect("scheduler lock is available");
+        let mut work = loop {
+            if state.error.is_some() {
+                return;
+            }
+            if let Some(work) = state.engine.dispatch_next() {
+                state.active += 1;
+                break work;
+            }
+            if state.active == 0 {
+                return;
+            }
+            state = shared.1.wait(state).expect("scheduler lock is available");
+        };
+        drop(state);
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.resume()));
+
+        let mut state = shared.0.lock().expect("scheduler lock is available");
+        let result = match outcome {
+            Ok(step) => state.engine.complete(work, step),
+            Err(_) => state
+                .engine
+                .cancel_in_flight(work)
+                .and(Err(ScheduleError::ContinuationPanicked)),
+        };
+        state.active -= 1;
+        if let Err(error) = result {
+            state.error.get_or_insert(error);
+        }
+        shared.1.notify_all();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    };
+    use std::time::{Duration, Instant};
 
     #[derive(Default)]
     struct Inbox {
@@ -555,5 +748,119 @@ mod tests {
         assert_eq!(engine.run_one(), Ok(Some(consumer)));
         assert_eq!(engine.run_one(), Ok(None));
         assert!(!engine.scheduler().has_live_trains());
+    }
+
+    #[test]
+    fn native_workers_run_independent_stations_concurrently() {
+        let mut engine = Engine::<(), ()>::new();
+        let first = engine.add_station(()).unwrap();
+        let second = engine.add_station(()).unwrap();
+        let entered = Arc::new(AtomicUsize::new(0));
+        let overlap = Arc::new(AtomicBool::new(false));
+        for station in [first, second] {
+            let entered = Arc::clone(&entered);
+            let overlap = Arc::clone(&overlap);
+            engine
+                .spawn(station, (), None, move |_, _| {
+                    entered.fetch_add(1, Ordering::SeqCst);
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while entered.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+                        thread::yield_now();
+                    }
+                    if entered.load(Ordering::SeqCst) == 2 {
+                        overlap.store(true, Ordering::SeqCst);
+                    }
+                    TrainStep::Finish
+                })
+                .unwrap();
+        }
+        assert_eq!(engine.run_workers(2), Ok(PoolRun::Completed));
+        assert!(overlap.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn native_worker_pool_parks_false_guard_without_waiting() {
+        let mut engine = Engine::<bool, ()>::new();
+        let station = engine.add_station(false).unwrap();
+        let waiting = engine
+            .spawn(station, (), Some(Box::new(|_, ready| *ready)), |_, _| {
+                TrainStep::Finish
+            })
+            .unwrap();
+        assert_eq!(engine.run_workers(2), Ok(PoolRun::Parked));
+        assert_eq!(
+            engine.scheduler().train_state(waiting),
+            Ok(TrainState::Queued(station))
+        );
+    }
+
+    #[test]
+    fn native_workers_never_share_one_station() {
+        let mut engine = Engine::<(), ()>::new();
+        let station = engine.add_station(()).unwrap();
+        let active = Arc::new(AtomicUsize::new(0));
+        let violation = Arc::new(AtomicBool::new(false));
+        for _ in 0..2 {
+            let active = Arc::clone(&active);
+            let violation = Arc::clone(&violation);
+            engine
+                .spawn(station, (), None, move |_, _| {
+                    if active.fetch_add(1, Ordering::SeqCst) != 0 {
+                        violation.store(true, Ordering::SeqCst);
+                    }
+                    thread::sleep(Duration::from_millis(15));
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    TrainStep::Finish
+                })
+                .unwrap();
+        }
+        assert_eq!(engine.run_workers(2), Ok(PoolRun::Completed));
+        assert!(!violation.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn worker_pool_wakes_guard_after_station_changes() {
+        let mut engine = Engine::<Option<i64>, ()>::new();
+        let station = engine.add_station(None).unwrap();
+        let reader = engine
+            .spawn(
+                station,
+                (),
+                Some(Box::new(|_, message| message.is_some())),
+                |_, message| {
+                    assert_eq!(message.take(), Some(42));
+                    TrainStep::Finish
+                },
+            )
+            .unwrap();
+        engine
+            .spawn(station, (), None, |_, message| {
+                *message = Some(42);
+                TrainStep::Finish
+            })
+            .unwrap();
+        assert_eq!(engine.run_workers(2), Ok(PoolRun::Completed));
+        assert_eq!(
+            engine.scheduler().train_state(reader),
+            Ok(TrainState::Finished)
+        );
+    }
+
+    #[test]
+    fn panic_cancels_train_and_releases_station() {
+        let mut engine = Engine::<(), ()>::new();
+        let station = engine.add_station(()).unwrap();
+        let failed = engine
+            .spawn(station, (), None, |_, _| panic!("train failed"))
+            .unwrap();
+        let survivor = engine
+            .spawn(station, (), None, |_, _| TrainStep::Finish)
+            .unwrap();
+        assert_eq!(engine.run_one(), Err(ScheduleError::ContinuationPanicked));
+        assert_eq!(
+            engine.scheduler().train_state(failed),
+            Ok(TrainState::Cancelled)
+        );
+        assert_eq!(engine.run_one(), Ok(Some(survivor)));
     }
 }
