@@ -540,8 +540,9 @@ portable and native tests.
 Currently declared imports cover the first practical slice:
 
 - Kernel32: process ID, errors, monotonic tick count, sleep, module handles,
-  pipe and process creation, process wait and exit status, library/handle
-  teardown, and process exit.
+  pipe and process creation, process wait and exit status, thread creation and
+  exit status, thread ID, active processor count, event creation/set/reset,
+  single/multiple-object waits, library/handle teardown, and process exit.
 - User32: `MessageBoxW`, `CreateWindowExW`, `RegisterClassExW`,
   `UnregisterClassW`, window show/update/destroy, client rectangles, enabled
   state and keyboard focus, client invalidation, text reads and updates, password-character
@@ -552,6 +553,20 @@ Currently declared imports cover the first practical slice:
   output with explicit text color and transparent background mode.
 - Comdlg32: `GetOpenFileNameW`, `GetSaveFileNameW`, and
   `CommDlgExtendedError`; `OPENFILENAMEW` is assembled inside `winABS`.
+
+The raw thread/event imports are exercised by
+[`windows_thread_primitives.apl`](../examples/windows_thread_primitives.apl).
+`CreateThread` accepts a `CALLBACK_THREAD` endpoint and returns an owned handle;
+wait for the thread, call `CloseHandle`, and retire its APL capability. That
+callback queues its argument and returns a fixed code. It does not execute APL
+code on the native thread. These blocking Win32 waits are host primitives for
+worker management, not the virtual-thread parking mechanism.
+The ABI declarations follow Microsoft's
+[`CreateThread`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createthread),
+[`CreateEventW`](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw),
+[`WaitForMultipleObjects`](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitformultipleobjects), and
+[`GetExitCodeThread`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getexitcodethread)
+signatures.
 
 The source is intentionally incomplete. The bootstrap message loop is written
 in APL. A `WNDPROC_DEFAULT` endpoint now queues messages while synchronously

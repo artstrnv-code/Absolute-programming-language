@@ -31,8 +31,12 @@ impl TestProject {
     }
 
     fn build_module(&self) {
+        self.build_modules(&["classes", "raw_memory", "windows", "winABS"]);
+    }
+
+    fn build_modules(&self, names: &[&str]) {
         let library_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../libraries");
-        for name in ["classes", "raw_memory", "windows", "winABS"] {
+        for name in names {
             let local_source = self.path(&format!("{name}.apl"));
             fs::copy(library_root.join(format!("{name}.apl")), &local_source).unwrap();
             let metadata = library_root.join(format!("{name}.metadata.toml"));
@@ -75,7 +79,10 @@ impl Drop for TestProject {
 }
 
 fn apl() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_apl"));
+    let cli = std::env::var_os("APL_WINDOWS_TEST_CLI")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_apl")));
+    let mut command = Command::new(cli);
     command.env_remove("CARGO_TARGET_DIR");
     command.env(
         "APL_NATIVE_RUNTIME_DIR",
@@ -616,6 +623,29 @@ fn window_timer_reaches_apl_and_can_be_stopped() {
     let native = run_bounded(&mut Command::new(package.join("target/debug/windows_timer_compiled_native.exe")));
     assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
     assert_eq!(String::from_utf8(native.stdout).unwrap(), "true".repeat(6));
+}
+
+#[test]
+fn raw_thread_and_event_imports_work_in_portable_and_native_modes() {
+    let project = TestProject::new();
+    project.build_modules(&["raw_memory", "windows"]);
+    let source = project.write_program(
+        "windows_thread_primitives.apl",
+        include_str!("../../../examples/windows_thread_primitives.apl"),
+    );
+    let portable = run_bounded(apl().current_dir(&project.root).arg("run").arg(&source));
+    assert!(portable.status.success(), "{}", String::from_utf8_lossy(&portable.stderr));
+    let expected = "true\n".repeat(17);
+    assert_eq!(String::from_utf8(portable.stdout).unwrap(), expected);
+
+    let package = project.path("native_thread_primitives");
+    let target = project.path("t");
+    let compiled = apl().current_dir(&project.root).arg("compile-native").arg(&source).arg(&package)
+        .env("CARGO_TARGET_DIR", &target).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let native = run_bounded(&mut Command::new(target.join("debug/windows_thread_primitives_compiled_native.exe")));
+    assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+    assert_eq!(String::from_utf8(native.stdout).unwrap(), expected);
 }
 
 #[test]

@@ -45,8 +45,11 @@ AVInt windows.SW_SHOW = 5
 AVInt windows.SWP_NOZORDER = 4
 AVInt windows.SWP_NOACTIVATE = 16
 AVInt windows.WAIT_OBJECT_0 = 0
+AVInt windows.WAIT_ABANDONED_0 = 128
 AVInt windows.WAIT_TIMEOUT = 258
 AVInt windows.WAIT_FAILED = 4294967295
+AVInt windows.INFINITE = 4294967295
+AVInt windows.ALL_PROCESSOR_GROUPS = 65535
 AVInt windows.ERROR_BROKEN_PIPE = 109
 AVInt windows.HANDLE_FLAG_INHERIT = 1
 AVInt windows.STARTF_USESTDHANDLES = 256
@@ -259,9 +262,16 @@ DLLfunc U32 kernel32::GetLastError()
 DLLfunc Bool kernel32::CreateDirectoryW(Ptr path, Ptr security_attributes)
 DLLfunc Bool kernel32::CopyFileW(Ptr source, Ptr destination, Bool fail_if_exists)
 DLLfunc U32 kernel32::GetCurrentProcessId()
+DLLfunc U32 kernel32::GetCurrentThreadId()
+DLLfunc U32 kernel32::GetActiveProcessorCount(U16 group_number)
 DLLfunc I32 kernel32::MultiByteToWideChar(U32 code_page, U32 flags, Ptr source, I32 source_length, Ptr destination, I32 capacity)
 DLLfunc U64 kernel32::GetTickCount64()
 DLLfunc Void kernel32::Sleep(U32 milliseconds)
+DLLfunc Ptr kernel32::CreateThread(Ptr security_attributes, Size stack_size, Ptr start_address, Ptr parameter, U32 creation_flags, Ptr thread_id)
+DLLfunc Bool kernel32::GetExitCodeThread(Ptr thread, Ptr exit_code)
+DLLfunc Ptr kernel32::CreateEventW(Ptr security_attributes, Bool manual_reset, Bool initial_state, Ptr name)
+DLLfunc Bool kernel32::SetEvent(Ptr event)
+DLLfunc Bool kernel32::ResetEvent(Ptr event)
 DLLfunc Ptr kernel32::GetModuleHandleW(Ptr module_name)
 DLLfunc Ptr kernel32::LoadLibraryW(Ptr file_name)
 DLLfunc Bool kernel32::FreeLibrary(Ptr module)
@@ -276,6 +286,7 @@ DLLfunc Bool kernel32::UpdateProcThreadAttribute(Ptr attributes, U32 flags, U64 
 DLLfunc Void kernel32::DeleteProcThreadAttributeList(Ptr attributes)
 DLLfunc Bool kernel32::CreateProcessW(Ptr application_name, Ptr command_line, Ptr process_attributes, Ptr thread_attributes, Bool inherit_handles, U32 creation_flags, Ptr environment, Ptr current_directory, Ptr startup_info, Ptr process_info)
 DLLfunc U32 kernel32::WaitForSingleObject(Ptr handle, U32 milliseconds)
+DLLfunc U32 kernel32::WaitForMultipleObjects(U32 count, Ptr handles, Bool wait_all, U32 milliseconds)
 DLLfunc Bool kernel32::GetExitCodeProcess(Ptr process, Ptr exit_code)
 DLLfunc Void kernel32::ExitProcess(U32 code)
 

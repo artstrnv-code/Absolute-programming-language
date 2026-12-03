@@ -3,6 +3,14 @@
 Status: planned design. None of the syntax in this document is implemented or
 accepted as final parser syntax.
 
+The Windows low-level module now imports native thread creation, event
+signaling, waits, and processor count functions. The
+[`windows_thread_primitives.apl`](../examples/windows_thread_primitives.apl)
+example checks those imports in both execution modes. A `CALLBACK_THREAD`
+endpoint records one native callback and returns a fixed result; it does not
+execute APL code concurrently. The virtual-task scheduler and the station
+syntax below remain unimplemented.
+
 The `threads` library can begin after minimal worker, parking, and wakeup
 primitives work on one supported host; complete Windows and Linux libraries
 are not prerequisites. Its scheduler and static ownership checks will require

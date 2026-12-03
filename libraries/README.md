@@ -22,9 +22,9 @@ Current modules:
 - `raw_memory.apl` - capability-gated tracked allocation, external address
   registration, indirect calls, and explicit reclamation scopes.
 - `windows.apl` - low-level, explicit Win32 DLL declarations and constants:
-  Kernel32 process, pipe, and timing calls, User32 window/DC calls, and GDI
-  backbuffer primitives. It does not hide ABI shapes behind host-specific
-  Rust wrappers.
+  Kernel32 process, pipe, timing, thread, and event calls, User32 window/DC
+  calls, and GDI backbuffer primitives. It does not hide ABI shapes behind
+  host-specific Rust wrappers.
 - `winABS.apl` - the ergonomic layer above `windows` and `raw_memory`:
   temporary UTF-16 buffers, basic static-window creation, lifecycle helpers,
   RGB values, and small compatible-DC backbuffer presentation helpers for
