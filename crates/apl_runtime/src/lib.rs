@@ -4658,6 +4658,7 @@ fn normalize_reverse_slice_end(len: usize, end: Option<i64>) -> isize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use apl_threads::{Engine, PoolRun, Slot, TrainStep};
     use apl_core::{
         validate_program, Assignment, BinaryOperator, Expression, ListDecl, ListElement, Statement,
         Value, VariableDecl, WhileStatement,
@@ -4680,6 +4681,50 @@ mod tests {
         let RuntimeData::List(changed_items) = changed.data else { unreachable!() };
         assert_eq!(original_items.len(), 1);
         assert_eq!(changed_items.len(), 2);
+    }
+
+    #[test]
+    fn vm_list_moves_through_parked_train_without_copying_contents() {
+        let list = RuntimeValue::list(vec![
+            RuntimeValue::from_ast(AstValue::Int(1)),
+            RuntimeValue::from_ast(AstValue::Int(2)),
+        ]);
+        let RuntimeData::List(items) = &list.data else { unreachable!() };
+        let original_address = Arc::as_ptr(items) as usize;
+        let delivered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut engine = Engine::<Slot<RuntimeValue>, Slot<RuntimeValue>>::new();
+        let depot = engine.add_station(Slot::empty()).unwrap();
+        let inbox = engine.add_station(Slot::empty()).unwrap();
+        engine.connect(depot, inbox).unwrap();
+
+        let delivered_by_consumer = Arc::clone(&delivered);
+        engine.spawn(
+            inbox,
+            Slot::empty(),
+            Some(Box::new(|_, station| Ok(station.get().is_some()))),
+            move |cargo, station| {
+                cargo.move_from(station, |_| true).unwrap();
+                let RuntimeData::List(items) = &cargo.get().unwrap().data else { unreachable!() };
+                assert_eq!(Arc::as_ptr(items) as usize, original_address);
+                assert_eq!(items.len(), 2);
+                delivered_by_consumer.store(true, std::sync::atomic::Ordering::SeqCst);
+                TrainStep::Finish
+            },
+        ).unwrap();
+
+        let mut moved = false;
+        engine.spawn(depot, Slot::occupied(list), None, move |cargo, station| {
+            if !moved {
+                moved = true;
+                TrainStep::Move { destination: inbox, guard: None }
+            } else {
+                station.move_from(cargo, |_| true).unwrap();
+                TrainStep::Finish
+            }
+        }).unwrap();
+
+        assert_eq!(engine.run_workers(2), Ok(PoolRun::Completed));
+        assert!(delivered.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]

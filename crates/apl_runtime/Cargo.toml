@@ -14,3 +14,4 @@ serde_json = "1"
 
 [dev-dependencies]
 apl_parser = { path = "../apl_parser" }
+apl_threads = { path = "../apl_threads" }

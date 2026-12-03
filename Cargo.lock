@@ -76,6 +76,7 @@ dependencies = [
  "apl_ir",
  "apl_parser",
  "apl_raw_memory",
+ "apl_threads",
  "apl_windows",
  "serde_json",
 ]
