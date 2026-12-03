@@ -223,6 +223,13 @@ simple whole-loop path after warm-up (2026-12-02). One first run took 173 ms.
 All executables printed `2000000`. This benchmark is intentionally narrow;
 it does not measure general loops, other arithmetic, or list-heavy programs.
 
+The compiled `get(list, index + integer_literal)` path now avoids the
+intermediate runtime loads and addition when the list and index are public and
+the index is an integer. Other inputs use the original instructions. On the
+same Windows x64 host, repeated runs of the 600-element bubble-sort example
+reported about 920-937 ms before this change and 828-841 ms afterward
+(2026-12-03), with the same sorted output.
+
 The proposed `automod` capture `}: result` writes into a previously declared
 variable. It does not declare one implicitly. A compiled dynamic call has an
 explicit finite target set; its call targets must have compatible contracts.

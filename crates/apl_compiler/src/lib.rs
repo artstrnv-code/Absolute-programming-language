@@ -2803,7 +2803,9 @@ AVInt std::main() {
     x += 1
   }
   x -= 1
-  List values = [x]
+  List values = [x, 2]
+  AVInt index = 0
+  out get(values, index + 1)
   pick(values): item {
     out inc(item)
   }
@@ -2814,6 +2816,7 @@ AVInt std::main() {
         assert!(assembly.contains("call apl_rt_public_int_literal_slot\n"));
         assert!(assembly.contains("call apl_rt_public_int_compare_names\n"));
         assert!(assembly.contains("call apl_rt_public_int_simple_loop\n"));
+        assert!(assembly.contains("call apl_rt_public_list_get_offset\n"));
         assert!(assembly.contains("  add r10, r11\n"));
         assert!(assembly.contains("  sub r10, r11\n"));
         let unique = std::time::SystemTime::now()
@@ -2872,6 +2875,7 @@ AVInt std::main() {
             "apl_rt_public_int_literal_slot",
             "apl_rt_public_int_compare_names",
             "apl_rt_public_int_simple_loop",
+            "apl_rt_public_list_get_offset",
             "apl_rt_info_assign",
             "apl_rt_drop",
             "apl_rt_secretup",

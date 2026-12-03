@@ -574,6 +574,41 @@ func anys VTime assembly.emit_code(anys VTime code, anys VTime tag, anys VTime t
       }
     }
 
+    if (opcode == abi.OP_LOAD) and (index + 4 < len(code)) {
+      VTime index_load = get(code, index + 1)
+      VTime offset_const = get(code, index + 2)
+      VTime addition = get(code, index + 3)
+      VTime getter = get(code, index + 4)
+      if (get(index_load, 0) == abi.OP_LOAD) and (get(offset_const, 0) == abi.OP_CONST) {
+        if (get(addition, 0) == abi.OP_BINARY) and (get(addition, 1) == 8) {
+          if (get(getter, 0) == abi.OP_CALL_BUILTIN) and (get(getter, 2) == 2) {
+            if get(abi.BUILTINS, get(getter, 1)) == "get" {
+              VTime done = join([".Lapl_get_offset_done_", tag, "_", str(index)], "")
+              state = assembly.emit(state, join([
+                assembly.call_prefix(target, "apl_rt_public_list_get_offset", [
+                  assembly.arg_pointer(assembly.pool_label(get(instruction, 1))),
+                  assembly.arg_pointer(assembly.pool_label(get(index_load, 1))),
+                  assembly.arg_pointer(assembly.pool_label(get(offset_const, 1)))
+                ]),
+                "  test eax, eax\n",
+                "  jne ", done, "\n"
+              ], ""))
+              state = assembly.emit_instruction(instruction, index, tag, target, epilogue, state)
+              state = assembly.emit_checked(state, target, "apl_rt_binary_load_const", [
+                assembly.arg_pointer(assembly.pool_label(get(index_load, 1))),
+                assembly.arg_pointer(assembly.pool_label(get(offset_const, 1))),
+                assembly.arg_immediate(8)
+              ], epilogue)
+              state = assembly.emit_instruction(getter, index + 4, tag, target, epilogue, state)
+              state = assembly.emit(state, join([done, ":\n"], ""))
+              index += 5
+              continue
+            }
+          }
+        }
+      }
+    }
+
     if (opcode == abi.OP_LOAD) and (index + 3 < len(code)) {
       VTime right = get(code, index + 1)
       VTime binary = get(code, index + 2)

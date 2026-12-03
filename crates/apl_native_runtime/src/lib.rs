@@ -802,6 +802,18 @@ impl NativeContext {
         Err(format!("unknown variable `{name}`"))
     }
 
+    fn lookup_borrowed(&self, name: &str) -> Option<&Value> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(value) = scope.get(name) {
+                return Some(value);
+            }
+        }
+        if let Some(slot) = self.absolute.get(name) {
+            return Some(&slot.current);
+        }
+        self.lists.get(name)
+    }
+
     fn vtime_mut(&mut self, name: &str) -> Option<&mut Value> {
         self.scopes
             .iter_mut()
@@ -3094,6 +3106,62 @@ pub unsafe extern "C" fn apl_rt_builtin_get_named(
     })
 }
 
+/// Fast path for get(list, index + literal). A zero result leaves the VM stack
+/// untouched so the original instruction sequence can handle other value types.
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_public_list_get_offset(
+    context_ptr: *mut NativeContext,
+    list_record: *const AbiRecord,
+    index_record: *const AbiRecord,
+    offset_record: *const AbiRecord,
+) -> i32 {
+    let Ok(context) = context(context_ptr) else {
+        return 0;
+    };
+    if !matches!(context.termination, Termination::Running) {
+        return 0;
+    }
+    let (Ok(list_name), Ok(index_name), Ok(offset_value)) = (
+        record_name_view(list_record),
+        record_name_view(index_record),
+        record_value(offset_record),
+    ) else {
+        return 0;
+    };
+    let Data::Int(offset) = offset_value.data else {
+        return 0;
+    };
+    let Some(list) = context.lookup_borrowed(list_name) else {
+        return 0;
+    };
+    let Data::List(values) = &list.data else {
+        return 0;
+    };
+    if list.protection != Protection::Av {
+        return 0;
+    }
+    let Some(index) = context.lookup_borrowed(index_name) else {
+        return 0;
+    };
+    let Data::Int(index_value) = index.data else {
+        return 0;
+    };
+    if index.protection != Protection::Av {
+        return 0;
+    }
+    let Some(index_value) = index_value.checked_add(offset) else {
+        return 0;
+    };
+    let selected = resolve_index(values.len(), index_value)
+        .and_then(|position| values.get(position));
+    if selected.is_some_and(|value| value.effective_protection() != Protection::Av) {
+        return 0;
+    }
+    let result = selected.cloned().unwrap_or_else(|| Value::none(Protection::Av));
+    context.stack.push(result);
+    1
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn apl_rt_builtin_get_default(context: *mut NativeContext, _targets: *const *const AbiRecord) -> i32 {
     builtin(context, 3, |_, args| {
@@ -4505,6 +4573,39 @@ mod tests {
         assert_eq!(unsafe { apl_rt_public_int_simple_loop(&mut context, records.as_ptr(), 2, 1) }, -1);
         assert!(matches!(context.absolute["x"].current.data, Data::Int(i64::MAX)));
         assert!(matches!(context.termination, Termination::Error(ref text) if text == "integer overflow in add"));
+    }
+
+    #[test]
+    fn public_list_get_offset_preserves_bounds_and_secret_fallback() {
+        let mut context = NativeContext::new(Vec::new());
+        let list_record = [0_u64, 1, u64::from(b'v')];
+        let index_record = [0_u64, 1, u64::from(b'i')];
+        let offset_record = [1_u64, 8, 1];
+        context.lists.insert(
+            "v".to_owned(),
+            Value::list(vec![Value::new(Data::Int(10), Protection::Av), Value::new(Data::Int(20), Protection::Av)]),
+        );
+        context.scopes[0].insert("i".to_owned(), Value::new(Data::Int(0), Protection::Av));
+        let call = |context: &mut NativeContext| unsafe {
+            apl_rt_public_list_get_offset(
+                context,
+                list_record.as_ptr().cast::<AbiRecord>(),
+                index_record.as_ptr().cast::<AbiRecord>(),
+                offset_record.as_ptr().cast::<AbiRecord>(),
+            )
+        };
+        assert_eq!(call(&mut context), 1);
+        assert!(matches!(context.stack.pop().unwrap().data, Data::Int(20)));
+        context.scopes[0].insert("i".to_owned(), Value::new(Data::Int(4), Protection::Av));
+        assert_eq!(call(&mut context), 1);
+        assert!(matches!(context.stack.pop().unwrap().data, Data::None));
+        context.scopes[0].insert("i".to_owned(), Value::new(Data::Int(0), Protection::Asv));
+        assert_eq!(call(&mut context), 0);
+        assert!(context.stack.is_empty());
+        context.scopes[0].insert("i".to_owned(), Value::new(Data::Int(0), Protection::Av));
+        context.lists.get_mut("v").unwrap().protection = Protection::Asv;
+        assert_eq!(call(&mut context), 0);
+        assert!(context.stack.is_empty());
     }
 
     #[test]
