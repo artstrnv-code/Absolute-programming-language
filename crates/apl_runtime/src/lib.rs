@@ -496,9 +496,119 @@ pub fn compile_thread_program(program: &Program) -> Result<(Vec<StationDecl>, Ve
     if threads.is_empty() {
         return Err(RuntimeError::Message("thread program has no threads".to_owned()));
     }
+    let thread_names = threads.iter().map(|thread| thread.name.as_str()).collect::<BTreeSet<_>>();
+    for thread in &threads {
+        for statement in thread.fields.iter().chain(&thread.body) {
+            train_validate_spawn_statement(statement, &thread_names)?;
+        }
+    }
+    for function in &functions {
+        for statement in &function.body {
+            train_validate_spawn_statement(statement, &thread_names)?;
+        }
+    }
     let plans = threads.into_iter().map(|thread| compile_train_plan_with_functions(thread, &stations, &functions))
         .collect::<Result<Vec<_>, _>>()?;
     Ok((stations, plans))
+}
+
+fn train_validate_spawn_expression(expression: &Expression, names: &BTreeSet<&str>) -> Result<(), RuntimeError> {
+    match expression {
+        Expression::Call { name, args } => {
+            if name == "threads::spawn" {
+                if args.len() != 1 {
+                    return Err(RuntimeError::Message("threads::spawn expects one thread name".to_owned()));
+                }
+                if let Expression::Literal(AstValue::Str(target)) = &args[0] {
+                    if !names.contains(target.as_str()) {
+                        return Err(RuntimeError::Message(format!("unknown thread `{target}`")));
+                    }
+                }
+            }
+            for arg in args { train_validate_spawn_expression(arg, names)?; }
+        }
+        Expression::Grouped(inner) | Expression::Unary { expression: inner, .. } | Expression::Unpack(inner) =>
+            train_validate_spawn_expression(inner, names)?,
+        Expression::Binary { left, right, .. } => {
+            train_validate_spawn_expression(left, names)?;
+            train_validate_spawn_expression(right, names)?;
+        }
+        Expression::Index { target, index } => {
+            train_validate_spawn_expression(target, names)?;
+            train_validate_spawn_expression(index, names)?;
+        }
+        Expression::Slice { target, start, end, step } => {
+            train_validate_spawn_expression(target, names)?;
+            for part in [start, end, step].into_iter().flatten() {
+                train_validate_spawn_expression(part, names)?;
+            }
+        }
+        Expression::ListLiteral(elements) => {
+            for element in elements { train_validate_spawn_expression(&element.value, names)?; }
+        }
+        Expression::Literal(_) | Expression::None | Expression::Input | Expression::SecretInput
+        | Expression::Variable(_) | Expression::SelfCheck(_) => {}
+    }
+    Ok(())
+}
+
+fn train_validate_spawn_statement(statement: &Statement, names: &BTreeSet<&str>) -> Result<(), RuntimeError> {
+    let mut expressions: Vec<&Expression> = Vec::new();
+    let mut bodies: Vec<&[Statement]> = Vec::new();
+    match statement {
+        Statement::VariableDecl(decl) => expressions.push(&decl.initial_value),
+        Statement::VTimeDecl(decl) => expressions.push(&decl.initial_value),
+        Statement::ListDecl(decl) => expressions.extend(decl.elements.iter().map(|item| &item.value)),
+        Statement::DictDecl(decl) => {
+            for entry in &decl.entries {
+                expressions.push(&entry.value);
+                expressions.extend(entry.reserves.iter());
+            }
+        }
+        Statement::Assignment(assignment) => expressions.push(&assignment.value),
+        Statement::SetDictElement { key, value, .. } => expressions.extend([key, value]),
+        Statement::AddToList { element, .. } => expressions.push(&element.value),
+        Statement::SetListElement { index, element, .. } => expressions.extend([index, &element.value]),
+        Statement::Expression(expr) | Statement::Out(expr) | Statement::Fail(expr) | Statement::Return(expr) => expressions.push(expr),
+        Statement::Stop(expr) => expressions.extend(expr.iter()),
+        Statement::ErrorReturn { message, code } => expressions.extend([message, code]),
+        Statement::If(branches) => {
+            expressions.push(&branches.condition);
+            bodies.push(&branches.body);
+            for branch in &branches.else_if_branches {
+                expressions.push(&branch.condition);
+                bodies.push(&branch.body);
+            }
+            bodies.extend(branches.else_body.as_deref());
+        }
+        Statement::While(loop_body) => {
+            expressions.extend([&loop_body.condition, &loop_body.limit]);
+            bodies.push(&loop_body.body);
+            bodies.extend(loop_body.limit_body.as_deref());
+            bodies.extend(loop_body.else_body.as_deref());
+        }
+        Statement::Match(branches) => {
+            expressions.push(&branches.value);
+            for case in &branches.cases {
+                for pattern in &case.patterns {
+                    match pattern {
+                        apl_core::MatchPattern::Value(value) => expressions.push(value),
+                        apl_core::MatchPattern::InclusiveRange { start, end } => expressions.extend([start, end]),
+                    }
+                }
+                bodies.push(&case.body);
+            }
+            bodies.extend(branches.default_body.as_deref());
+        }
+        Statement::Pick(pick) => { expressions.push(&pick.value); bodies.push(&pick.body); }
+        Statement::Go { guard, .. } => expressions.extend(guard.iter()),
+        _ => {}
+    }
+    for expression in expressions { train_validate_spawn_expression(expression, names)?; }
+    for body in bodies {
+        for statement in body { train_validate_spawn_statement(statement, names)?; }
+    }
+    Ok(())
 }
 
 /// Runs all declared trains on a bounded worker pool. The returned output is
@@ -5832,6 +5942,11 @@ mod tests {
             "station depot {\n}\nthread parent {\n  start depot\n  threads::spawn(\"missing\")\n}"
         ).unwrap();
         assert!(matches!(run_thread_program(&program, vec![], 1), Err(RuntimeError::Message(message))
+            if message.contains("unknown thread `missing`")));
+        let nested = apl_parser::parse_program(
+            "station depot {\n}\nthread parent {\n  start depot\n  if true {\n    threads::spawn(\"missing\")\n  }\n}"
+        ).unwrap();
+        assert!(matches!(compile_thread_program(&nested), Err(RuntimeError::Message(message))
             if message.contains("unknown thread `missing`")));
     }
 

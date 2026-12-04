@@ -59,6 +59,8 @@ thread and queues a fresh instance when the caller's current station segment
 ends. Every declaration also starts one instance at program launch. The child
 gets fresh private fields and the program's original input values. See
 [`threads_spawn.apl`](../examples/threads_spawn.apl).
+`apl --check` rejects an unknown literal thread name; computed names are
+resolved when the train executes. A secret name is rejected at runtime.
 The host can cancel a parked train between worker-pool runs and recover its
 private baggage once. The APL recovery surface remains open.
 The self-hosted interpreter and native compilation still reject thread bodies.
