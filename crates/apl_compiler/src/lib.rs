@@ -2694,6 +2694,10 @@ mod tests {
         let invalid = "station depot {\n}\nstation inbox {\n}\nthread courier {\n  start depot\n  go inbox\n}\nAVInt std::main() {\n  return 0\n}";
         let error = compile_linked_artifact(invalid).unwrap_err();
         assert!(format!("{error:?}").contains("cannot go"), "{error:?}");
+
+        let conflicting = "station depot {\n  read AVInt value = 1\n}\nthread courier {\n  AVInt value = 0\n  start depot\n}\nAVInt std::main() {\n  return 0\n}";
+        let error = compile_linked_artifact(conflicting).unwrap_err();
+        assert!(format!("{error:?}").contains("conflicts with a station field"), "{error:?}");
     }
 
     #[test]

@@ -4740,6 +4740,7 @@ func anys VTime checker.validate_executable_shape(anys VTime statements) {
 
 func anys VTime checker.validate_station_graph(anys VTime statements) {
   VTime station_names = []
+  VTime thread_names = []
   VTime field_owners = []
   pick(statements): statement {
     if parser.node_kind(statement) == parser.NODE_STATION {
@@ -4777,6 +4778,27 @@ func anys VTime checker.validate_station_graph(anys VTime statements) {
       }
     }
     if parser.node_kind(statement) == parser.NODE_THREAD {
+      VTime thread_name = get(statement, 1)
+      if parser.includes_value(thread_names, thread_name) {
+        return checker.fail_at_node([], join(["duplicate thread `", thread_name, "`"], ""), statement)
+      }
+      add(thread_names, thread_name)
+      VTime private_names = []
+      pick(get(statement, 2)): field {
+        VTime private_name = get(field, 1)
+        if parser.node_kind(field) == parser.NODE_DECL {
+          private_name = get(field, 2)
+        }
+        if parser.includes_value(private_names, private_name) {
+          return checker.fail_at_node([], join(["duplicate private field `", private_name, "` in thread `", thread_name, "`"], ""), statement)
+        }
+        add(private_names, private_name)
+        pick(field_owners): owner {
+          if get(owner, 0) == private_name {
+            return checker.fail_at_node([], join(["private field `", private_name, "` conflicts with a station field"], ""), statement)
+          }
+        }
+      }
       VTime current = get(statement, 3)
       if parser.includes_value(station_names, current) != true {
         return checker.fail_at_node([], join(["thread `", get(statement, 1), "` starts at unknown station `", current, "`"], ""), statement)
