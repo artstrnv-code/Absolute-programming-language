@@ -54,6 +54,8 @@ loop reports a lowering error until nested control flow has resumable frames.
 The scheduler can now create a child train from a running continuation. A
 guarded child parks without keeping the parent or a worker occupied; the APL
 surface for requesting that creation is still being designed.
+The host can cancel a parked train between worker-pool runs and recover its
+private baggage once. The APL recovery surface remains open.
 The self-hosted interpreter and native compilation still reject thread bodies.
 The complete Rust VM state now satisfies `Send`, including its memory and
 Windows hosts. Studio's debug callback also satisfies this bound. The VM can

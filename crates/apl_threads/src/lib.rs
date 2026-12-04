@@ -467,6 +467,14 @@ impl<S, T> Engine<S, T> {
         self.scheduler.recover_cancelled_baggage(train_id)
     }
 
+    /// Cancels a queued train between worker-pool runs. Its baggage remains
+    /// available through `recover_cancelled_baggage` exactly once.
+    pub fn cancel(&mut self, train_id: TrainId) -> Result<(), ScheduleError> {
+        self.scheduler.cancel(train_id)?;
+        self.continuations[train_id.0] = None;
+        Ok(())
+    }
+
     pub fn take_finished_baggage(&mut self, train_id: TrainId) -> Result<Option<T>, ScheduleError> {
         self.scheduler.take_finished_baggage(train_id)
     }
@@ -976,6 +984,23 @@ mod tests {
         engine.with_free_station(station, |ready| *ready = true).unwrap();
         assert_eq!(engine.run_workers(2), Ok(PoolRun::Completed));
         assert_eq!(completed.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn parked_train_can_be_cancelled_and_its_baggage_recovered_once() {
+        let mut engine = Engine::<bool, Vec<i64>>::new();
+        let station = engine.add_station(false).unwrap();
+        let waiting = engine.spawn(
+            station,
+            vec![42],
+            Some(Box::new(|_, ready| Ok(*ready))),
+            |_, _| TrainStep::Finish,
+        ).unwrap();
+        assert_eq!(engine.run_workers(1), Ok(PoolRun::Parked));
+        engine.cancel(waiting).unwrap();
+        assert_eq!(engine.run_workers(1), Ok(PoolRun::Completed));
+        assert_eq!(engine.recover_cancelled_baggage(waiting), Ok(Some(vec![42])));
+        assert_eq!(engine.recover_cancelled_baggage(waiting), Ok(None));
     }
 
     #[test]
