@@ -35,6 +35,8 @@ pub enum ScheduleError {
     ContinuationPanicked,
     GuardFailed { train: TrainId, reason: String },
     GuardPanicked { train: TrainId },
+    ContinuationFailed { train: TrainId, reason: String },
+    NotCancelled,
 }
 
 /// A station field or a train's private cargo field. `Some(Vec::new())` is an
@@ -329,6 +331,18 @@ impl<S, T> Scheduler<S, T> {
             .ok_or(ScheduleError::UnknownTrain)
     }
 
+    /// Hands a cancelled train's private state to the host error handler.
+    /// A successful recovery consumes it, so ownership cannot be duplicated.
+    pub fn recover_cancelled_baggage(
+        &mut self,
+        train_id: TrainId,
+    ) -> Result<Option<T>, ScheduleError> {
+        if self.train_state(train_id)? != TrainState::Cancelled {
+            return Err(ScheduleError::NotCancelled);
+        }
+        Ok(self.trains[train_id.0].baggage.take())
+    }
+
     pub fn has_live_trains(&self) -> bool {
         self.trains
             .iter()
@@ -384,6 +398,7 @@ pub enum TrainStep<S, T> {
         guard: Option<Guard<S, T>>,
     },
     Finish,
+    Fail(String),
 }
 
 type Continuation<S, T> = Box<dyn FnMut(&mut T, &mut S) -> TrainStep<S, T> + Send>;
@@ -426,6 +441,13 @@ impl<S, T> Engine<S, T> {
 
     pub fn scheduler(&self) -> &Scheduler<S, T> {
         &self.scheduler
+    }
+
+    pub fn recover_cancelled_baggage(
+        &mut self,
+        train_id: TrainId,
+    ) -> Result<Option<T>, ScheduleError> {
+        self.scheduler.recover_cancelled_baggage(train_id)
     }
 
     pub fn add_station(&mut self, state: S) -> Result<StationId, ScheduleError> {
@@ -510,6 +532,10 @@ impl<S, T> Engine<S, T> {
                 self.scheduler.move_to(train_id, destination, guard)
             }
             TrainStep::Finish => self.scheduler.finish(train_id),
+            TrainStep::Fail(reason) => {
+                self.scheduler.cancel(train_id)?;
+                Err(ScheduleError::ContinuationFailed { train: train_id, reason })
+            }
         };
         if result.is_err() {
             // A malformed route must not leave the station permanently held.
@@ -950,6 +976,54 @@ mod tests {
             Ok(TrainState::Cancelled)
         );
         assert_eq!(engine.run_one(), Ok(Some(survivor)));
+    }
+
+    #[test]
+    fn failed_continuation_releases_station_and_preserves_baggage() {
+        let mut engine = Engine::<(), Vec<i64>>::new();
+        let station = engine.add_station(()).unwrap();
+        let failed = engine
+            .spawn(station, vec![1, 2], None, |cargo, _| {
+                cargo.push(3);
+                TrainStep::Fail("bad input".to_owned())
+            })
+            .unwrap();
+        let survivor = engine
+            .spawn(station, vec![], None, |_, _| TrainStep::Finish)
+            .unwrap();
+        assert_eq!(
+            engine.run_one(),
+            Err(ScheduleError::ContinuationFailed {
+                train: failed,
+                reason: "bad input".to_owned(),
+            })
+        );
+        assert_eq!(engine.scheduler().train_state(failed), Ok(TrainState::Cancelled));
+        assert_eq!(engine.recover_cancelled_baggage(failed), Ok(Some(vec![1, 2, 3])));
+        assert_eq!(engine.recover_cancelled_baggage(failed), Ok(None));
+        assert_eq!(engine.run_one(), Ok(Some(survivor)));
+    }
+
+    #[test]
+    fn worker_pool_reports_train_failure_without_losing_private_state() {
+        let mut engine = Engine::<(), String>::new();
+        let station = engine.add_station(()).unwrap();
+        let failed = engine
+            .spawn(station, "cargo".to_owned(), None, |_, _| {
+                TrainStep::Fail("APL runtime error".to_owned())
+            })
+            .unwrap();
+        assert_eq!(
+            engine.run_workers(2),
+            Err(ScheduleError::ContinuationFailed {
+                train: failed,
+                reason: "APL runtime error".to_owned(),
+            })
+        );
+        assert_eq!(
+            engine.recover_cancelled_baggage(failed),
+            Ok(Some("cargo".to_owned()))
+        );
     }
 
     #[test]

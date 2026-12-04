@@ -195,8 +195,10 @@ the station, allowing another train to enter and produce the required state.
 After station state changes, the scheduler rechecks parked guards before the
 next admission decision; it does not spin on a false guard.
 If evaluating a guard fails, the scheduler removes only that train from the
-queue and reports the error. Its private baggage remains intact for the
-failure handler; the final cargo recovery route is still to be designed.
+queue and reports the error. A failed train body follows the same isolation
+rule. The host can take cancelled baggage once through
+`Engine::recover_cancelled_baggage`; the final APL recovery route is still to
+be designed.
 
 For example, train A can enter `inbox`, leave a message, and move out. Train B
 may then enter `inbox`, take the message, and carry it to another station.
