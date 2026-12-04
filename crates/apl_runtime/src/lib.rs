@@ -230,6 +230,18 @@ struct TrainBaggage {
     segment: usize,
 }
 
+/// Owns the private state of a cancelled train until the host moves its cargo
+/// to a free station or drops the recovery object.
+pub struct RecoveredTrainBaggage {
+    name: String,
+    runtime: Runtime<'static, 'static>,
+}
+
+impl RecoveredTrainBaggage {
+    pub fn train_name(&self) -> &str { &self.name }
+    pub fn stdout(&self) -> &str { &self.runtime.stdout }
+}
+
 pub struct TrainSession {
     engine: TrainEngine<TrainStationStorage, TrainBaggage>,
     first_train_id: Option<TrainId>,
@@ -387,6 +399,98 @@ impl TrainSession {
             Ok(())
         }).map_err(|error| RuntimeError::Message(format!("station event error: {error:?}")))?;
         result
+    }
+
+    /// Empties a writable field of a free station. This is useful when a host
+    /// intends to deposit recovered cargo into a slot initialized with `[]`.
+    pub fn clear_station_field(&mut self, station: &str, field: &str) -> Result<(), RuntimeError> {
+        let station_id = *self.station_ids.get(station)
+            .ok_or_else(|| RuntimeError::Message(format!("unknown station `{station}`")))?;
+        self.engine.with_free_station(station_id, |storage| {
+            if storage.read_only.contains(field) {
+                return Err(RuntimeError::Message(format!("station field `{field}` is read-only")));
+            }
+            if let Some(slot) = storage.absolute.get_mut(field) {
+                slot.current = RuntimeValue::none(variable_kind_protection(slot.kind));
+                return Ok(());
+            }
+            if let Some(slot) = storage.lists.get_mut(field) {
+                *slot = RuntimeValue::none(slot.effective_protection());
+                return Ok(());
+            }
+            Err(RuntimeError::Message(format!("unknown field `{field}` at station `{station}`")))
+        }).map_err(|error| RuntimeError::Message(format!("station event error: {error:?}")))?
+    }
+
+    pub fn cancel_train(&mut self, train_id: TrainId) -> Result<(), RuntimeError> {
+        self.engine.cancel(train_id)
+            .map_err(|error| RuntimeError::Message(format!("train cancel error: {error:?}")))
+    }
+
+    /// Recovery consumes a cancelled train's private state exactly once.
+    pub fn recover_cancelled_baggage(&mut self, train_id: TrainId) -> Result<Option<RecoveredTrainBaggage>, RuntimeError> {
+        let baggage = self.engine.recover_cancelled_baggage(train_id)
+            .map_err(|error| RuntimeError::Message(format!("train recovery error: {error:?}")))?;
+        Ok(baggage.map(|baggage| RecoveredTrainBaggage {
+            name: self.train_names.get(&train_id).cloned().unwrap_or_else(|| "<unnamed>".to_owned()),
+            runtime: baggage.runtime,
+        }))
+    }
+
+    /// Transfers one recovered private slot to an empty writable field of a
+    /// free station. Failed checks leave both slots unchanged.
+    pub fn deposit_recovered_slot(
+        &mut self,
+        baggage: &mut RecoveredTrainBaggage,
+        source: &str,
+        station: &str,
+        destination: &str,
+    ) -> Result<(), RuntimeError> {
+        let station_id = *self.station_ids.get(station)
+            .ok_or_else(|| RuntimeError::Message(format!("unknown station `{station}`")))?;
+        let source_value = baggage.runtime.train_field_value(source)?;
+        if matches!(source_value.data, RuntimeData::None) {
+            return Err(RuntimeError::Message(format!("source slot `{source}` is empty")));
+        }
+        if !train_transferable_value(&source_value) {
+            return Err(RuntimeError::Message(format!("source slot `{source}` contains non-transferable identity")));
+        }
+        let source_protection = baggage.runtime.absolute.get(source)
+            .map(|slot| variable_kind_protection(slot.kind))
+            .unwrap_or_else(|| source_value.effective_protection());
+        self.engine.with_free_station(station_id, |storage| {
+            if storage.read_only.contains(destination) {
+                return Err(RuntimeError::Message(format!("station field `{destination}` is read-only")));
+            }
+            if let Some(slot) = storage.absolute.get_mut(destination) {
+                if !matches!(slot.current.data, RuntimeData::None) {
+                    return Err(RuntimeError::Message(format!("destination slot `{destination}` is occupied")));
+                }
+                if !source_value.matches_type(slot.value_type) {
+                    return Err(RuntimeError::Message(format!("destination slot `{destination}` has the wrong type")));
+                }
+                let protection = variable_kind_protection(slot.kind);
+                if source_value.effective_protection() > protection {
+                    return Err(RuntimeError::Message(format!("refusing to downgrade protection of `{destination}`")));
+                }
+                let moved = baggage.runtime.train_replace_slot(source, RuntimeValue::none(source_protection));
+                slot.current = moved.with_protection(protection);
+                return Ok(());
+            }
+            if let Some(slot) = storage.lists.get_mut(destination) {
+                if !matches!(slot.data, RuntimeData::None) {
+                    return Err(RuntimeError::Message(format!("destination slot `{destination}` is occupied")));
+                }
+                if !matches!(source_value.data, RuntimeData::List(_)) {
+                    return Err(RuntimeError::Message(format!("destination slot `{destination}` requires List")));
+                }
+                let protection = slot.effective_protection().max(source_value.effective_protection());
+                let moved = baggage.runtime.train_replace_slot(source, RuntimeValue::none(source_protection));
+                *slot = moved.with_protection(protection);
+                return Ok(());
+            }
+            Err(RuntimeError::Message(format!("unknown field `{destination}` at station `{station}`")))
+        }).map_err(|error| RuntimeError::Message(format!("station event error: {error:?}")))?
     }
 
     pub fn take_output(&mut self) -> Result<Option<RunOutput>, RuntimeError> {
@@ -5978,6 +6082,63 @@ mod tests {
         ).unwrap();
         assert!(matches!(run_thread_program(&program, vec![], 1), Err(RuntimeError::Message(message))
             if message.contains("threads::spawn name must be public")));
+    }
+
+    #[test]
+    fn failed_train_cargo_can_be_recovered_without_losing_ownership() {
+        let program = apl_parser::parse_program(
+            "station source {\n  write List message = [\"hello\"]\n}\nstation rescue {\n  write List saved = []\n}\nthread courier {\n  List cargo = []\n  start source\n  threads::clear(cargo)\n  threads::take(cargo, message)\n  fail \"boom\"\n}\nthread reader {\n  start rescue\n  out saved[0]\n}"
+        ).unwrap();
+        let (stations, mut plans) = compile_thread_program(&program).unwrap();
+        let mut session = TrainSession::new(plans.remove(0), &stations, vec![]).unwrap();
+        let courier = session.first_train_id.unwrap();
+        assert!(session.run_workers(1).is_err());
+        let mut baggage = session.recover_cancelled_baggage(courier).unwrap().unwrap();
+        assert_eq!(baggage.train_name(), "courier");
+        assert!(matches!(session.deposit_recovered_slot(&mut baggage, "cargo", "rescue", "saved"),
+            Err(RuntimeError::Message(message)) if message.contains("occupied")));
+        session.clear_station_field("rescue", "saved").unwrap();
+        session.deposit_recovered_slot(&mut baggage, "cargo", "rescue", "saved").unwrap();
+        assert!(matches!(session.deposit_recovered_slot(&mut baggage, "cargo", "rescue", "saved"),
+            Err(RuntimeError::Message(message)) if message.contains("empty")));
+        assert!(session.recover_cancelled_baggage(courier).unwrap().is_none());
+        let reader = session.spawn_train(plans.remove(0), vec![]).unwrap();
+        assert_eq!(session.run_workers(1).unwrap(), PoolRun::Completed);
+        assert_eq!(session.take_output_for(reader).unwrap().unwrap().stdout, "hello");
+    }
+
+    #[test]
+    fn recovered_secret_cargo_keeps_its_protection() {
+        let program = apl_parser::parse_program(
+            "station source {\n  write List message = [\"hidden\":SASV]\n}\nstation rescue {\n  write List saved = []\n}\nthread courier {\n  List cargo = []\n  start source\n  threads::clear(cargo)\n  threads::take(cargo, message)\n  fail \"boom\"\n}\nthread reader {\n  start rescue\n  out saved[0]\n}"
+        ).unwrap();
+        let (stations, mut plans) = compile_thread_program(&program).unwrap();
+        let mut session = TrainSession::new(plans.remove(0), &stations, vec![]).unwrap();
+        let courier = session.first_train_id.unwrap();
+        assert!(session.run_workers(1).is_err());
+        let mut baggage = session.recover_cancelled_baggage(courier).unwrap().unwrap();
+        session.clear_station_field("rescue", "saved").unwrap();
+        session.deposit_recovered_slot(&mut baggage, "cargo", "rescue", "saved").unwrap();
+        session.spawn_train(plans.remove(0), vec![]).unwrap();
+        let result = session.run_workers(1);
+        assert!(matches!(&result, Err(RuntimeError::Message(message))
+            if message.contains("refusing to output secret value")), "{result:?}");
+    }
+
+    #[test]
+    fn host_can_cancel_parked_apl_train_and_recover_its_private_state() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links inbox\n}\nstation inbox {\n  write AVBool ready = false\n}\nthread courier {\n  AVInt cargo = 42\n  start depot\n  go inbox when ready == true\n}"
+        ).unwrap();
+        let (stations, mut plans) = compile_thread_program(&program).unwrap();
+        let mut session = TrainSession::new(plans.remove(0), &stations, vec![]).unwrap();
+        let id = session.first_train_id.unwrap();
+        assert_eq!(session.run_workers(1).unwrap(), PoolRun::Parked);
+        session.cancel_train(id).unwrap();
+        assert_eq!(session.run_workers(1).unwrap(), PoolRun::Completed);
+        let baggage = session.recover_cancelled_baggage(id).unwrap().unwrap();
+        assert_eq!(baggage.train_name(), "courier");
+        assert!(session.recover_cancelled_baggage(id).unwrap().is_none());
     }
 
     #[test]

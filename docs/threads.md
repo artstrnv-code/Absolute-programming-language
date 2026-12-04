@@ -62,7 +62,10 @@ gets fresh private fields and the program's original input values. See
 `apl --check` rejects an unknown literal thread name; computed names are
 resolved when the train executes. A secret name is rejected at runtime.
 The host can cancel a parked train between worker-pool runs and recover its
-private baggage once. The APL recovery surface remains open.
+private baggage once. `TrainSession::recover_cancelled_baggage` keeps the
+private slots owned by the host; `deposit_recovered_slot` moves one slot into
+an empty writable field of a free station. A failed deposit preserves both
+slots. The APL recovery surface remains open.
 The self-hosted interpreter and native compilation still reject thread bodies.
 The complete Rust VM state now satisfies `Send`, including its memory and
 Windows hosts. Studio's debug callback also satisfies this bound. The VM can
@@ -335,9 +338,10 @@ empty slot with its declared type and protection, so another train cannot read
 an old value by arriving later. An attempted read of an empty slot needs an
 explicit result such as `NONE`; the exact library API remains to be selected.
 
-The failure route for cargo taken from a station remains to be specified. The
-design should not silently discard owned cargo when a train fails before
-delivery; a depot/error-station policy is the current direction.
+When a train fails after a `take`, its owned cargo remains in its cancelled
+baggage. The host can recover that baggage once and deposit a transferable
+slot into a free station. The final APL route, including a depot/error-station
+policy, remains to be specified.
 
 ## Unsettled Interface Decisions
 
