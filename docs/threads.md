@@ -4,7 +4,7 @@ Status: experimental execution. `station`, `thread`, and top-level `go` are
 parsed by both frontends. The Rust runtime now executes linear APL train bodies
 on a bounded worker pool. A false `when` parks its train without occupying a
 worker or the destination station. Another train can change that station and
-wake the parked train. `apl run` and `apl --check` accept standalone programs
+wake the parked train. `apl run`, `apl --check`, and Studio F5 accept standalone programs
 made only of station and thread declarations. For example:
 
 ```powershell
@@ -13,8 +13,8 @@ apl run examples/threads_producer_consumer.apl
 ```
 
 The standalone execution path does not yet support ordinary top-level code,
-imported libraries, user functions in train bodies, nested `go`, Studio F5,
-or native `build`. A run with no runnable train reports that trains are parked;
+imported libraries, user functions in train bodies, nested `go`, or native
+`build`/Studio F7. A run with no runnable train reports that trains are parked;
 it does not wait for a future external event. The host runtime API can update a
 free station and resume a parked session. Output from completed trains is
 collected in declaration order.

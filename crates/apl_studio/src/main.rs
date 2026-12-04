@@ -2397,6 +2397,13 @@ mod windows_app {
             Ok(program) => program,
             Err(error) => return portable_compile_error(source, error.into()),
         };
+        if program.statements.iter().any(|statement| matches!(statement, apl_core::Statement::ThreadDecl(_))) {
+            return match apl_runtime::run_thread_program(&program, input, 2) {
+                Ok(output) if output.stdout.is_empty() => "Program finished with no output.".to_owned(),
+                Ok(output) => output.stdout,
+                Err(error) => format!("Thread run error:\r\n{error:?}"),
+            };
+        }
         if let Err(error) = apl_core::validate_executable_structure(&program) {
             return portable_compile_error(source, error.into());
         }
@@ -2755,6 +2762,17 @@ mod windows_app {
                     Vec::new()
                 ),
                 "1"
+            );
+        }
+
+        #[test]
+        fn executes_station_threads_from_editor_buffer() {
+            assert_eq!(
+                execute_source(
+                    "station depot {\n  links inbox\n}\nstation inbox {\n  write AVBool ready = false\n  write AVInt value = 0\n}\nthread consumer {\n  start depot\n  go inbox when ready == true\n  out value\n}\nthread producer {\n  start inbox\n  value = 42\n  ready = true\n}",
+                    Vec::new(),
+                ),
+                "42"
             );
         }
 
