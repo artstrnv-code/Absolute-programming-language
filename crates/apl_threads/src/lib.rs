@@ -405,11 +405,20 @@ pub enum TrainStep<S, T> {
         destination: StationId,
         guard: Option<Guard<S, T>>,
     },
+    /// Enqueue a new virtual train, then apply the parent's next scheduling
+    /// action. A guarded child may park immediately without holding a worker.
+    Spawn {
+        start: StationId,
+        baggage: T,
+        guard: Option<Guard<S, T>>,
+        continuation: Continuation<S, T>,
+        then: Box<TrainStep<S, T>>,
+    },
     Finish,
     Fail(String),
 }
 
-type Continuation<S, T> = Box<dyn FnMut(&mut T, &mut S) -> TrainStep<S, T> + Send>;
+pub type Continuation<S, T> = Box<dyn FnMut(&mut T, &mut S) -> TrainStep<S, T> + Send>;
 
 struct WorkUnit<S, T> {
     train_id: TrainId,
@@ -539,22 +548,34 @@ impl<S, T> Engine<S, T> {
         self.scheduler
             .restore_admitted(train_id, station_id, baggage, station);
         self.continuations[train_id.0] = Some(continuation);
-        let result = match step {
-            TrainStep::Move { destination, guard } => {
-                self.scheduler.move_to(train_id, destination, guard)
-            }
-            TrainStep::Finish => self.scheduler.finish(train_id),
-            TrainStep::Fail(reason) => {
-                self.scheduler.cancel(train_id)?;
-                Err(ScheduleError::ContinuationFailed { train: train_id, reason })
-            }
-        };
+        let result = self.apply_step(train_id, step);
         if result.is_err() {
             // A malformed route must not leave the station permanently held.
             self.scheduler.cancel(train_id)?;
         }
         result?;
         Ok(())
+    }
+
+    fn apply_step(&mut self, train_id: TrainId, mut step: TrainStep<S, T>) -> Result<(), ScheduleError> {
+        loop {
+            match step {
+                TrainStep::Move { destination, guard } => {
+                    return self.scheduler.move_to(train_id, destination, guard);
+                }
+                TrainStep::Spawn { start, baggage, guard, continuation, then } => {
+                    let child = self.scheduler.spawn(start, baggage, guard)?;
+                    debug_assert_eq!(child.0, self.continuations.len());
+                    self.continuations.push(Some(continuation));
+                    step = *then;
+                }
+                TrainStep::Finish => return self.scheduler.finish(train_id),
+                TrainStep::Fail(reason) => {
+                    self.scheduler.cancel(train_id)?;
+                    return Err(ScheduleError::ContinuationFailed { train: train_id, reason });
+                }
+            }
+        }
     }
 
     fn cancel_in_flight(&mut self, work: WorkUnit<S, T>) -> Result<(), ScheduleError> {
@@ -930,6 +951,31 @@ mod tests {
         }).unwrap();
         assert_eq!(engine.run_workers(2), Ok(PoolRun::Completed));
         assert_eq!(completed.load(Ordering::SeqCst), 256);
+    }
+
+    #[test]
+    fn train_can_spawn_a_child_that_parks_without_blocking_workers() {
+        let mut engine = Engine::<bool, ()>::new();
+        let station = engine.add_station(false).unwrap();
+        let completed = Arc::new(AtomicUsize::new(0));
+        let child_completed = Arc::clone(&completed);
+        engine.spawn(station, (), None, move |_, _| {
+            let completed = Arc::clone(&child_completed);
+            TrainStep::Spawn {
+                start: station,
+                baggage: (),
+                guard: Some(Box::new(|_, ready| Ok(*ready))),
+                continuation: Box::new(move |_, _| {
+                    completed.fetch_add(1, Ordering::SeqCst);
+                    TrainStep::Finish
+                }),
+                then: Box::new(TrainStep::Finish),
+            }
+        }).unwrap();
+        assert_eq!(engine.run_workers(2), Ok(PoolRun::Parked));
+        engine.with_free_station(station, |ready| *ready = true).unwrap();
+        assert_eq!(engine.run_workers(2), Ok(PoolRun::Completed));
+        assert_eq!(completed.load(Ordering::SeqCst), 1);
     }
 
     #[test]

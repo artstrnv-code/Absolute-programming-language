@@ -51,6 +51,9 @@ trains are parked. A host event can update a free station through
 that update. The compiler splits a linear train body at each top-level `go`;
 the scheduler retains its VM state between segments. `go` inside an `if` or
 loop reports a lowering error until nested control flow has resumable frames.
+The scheduler can now create a child train from a running continuation. A
+guarded child parks without keeping the parent or a worker occupied; the APL
+surface for requesting that creation is still being designed.
 The self-hosted interpreter and native compilation still reject thread bodies.
 The complete Rust VM state now satisfies `Send`, including its memory and
 Windows hosts. Studio's debug callback also satisfies this bound. The VM can
