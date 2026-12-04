@@ -1,6 +1,6 @@
 use apl_core::{
     AssignmentOperator, BinaryOperator, Expression, FunctionDecl, InfoAssignment, Program,
-    ProtectionLevel, Statement, ThreadDecl, StationDecl, UnaryOperator, Value as AstValue, ValueType, VariableKind,
+    ProtectionLevel, Statement, ThreadDecl, StationAccess, StationDecl, UnaryOperator, Value as AstValue, ValueType, VariableKind,
 };
 use apl_crypto::{sha1, sha256, sha3_384, sha512};
 use apl_raw_memory::{
@@ -8,6 +8,7 @@ use apl_raw_memory::{
     DESCRIPTOR_MAGIC,
 };
 use apl_windows::WindowsHost;
+use apl_threads::{Engine as TrainEngine, Guard as TrainGuard, PoolRun, TrainId, TrainStep};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fs,
@@ -210,6 +211,193 @@ struct CompiledTrainSegment {
     station: String,
     body: BlockId,
     transition: Option<(String, Option<CompiledExpression>)>,
+}
+
+struct TrainStationStorage {
+    absolute: HashMap<String, AbsoluteSlot>,
+    lists: HashMap<String, RuntimeValue>,
+    read_only: BTreeSet<String>,
+}
+
+struct TrainBaggage {
+    runtime: Runtime<'static, 'static>,
+    segment: usize,
+}
+
+pub struct TrainSession {
+    engine: TrainEngine<TrainStationStorage, TrainBaggage>,
+    first_train_id: Option<TrainId>,
+    station_ids: HashMap<String, apl_threads::StationId>,
+}
+
+impl TrainSession {
+    pub fn new(
+        plan: CompiledTrainPlan,
+        stations: &[StationDecl],
+        input: Vec<String>,
+    ) -> Result<Self, RuntimeError> {
+        let mut engine = TrainEngine::new();
+        let mut station_ids = HashMap::new();
+        for station in stations {
+            let id = engine.add_station(TrainStationStorage::initialize(station)?)
+                .map_err(|error| RuntimeError::Message(format!("station error: {error:?}")))?;
+            station_ids.insert(station.name.clone(), id);
+        }
+        for station in stations {
+            for link in &station.links {
+                let from = *station_ids.get(&station.name).ok_or_else(|| RuntimeError::Message("missing source station".to_owned()))?;
+                let to = *station_ids.get(link).ok_or_else(|| RuntimeError::Message(format!("unknown station `{link}`")))?;
+                engine.connect(from, to).map_err(|error| RuntimeError::Message(format!("station error: {error:?}")))?;
+            }
+        }
+        let mut session = Self { engine, first_train_id: None, station_ids };
+        session.spawn_train(plan, input)?;
+        Ok(session)
+    }
+
+    /// Starts another virtual train on the same station graph. Its private VM
+    /// state and input are independent of every train already in the session.
+    pub fn spawn_train(&mut self, plan: CompiledTrainPlan, input: Vec<String>) -> Result<TrainId, RuntimeError> {
+        for segment in &plan.segments {
+            if !self.station_ids.contains_key(&segment.station) {
+                return Err(RuntimeError::Message(format!("train plan uses unknown station `{}`", segment.station)));
+            }
+            if let Some((destination, _)) = &segment.transition {
+                if !self.station_ids.contains_key(destination) {
+                    return Err(RuntimeError::Message(format!("train plan uses unknown station `{destination}`")));
+                }
+            }
+        }
+        let program = plan.shared_program();
+        let mut runtime = Runtime::new(input);
+        runtime.program = Some(ProgramHandle::Shared(Arc::clone(&program)));
+        if !matches!(runtime.exec_active_block(plan.fields)?, Flow::None) {
+            return Err(RuntimeError::Message("thread fields cannot terminate execution".to_owned()));
+        }
+        let start = *self.station_ids.get(&plan.start).ok_or_else(|| RuntimeError::Message(format!("unknown station `{}`", plan.start)))?;
+        let plan = Arc::new(plan);
+        let route_ids = self.station_ids.clone();
+        let train_id = self.engine.spawn(
+            start,
+            TrainBaggage { runtime, segment: 0 },
+            None,
+            move |baggage, station| {
+                let segment = &plan.segments[baggage.segment];
+                match execute_train_segment(&mut baggage.runtime, station, segment.body) {
+                    Ok(Flow::None) => {
+                        if let Some((destination, guard)) = &segment.transition {
+                            baggage.segment += 1;
+                            let destination = route_ids[destination];
+                            let guard = guard.as_ref().map(|expression| {
+                                train_guard(Arc::clone(&program), expression.clone())
+                            });
+                            TrainStep::Move { destination, guard }
+                        } else {
+                            TrainStep::Finish
+                        }
+                    }
+                    Ok(Flow::Stop) => TrainStep::Finish,
+                    Ok(_) => TrainStep::Fail("thread body has invalid control flow".to_owned()),
+                    Err(error) => TrainStep::Fail(format!("{error:?}")),
+                }
+            },
+        ).map_err(|error| RuntimeError::Message(format!("train spawn error: {error:?}")))?;
+        if self.first_train_id.is_none() {
+            self.first_train_id = Some(train_id);
+        }
+        Ok(train_id)
+    }
+
+    pub fn run_workers(&mut self, worker_count: usize) -> Result<PoolRun, RuntimeError> {
+        self.engine.run_workers(worker_count)
+            .map_err(|error| RuntimeError::Message(format!("train error: {error:?}")))
+    }
+
+    pub fn station_id(&self, name: &str) -> Option<apl_threads::StationId> {
+        self.station_ids.get(name).copied()
+    }
+
+    pub fn take_output(&mut self) -> Result<Option<RunOutput>, RuntimeError> {
+        self.take_output_for(self.first_train_id.expect("session has an initial train"))
+    }
+
+    pub fn take_output_for(&mut self, train_id: TrainId) -> Result<Option<RunOutput>, RuntimeError> {
+        self.engine.take_finished_baggage(train_id)
+            .map(|baggage| baggage.map(|baggage| RunOutput { stdout: baggage.runtime.stdout }))
+            .map_err(|error| RuntimeError::Message(format!("train result error: {error:?}")))
+    }
+}
+
+/// Validates and lowers a standalone station/thread program. Other top-level
+/// constructs require the regular compiler pipeline and are rejected here.
+pub fn compile_thread_program(program: &Program) -> Result<(Vec<StationDecl>, Vec<CompiledTrainPlan>), RuntimeError> {
+    apl_core::validate_station_graph(&program.statements)
+        .map_err(|error| RuntimeError::Message(format!("thread check error: {error:?}")))?;
+    let mut stations = Vec::new();
+    let mut threads = Vec::new();
+    for statement in &program.statements {
+        match statement {
+            Statement::StationDecl(station) => stations.push(station.clone()),
+            Statement::ThreadDecl(thread) => threads.push(thread),
+            _ => return Err(RuntimeError::Message("standalone thread execution accepts only station and thread declarations".to_owned())),
+        }
+    }
+    if threads.is_empty() {
+        return Err(RuntimeError::Message("thread program has no threads".to_owned()));
+    }
+    let plans = threads.into_iter().map(|thread| compile_train_plan(thread, &stations))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((stations, plans))
+}
+
+/// Runs all declared trains on a bounded worker pool. The returned output is
+/// collected in declaration order so the CLI result is stable across schedules.
+pub fn run_thread_program(program: &Program, input: Vec<String>, worker_count: usize) -> Result<RunOutput, RuntimeError> {
+    let (stations, mut plans) = compile_thread_program(program)?;
+    let first = plans.remove(0);
+    let mut session = TrainSession::new(first, &stations, input.clone())?;
+    let mut later_ids = Vec::new();
+    for plan in plans {
+        later_ids.push(session.spawn_train(plan, input.clone())?);
+    }
+    if session.run_workers(worker_count)? == PoolRun::Parked {
+        return Err(RuntimeError::Message("all runnable trains finished; remaining trains are parked".to_owned()));
+    }
+    let mut output = session.take_output()?.expect("first train finished").stdout;
+    for id in later_ids {
+        output.push_str(&session.take_output_for(id)?.expect("train finished").stdout);
+    }
+    Ok(RunOutput { stdout: output })
+}
+
+fn train_guard(
+    program: Arc<CompiledProgram>,
+    expression: CompiledExpression,
+) -> TrainGuard<TrainStationStorage, TrainBaggage> {
+    Box::new(move |baggage, station| {
+        let mut runtime = Runtime::new(vec![]);
+        runtime.program = Some(ProgramHandle::Shared(Arc::clone(&program)));
+        runtime.absolute = baggage.runtime.absolute.clone();
+        runtime.lists = baggage.runtime.lists.clone();
+        runtime.absolute.extend(station.absolute.clone());
+        runtime.lists.extend(station.lists.clone());
+        runtime.eval_bool(&expression).map_err(|error| format!("{error:?}"))
+    })
+}
+
+impl TrainStationStorage {
+    fn initialize(station: &StationDecl) -> Result<Self, RuntimeError> {
+        let fields = station.fields.iter().map(|field| (*field.declaration).clone()).collect();
+        let program = compile_program(&Program::new(fields))?;
+        let mut runtime = Runtime::new(vec![]);
+        runtime.run(&program)?;
+        Ok(Self {
+            absolute: std::mem::take(&mut runtime.absolute),
+            lists: std::mem::take(&mut runtime.lists),
+            read_only: station.fields.iter().filter(|field| field.access == StationAccess::Read)
+                .filter_map(|field| train_decl_name(&field.declaration).map(str::to_owned)).collect(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -465,16 +653,45 @@ pub fn compile_train_plan(
     let mut compiler = StatementCompiler::new(&[]);
     let fields = compiler.compile_block(&thread.fields, &[])?;
     let mut current = thread.start.clone();
+    let private_names: BTreeSet<&str> = thread.fields.iter().filter_map(train_decl_name).collect();
     let mut pending = Vec::new();
     let mut segments = Vec::new();
     for statement in &thread.body {
         if let Statement::Go { destination, guard } = statement {
+            if guard.as_ref().is_some_and(|expression| !train_guard_is_pure(expression)) {
+                return Err(RuntimeError::Message(
+                    "go when guard must be a pure expression over train and destination fields".to_owned(),
+                ));
+            }
             if !links[current.as_str()].contains(destination) {
                 return Err(RuntimeError::Message(format!(
                     "thread `{}` cannot go from `{current}` to `{destination}`",
                     thread.name
                 )));
             }
+            if let Some(expression) = guard {
+                let mut allowed = private_names.clone();
+                let destination_station = stations.iter().find(|station| station.name == *destination)
+                    .ok_or_else(|| RuntimeError::Message(format!("unknown station `{destination}`")))?;
+                allowed.extend(destination_station.fields.iter().filter_map(|field| train_decl_name(&field.declaration)));
+                if !train_guard_names_allowed(expression, &allowed) {
+                    return Err(RuntimeError::Message(format!(
+                        "go when may read only private fields and fields of destination `{destination}`"
+                    )));
+                }
+                let mut protected = BTreeSet::new();
+                for declaration in thread.fields.iter().chain(destination_station.fields.iter().map(|field| field.declaration.as_ref())) {
+                    if let Statement::VariableDecl(decl) = declaration {
+                        if decl.kind != VariableKind::Av {
+                            protected.insert(decl.name.as_str());
+                        }
+                    }
+                }
+                if train_guard_reads_any(expression, &protected) {
+                    return Err(RuntimeError::Message("go when cannot depend on ASV or SASV fields".to_owned()));
+                }
+            }
+            train_check_read_only(&pending, &current, stations)?;
             let body = compiler.compile_block(&pending, &[])?;
             segments.push(CompiledTrainSegment {
                 station: current,
@@ -487,6 +704,7 @@ pub fn compile_train_plan(
             pending.push(statement.clone());
         }
     }
+    train_check_read_only(&pending, &current, stations)?;
     let body = compiler.compile_block(&pending, &[])?;
     segments.push(CompiledTrainSegment { station: current, body, transition: None });
     Ok(CompiledTrainPlan {
@@ -497,6 +715,268 @@ pub fn compile_train_plan(
         blocks: compiler.blocks,
         code: compiler.code,
     })
+}
+
+fn train_check_read_only(body: &[Statement], station_name: &str, stations: &[StationDecl]) -> Result<(), RuntimeError> {
+    let read_only: BTreeSet<&str> = stations.iter().find(|station| station.name == station_name)
+        .ok_or_else(|| RuntimeError::Message(format!("unknown station `{station_name}`")))?
+        .fields.iter().filter(|field| field.access == StationAccess::Read)
+        .filter_map(|field| train_decl_name(&field.declaration)).collect();
+    for statement in body {
+        if let Some(name) = train_read_only_write(statement, &read_only) {
+            return Err(RuntimeError::Message(format!("station field `{name}` is read-only")));
+        }
+    }
+    let owners: HashMap<&str, &str> = stations.iter().flat_map(|station| {
+        station.fields.iter().filter_map(move |field| {
+            train_decl_name(&field.declaration).map(|name| (name, station.name.as_str()))
+        })
+    }).collect();
+    for statement in body {
+        if let Some(name) = train_foreign_field_in_statement(statement, station_name, &owners) {
+            return Err(RuntimeError::Message(format!(
+                "station field `{name}` is unavailable outside its owning station"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn train_foreign_field_name(name: &str, current: &str, owners: &HashMap<&str, &str>) -> Option<String> {
+    owners.get(name).filter(|owner| **owner != current).map(|_| name.to_owned())
+}
+
+fn train_foreign_field_in_expression(expression: &Expression, current: &str, owners: &HashMap<&str, &str>) -> Option<String> {
+    match expression {
+        Expression::Variable(name) | Expression::SelfCheck(name) => train_foreign_field_name(name, current, owners),
+        Expression::Grouped(inner) | Expression::Unary { expression: inner, .. } | Expression::Unpack(inner) =>
+            train_foreign_field_in_expression(inner, current, owners),
+        Expression::Binary { left, right, .. } =>
+            train_foreign_field_in_expression(left, current, owners)
+                .or_else(|| train_foreign_field_in_expression(right, current, owners)),
+        Expression::Index { target, index } =>
+            train_foreign_field_in_expression(target, current, owners)
+                .or_else(|| train_foreign_field_in_expression(index, current, owners)),
+        Expression::Slice { target, start, end, step } =>
+            train_foreign_field_in_expression(target, current, owners)
+                .or_else(|| [start, end, step].into_iter().flatten()
+                    .find_map(|part| train_foreign_field_in_expression(part, current, owners))),
+        Expression::Call { args, .. } => args.iter().find_map(|arg| train_foreign_field_in_expression(arg, current, owners)),
+        Expression::ListLiteral(elements) => elements.iter()
+            .find_map(|element| train_foreign_field_in_expression(&element.value, current, owners)),
+        Expression::Literal(_) | Expression::None | Expression::Input | Expression::SecretInput => None,
+    }
+}
+
+fn train_foreign_field_in_statement(statement: &Statement, current: &str, owners: &HashMap<&str, &str>) -> Option<String> {
+    let mut expressions: Vec<&Expression> = Vec::new();
+    let mut names: Vec<&str> = Vec::new();
+    let mut bodies: Vec<&[Statement]> = Vec::new();
+    match statement {
+        Statement::VariableDecl(decl) => expressions.push(&decl.initial_value),
+        Statement::VTimeDecl(decl) => expressions.push(&decl.initial_value),
+        Statement::ListDecl(decl) => expressions.extend(decl.elements.iter().map(|element| &element.value)),
+        Statement::DictDecl(decl) => {
+            for entry in &decl.entries {
+                expressions.push(&entry.value);
+                expressions.extend(entry.reserves.iter());
+            }
+        }
+        Statement::Assignment(assignment) => { names.push(&assignment.name); expressions.push(&assignment.value); }
+        Statement::SetDictElement { dict_name, key, value } => { names.push(dict_name); expressions.extend([key, value]); }
+        Statement::AddToList { list_name, element } => { names.push(list_name); expressions.push(&element.value); }
+        Statement::SetListElement { list_name, index, element } => {
+            names.push(list_name); expressions.extend([index, &element.value]);
+        }
+        Statement::InfoAssignment(info) => names.extend([info.type_target.as_str(), info.protection_target.as_str(), info.source.as_str()]),
+        Statement::SecretUp(name) => names.push(name),
+        Statement::Expression(expr) | Statement::Out(expr) | Statement::Fail(expr) | Statement::Return(expr) => expressions.push(expr),
+        Statement::Stop(expr) => expressions.extend(expr.iter()),
+        Statement::ErrorReturn { message, code } => expressions.extend([message, code]),
+        Statement::If(branches) => {
+            expressions.push(&branches.condition);
+            bodies.push(&branches.body);
+            for branch in &branches.else_if_branches {
+                expressions.push(&branch.condition);
+                bodies.push(&branch.body);
+            }
+            bodies.extend(branches.else_body.as_deref());
+        }
+        Statement::While(loop_body) => {
+            expressions.extend([&loop_body.condition, &loop_body.limit]);
+            bodies.push(&loop_body.body);
+            bodies.extend(loop_body.limit_body.as_deref());
+            bodies.extend(loop_body.else_body.as_deref());
+        }
+        Statement::Match(branches) => {
+            expressions.push(&branches.value);
+            for case in &branches.cases {
+                for pattern in &case.patterns {
+                    match pattern {
+                        apl_core::MatchPattern::Value(value) => expressions.push(value),
+                        apl_core::MatchPattern::InclusiveRange { start, end } => expressions.extend([start, end]),
+                    }
+                }
+                bodies.push(&case.body);
+            }
+            bodies.extend(branches.default_body.as_deref());
+        }
+        Statement::Pick(pick) => { expressions.push(&pick.value); bodies.push(&pick.body); }
+        Statement::Go { guard, .. } => expressions.extend(guard.iter()),
+        _ => {}
+    }
+    names.into_iter().find_map(|name| train_foreign_field_name(name, current, owners))
+        .or_else(|| expressions.into_iter().find_map(|expr| train_foreign_field_in_expression(expr, current, owners)))
+        .or_else(|| bodies.into_iter().flat_map(|body| body.iter())
+            .find_map(|step| train_foreign_field_in_statement(step, current, owners)))
+}
+
+fn train_read_only_write(statement: &Statement, read_only: &BTreeSet<&str>) -> Option<String> {
+    let written = match statement {
+        Statement::Assignment(assignment) => Some(assignment.name.as_str()),
+        Statement::AddToList { list_name, .. } | Statement::SetListElement { list_name, .. } => Some(list_name.as_str()),
+        Statement::SetDictElement { dict_name, .. } => Some(dict_name.as_str()),
+        Statement::SecretUp(name) => Some(name.as_str()),
+        _ => None,
+    };
+    if let Some(name) = written.filter(|name| read_only.contains(name)) {
+        return Some(name.to_owned());
+    }
+    let nested: Vec<&[Statement]> = match statement {
+        Statement::If(branches) => {
+            let mut bodies = vec![branches.body.as_slice()];
+            bodies.extend(branches.else_if_branches.iter().map(|branch| branch.body.as_slice()));
+            bodies.extend(branches.else_body.as_deref());
+            bodies
+        }
+        Statement::While(loop_body) => {
+            let mut bodies = vec![loop_body.body.as_slice()];
+            bodies.extend(loop_body.limit_body.as_deref());
+            bodies.extend(loop_body.else_body.as_deref());
+            bodies
+        }
+        Statement::Match(branches) => {
+            let mut bodies: Vec<_> = branches.cases.iter().map(|case| case.body.as_slice()).collect();
+            bodies.extend(branches.default_body.as_deref());
+            bodies
+        }
+        Statement::Pick(pick) => vec![pick.body.as_slice()],
+        _ => Vec::new(),
+    };
+    nested.into_iter().flat_map(|body| body.iter())
+        .find_map(|statement| train_read_only_write(statement, read_only))
+}
+
+fn train_guard_reads_any(expression: &Expression, names: &BTreeSet<&str>) -> bool {
+    match expression {
+        Expression::Variable(name) | Expression::SelfCheck(name) => names.contains(name.as_str()),
+        Expression::Grouped(inner) | Expression::Unary { expression: inner, .. } => train_guard_reads_any(inner, names),
+        Expression::Binary { left, right, .. } => train_guard_reads_any(left, names) || train_guard_reads_any(right, names),
+        Expression::Index { target, index } => train_guard_reads_any(target, names) || train_guard_reads_any(index, names),
+        Expression::Slice { target, start, end, step } => {
+            train_guard_reads_any(target, names)
+                || [start, end, step].into_iter().flatten().any(|part| train_guard_reads_any(part, names))
+        }
+        Expression::ListLiteral(elements) => elements.iter().any(|element| train_guard_reads_any(&element.value, names)),
+        _ => false,
+    }
+}
+
+fn train_decl_name(statement: &Statement) -> Option<&str> {
+    match statement {
+        Statement::VariableDecl(decl) => Some(&decl.name),
+        Statement::ListDecl(decl) => Some(&decl.name),
+        _ => None,
+    }
+}
+
+fn train_guard_names_allowed(expression: &Expression, allowed: &BTreeSet<&str>) -> bool {
+    match expression {
+        Expression::Literal(_) | Expression::None => true,
+        Expression::Variable(name) | Expression::SelfCheck(name) => allowed.contains(name.as_str()),
+        Expression::Grouped(inner) | Expression::Unary { expression: inner, .. } => train_guard_names_allowed(inner, allowed),
+        Expression::Binary { left, right, .. } => train_guard_names_allowed(left, allowed) && train_guard_names_allowed(right, allowed),
+        Expression::Index { target, index } => train_guard_names_allowed(target, allowed) && train_guard_names_allowed(index, allowed),
+        Expression::Slice { target, start, end, step } => {
+            train_guard_names_allowed(target, allowed)
+                && [start, end, step].into_iter().flatten().all(|part| train_guard_names_allowed(part, allowed))
+        }
+        Expression::ListLiteral(elements) => elements.iter().all(|element| train_guard_names_allowed(&element.value, allowed)),
+        Expression::Input | Expression::SecretInput | Expression::Call { .. } | Expression::Unpack(_) => false,
+    }
+}
+
+fn train_guard_is_pure(expression: &Expression) -> bool {
+    match expression {
+        Expression::Literal(_) | Expression::None | Expression::Variable(_) | Expression::SelfCheck(_) => true,
+        Expression::Grouped(inner) | Expression::Unary { expression: inner, .. } => train_guard_is_pure(inner),
+        Expression::Binary { left, right, .. } => train_guard_is_pure(left) && train_guard_is_pure(right),
+        Expression::Index { target, index } => train_guard_is_pure(target) && train_guard_is_pure(index),
+        Expression::Slice { target, start, end, step } => {
+            train_guard_is_pure(target)
+                && [start, end, step].into_iter().flatten().all(|part| train_guard_is_pure(part))
+        }
+        Expression::ListLiteral(elements) => elements.iter().all(|element| train_guard_is_pure(&element.value)),
+        Expression::Input | Expression::SecretInput | Expression::Call { .. } | Expression::Unpack(_) => false,
+    }
+}
+
+impl CompiledTrainPlan {
+    fn shared_program(&self) -> Arc<CompiledProgram> {
+        Arc::new(CompiledProgram {
+            entry: self.fields,
+            functions: HashMap::new(),
+            blocks: self.blocks.clone(),
+            code: self.code.clone(),
+            source_locations: vec![None; self.code.len()],
+        })
+    }
+}
+
+fn execute_train_segment(
+    runtime: &mut Runtime<'_, '_>,
+    station: &mut TrainStationStorage,
+    body: BlockId,
+) -> Result<Flow, RuntimeError> {
+    for name in station.absolute.keys().chain(station.lists.keys()) {
+        if runtime.absolute.contains_key(name) || runtime.lists.contains_key(name) {
+            return Err(RuntimeError::Message(format!(
+                "train variable `{name}` conflicts with a station field"
+            )));
+        }
+    }
+    let absolute_names: Vec<_> = station.absolute.keys().cloned().collect();
+    let list_names: Vec<_> = station.lists.keys().cloned().collect();
+    let read_only_absolute: Vec<_> = station.read_only.iter()
+        .filter_map(|name| station.absolute.get(name).map(|value| (name.clone(), value.clone()))).collect();
+    let read_only_lists: Vec<_> = station.read_only.iter()
+        .filter_map(|name| station.lists.get(name).map(|value| (name.clone(), value.clone()))).collect();
+    runtime.absolute.extend(std::mem::take(&mut station.absolute));
+    runtime.lists.extend(std::mem::take(&mut station.lists));
+    let result = runtime.exec_active_block(body);
+    for name in absolute_names {
+        station.absolute.insert(name.clone(), runtime.absolute.remove(&name).expect("station field remains declared"));
+    }
+    for name in list_names {
+        station.lists.insert(name.clone(), runtime.lists.remove(&name).expect("station list remains declared"));
+    }
+    let mut modified_read_only = None;
+    for (name, previous) in read_only_absolute {
+        if station.absolute.get(&name) != Some(&previous) {
+            station.absolute.insert(name.clone(), previous);
+            modified_read_only.get_or_insert(name);
+        }
+    }
+    for (name, previous) in read_only_lists {
+        if station.lists.get(&name) != Some(&previous) {
+            station.lists.insert(name.clone(), previous);
+            modified_read_only.get_or_insert(name);
+        }
+    }
+    if let Some(name) = modified_read_only {
+        return Err(RuntimeError::Message(format!("station field `{name}` is read-only")));
+    }
+    result
 }
 
 pub fn compile_program_with_locations(
@@ -4819,6 +5299,143 @@ mod tests {
         ).unwrap();
         let Statement::ThreadDecl(nested_thread) = &nested.statements[0] else { unreachable!() };
         assert!(matches!(compile_train_plan(nested_thread, &stations), Err(RuntimeError::Message(message)) if message.contains("nested go")));
+    }
+
+    #[test]
+    fn train_segments_preserve_private_state_and_station_ownership() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  write AVInt shared = 1\n  links inbox\n}\nstation inbox {\n  write AVInt result = 0\n}\nthread courier {\n  AVInt local = 2\n  start depot\n  local += shared\n  shared += 1\n  go inbox\n  result = local\n  out result\n}"
+        ).unwrap();
+        let stations: Vec<_> = program.statements.iter().filter_map(|statement| {
+            if let Statement::StationDecl(station) = statement { Some(station.clone()) } else { None }
+        }).collect();
+        let thread = program.statements.iter().find_map(|statement| {
+            if let Statement::ThreadDecl(thread) = statement { Some(thread) } else { None }
+        }).unwrap();
+        let plan = compile_train_plan(thread, &stations).unwrap();
+        let mut runtime = Runtime::new(vec![]);
+        runtime.program = Some(ProgramHandle::Shared(plan.shared_program()));
+        assert!(matches!(runtime.exec_active_block(plan.fields).unwrap(), Flow::None));
+        let mut depot = TrainStationStorage::initialize(&stations[0]).unwrap();
+        let mut inbox = TrainStationStorage::initialize(&stations[1]).unwrap();
+
+        assert!(matches!(execute_train_segment(&mut runtime, &mut depot, plan.segments[0].body).unwrap(), Flow::None));
+        assert_eq!(runtime.absolute["local"].current.data, RuntimeData::Int(3));
+        assert!(!runtime.absolute.contains_key("shared"));
+        assert_eq!(depot.absolute["shared"].current.data, RuntimeData::Int(2));
+
+        assert!(matches!(execute_train_segment(&mut runtime, &mut inbox, plan.segments[1].body).unwrap(), Flow::None));
+        assert_eq!(runtime.stdout, "3");
+        assert_eq!(inbox.absolute["result"].current.data, RuntimeData::Int(3));
+    }
+
+    #[test]
+    fn apl_train_parks_without_worker_and_resumes_after_station_event() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links inbox\n}\nstation inbox {\n  write AVBool ready = false\n}\nthread courier {\n  AVInt count = 0\n  start depot\n  count += 1\n  go inbox when ready == true\n  count += 2\n  out count\n}"
+        ).unwrap();
+        let stations: Vec<_> = program.statements.iter().filter_map(|statement| {
+            if let Statement::StationDecl(station) = statement { Some(station.clone()) } else { None }
+        }).collect();
+        let thread = program.statements.iter().find_map(|statement| {
+            if let Statement::ThreadDecl(thread) = statement { Some(thread) } else { None }
+        }).unwrap();
+        let plan = compile_train_plan(thread, &stations).unwrap();
+        let mut session = TrainSession::new(plan, &stations, vec![]).unwrap();
+        assert_eq!(session.run_workers(2).unwrap(), PoolRun::Parked);
+        let inbox = session.station_id("inbox").unwrap();
+        session.engine.with_free_station(inbox, |storage| {
+            storage.absolute.get_mut("ready").unwrap().current = RuntimeValue::from_ast(AstValue::Bool(true));
+        }).unwrap();
+        assert_eq!(session.run_workers(2).unwrap(), PoolRun::Completed);
+        assert_eq!(session.take_output().unwrap().unwrap().stdout, "3");
+    }
+
+    #[test]
+    fn apl_producer_wakes_parked_consumer_on_one_worker() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links inbox\n}\nstation inbox {\n  write AVBool ready = false\n  write AVInt value = 0\n}\nthread consumer {\n  start depot\n  go inbox when ready == true\n  out value\n}\nthread producer {\n  start inbox\n  value = 42\n  ready = true\n}"
+        ).unwrap();
+        let stations: Vec<_> = program.statements.iter().filter_map(|statement| {
+            if let Statement::StationDecl(station) = statement { Some(station.clone()) } else { None }
+        }).collect();
+        let threads: Vec<_> = program.statements.iter().filter_map(|statement| {
+            if let Statement::ThreadDecl(thread) = statement { Some(thread) } else { None }
+        }).collect();
+        let consumer = compile_train_plan(threads[0], &stations).unwrap();
+        let producer = compile_train_plan(threads[1], &stations).unwrap();
+        let mut session = TrainSession::new(consumer, &stations, vec![]).unwrap();
+        assert_eq!(session.run_workers(1).unwrap(), PoolRun::Parked);
+        let producer_id = session.spawn_train(producer, vec![]).unwrap();
+        assert_eq!(session.run_workers(1).unwrap(), PoolRun::Completed);
+        assert_eq!(session.take_output().unwrap().unwrap().stdout, "42");
+        assert_eq!(session.take_output_for(producer_id).unwrap().unwrap().stdout, "");
+    }
+
+    #[test]
+    fn train_guard_rejects_calls_before_scheduling() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links inbox\n}\nstation inbox {\n}\nthread courier {\n  start depot\n  go inbox when std::len([1]) > 0\n}"
+        ).unwrap();
+        let stations: Vec<_> = program.statements.iter().filter_map(|statement| {
+            if let Statement::StationDecl(station) = statement { Some(station.clone()) } else { None }
+        }).collect();
+        let thread = program.statements.iter().find_map(|statement| {
+            if let Statement::ThreadDecl(thread) = statement { Some(thread) } else { None }
+        }).unwrap();
+        assert!(matches!(compile_train_plan(thread, &stations), Err(RuntimeError::Message(message)) if message.contains("pure expression")));
+    }
+
+    #[test]
+    fn train_guard_cannot_read_departed_station() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  read AVBool old_ready = true\n  links inbox\n}\nstation inbox {\n}\nthread courier {\n  start depot\n  go inbox when old_ready\n}"
+        ).unwrap();
+        let stations: Vec<_> = program.statements.iter().filter_map(|statement| {
+            if let Statement::StationDecl(station) = statement { Some(station.clone()) } else { None }
+        }).collect();
+        let thread = program.statements.iter().find_map(|statement| {
+            if let Statement::ThreadDecl(thread) = statement { Some(thread) } else { None }
+        }).unwrap();
+        assert!(matches!(compile_train_plan(thread, &stations), Err(RuntimeError::Message(message)) if message.contains("destination")));
+    }
+
+    #[test]
+    fn train_body_cannot_read_another_stations_field() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  read AVInt value = 7\n  links inbox\n}\nstation inbox {\n}\nthread courier {\n  start depot\n  go inbox\n  if true {\n    out value\n  }\n}"
+        ).unwrap();
+        assert!(matches!(compile_thread_program(&program), Err(RuntimeError::Message(message)) if message.contains("owning station")));
+    }
+
+    #[test]
+    fn read_only_station_field_survives_failed_train() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  read AVInt value = 7\n}\nthread bad {\n  start depot\n  value = 8\n}"
+        ).unwrap();
+        let stations: Vec<_> = program.statements.iter().filter_map(|statement| {
+            if let Statement::StationDecl(station) = statement { Some(station.clone()) } else { None }
+        }).collect();
+        let thread = program.statements.iter().find_map(|statement| {
+            if let Statement::ThreadDecl(thread) = statement { Some(thread) } else { None }
+        }).unwrap();
+        assert!(matches!(compile_train_plan(thread, &stations), Err(RuntimeError::Message(message)) if message.contains("read-only")));
+        let mut permissive = stations.clone();
+        permissive[0].fields[0].access = StationAccess::Write;
+        let plan = compile_train_plan(thread, &permissive).unwrap();
+        let mut session = TrainSession::new(plan, &stations, vec![]).unwrap();
+        assert!(matches!(session.run_workers(1), Err(RuntimeError::Message(message)) if message.contains("read-only")));
+        let depot = session.station_id("depot").unwrap();
+        let value = session.engine.with_free_station(depot, |station| station.absolute["value"].current.data.clone()).unwrap();
+        assert_eq!(value, RuntimeData::Int(7));
+    }
+
+    #[test]
+    fn secret_guard_rejected_before_scheduling() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links inbox\n}\nstation inbox {\n}\nthread courier {\n  SASVBool flag = true\n  start depot\n  go inbox when flag\n  out \"leaked\"\n}"
+        ).unwrap();
+        assert!(matches!(compile_thread_program(&program), Err(RuntimeError::Message(message)) if message.contains("ASV or SASV")));
     }
 
     #[test]

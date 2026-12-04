@@ -1,9 +1,27 @@
 # Planned Threads Library
 
-Status: partial implementation. The `station`, `thread`, and `go` declaration
-shapes shown below are provisionally parsed by both frontends. Station ownership,
-start stations, and direct graph routes are checked. Train bodies do not execute
-APL code yet.
+Status: experimental execution. `station`, `thread`, and top-level `go` are
+parsed by both frontends. The Rust runtime now executes linear APL train bodies
+on a bounded worker pool. A false `when` parks its train without occupying a
+worker or the destination station. Another train can change that station and
+wake the parked train. `apl run` and `apl --check` accept standalone programs
+made only of station and thread declarations. For example:
+
+```powershell
+apl run examples/threads_producer_consumer.apl
+# 42
+```
+
+The standalone execution path does not yet support ordinary top-level code,
+imported libraries, user functions in train bodies, nested `go`, Studio F5,
+or native `build`. A run with no runnable train reports that trains are parked;
+it does not wait for a future external event. The host runtime API can update a
+free station and resume a parked session. Output from completed trains is
+collected in declaration order.
+The standalone checker rejects reads of fields owned by another station,
+writes to `read` fields, impure `when` guards, and guards that use declared
+ASV/SASV fields. Runtime checks still guard against values that acquire
+protection dynamically.
 
 The Windows low-level module now imports native thread creation, event
 signaling, waits, and processor count functions. The
@@ -17,27 +35,20 @@ blocking on a waiting train. Its bounded native worker pool runs admitted
 trains concurrently at different stations and returns when all remaining
 trains are parked. A host event can update a free station through
 `Engine::with_free_station` and resume those trains; an occupied station rejects
-that update. It is not yet connected to APL source, the interpreter, or native
-compilation.
-
-Station and thread declarations are recognized by both APL frontends, but
-execution still reports an explicit unsupported-runtime error.
-The Rust VM compiler can split a thread's linear body at each top-level `go`
-into separate blocks with saved destinations and guards. This is the first
-stackless plan for resuming after admission; train blocks are not dispatched to
-the scheduler yet. A `go` nested inside an `if` or loop reports an explicit
-lowering error until nested control flow has resumable frames.
+that update. The compiler splits a linear train body at each top-level `go`;
+the scheduler retains its VM state between segments. `go` inside an `if` or
+loop reports a lowering error until nested control flow has resumable frames.
+The self-hosted interpreter and native compilation still reject thread bodies.
 The complete Rust VM state now satisfies `Send`, including its memory and
 Windows hosts. Studio's debug callback also satisfies this bound. The VM can
 hold compiled code through a shared `Arc` and run on another worker; ordinary
-execution keeps its borrowed program path. Parking a running train still needs
-the segmented plan connected to the scheduler.
+execution keeps its borrowed program path. Segmented train execution uses the
+shared program path.
 
-The `threads` library can begin after minimal worker, parking, and wakeup
-primitives work on one supported host; complete Windows and Linux libraries
-are not prerequisites. Its scheduler and static ownership checks will require
-compiler/runtime primitives, but the user-facing model belongs to the library
-rather than to the procedural core of APL.
+The worker, parking, and wakeup primitives now work on Windows without a
+complete Windows or Linux library. The remaining thread interface, especially
+owned cargo handoff and spawning multiple instances, belongs in the planned
+`threads` library. The compiler and runtime provide the scheduling primitives.
 
 ## Model
 
@@ -79,9 +90,7 @@ thread courier {
 `start` names a station symbol rather than a string so the compiler can check
 the graph. Fields are declared and initialized inside their owning `station`
 or `thread`; `read` and `write` are part of station-field declarations, not
-imports of mutable globals. These declarations are accepted provisionally,
-then the checker reports that thread execution is not connected yet. The
-movement syntax may still change before runnable APL trains are released.
+imports of mutable globals. The movement syntax may still change.
 
 ## Execution Lifecycle
 

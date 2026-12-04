@@ -37,6 +37,7 @@ pub enum ScheduleError {
     GuardPanicked { train: TrainId },
     ContinuationFailed { train: TrainId, reason: String },
     NotCancelled,
+    NotFinished,
 }
 
 /// A station field or a train's private cargo field. `Some(Vec::new())` is an
@@ -343,6 +344,13 @@ impl<S, T> Scheduler<S, T> {
         Ok(self.trains[train_id.0].baggage.take())
     }
 
+    pub fn take_finished_baggage(&mut self, train_id: TrainId) -> Result<Option<T>, ScheduleError> {
+        if self.train_state(train_id)? != TrainState::Finished {
+            return Err(ScheduleError::NotFinished);
+        }
+        Ok(self.trains[train_id.0].baggage.take())
+    }
+
     pub fn has_live_trains(&self) -> bool {
         self.trains
             .iter()
@@ -448,6 +456,10 @@ impl<S, T> Engine<S, T> {
         train_id: TrainId,
     ) -> Result<Option<T>, ScheduleError> {
         self.scheduler.recover_cancelled_baggage(train_id)
+    }
+
+    pub fn take_finished_baggage(&mut self, train_id: TrainId) -> Result<Option<T>, ScheduleError> {
+        self.scheduler.take_finished_baggage(train_id)
     }
 
     pub fn add_station(&mut self, state: S) -> Result<StationId, ScheduleError> {

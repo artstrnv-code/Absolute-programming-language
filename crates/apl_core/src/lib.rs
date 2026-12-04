@@ -622,7 +622,7 @@ pub fn validate_executable_program_with_prelude(
     checker.check_statements(&statements)
 }
 
-fn validate_station_graph(statements: &[Statement]) -> Result<(), CheckError> {
+pub fn validate_station_graph(statements: &[Statement]) -> Result<(), CheckError> {
     let mut names = HashSet::new();
     let mut field_owners = HashMap::new();
     let mut station_links = HashMap::new();
