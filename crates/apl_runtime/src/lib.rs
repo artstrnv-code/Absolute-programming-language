@@ -1,6 +1,6 @@
 use apl_core::{
     AssignmentOperator, BinaryOperator, Expression, FunctionDecl, InfoAssignment, Program,
-    ProtectionLevel, Statement, UnaryOperator, Value as AstValue, ValueType, VariableKind,
+    ProtectionLevel, Statement, ThreadDecl, StationDecl, UnaryOperator, Value as AstValue, ValueType, VariableKind,
 };
 use apl_crypto::{sha1, sha256, sha3_384, sha512};
 use apl_raw_memory::{
@@ -191,6 +191,25 @@ pub struct CompiledProgram {
     blocks: Vec<CompiledBlock>,
     code: Vec<StatementOp>,
     source_locations: Vec<Option<DebugSourceLocation>>,
+}
+
+/// Stackless execution plan: each segment ends before a `go`, so a train can
+/// release its worker and resume at the next segment after admission.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledTrainPlan {
+    pub name: String,
+    pub start: String,
+    fields: BlockId,
+    segments: Vec<CompiledTrainSegment>,
+    blocks: Vec<CompiledBlock>,
+    code: Vec<StatementOp>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CompiledTrainSegment {
+    station: String,
+    body: BlockId,
+    transition: Option<(String, Option<CompiledExpression>)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -428,6 +447,58 @@ pub fn compile_program(program: &Program) -> Result<CompiledProgram, RuntimeErro
     })
 }
 
+pub fn compile_train_plan(
+    thread: &ThreadDecl,
+    stations: &[StationDecl],
+) -> Result<CompiledTrainPlan, RuntimeError> {
+    let links: HashMap<&str, &[String]> = stations
+        .iter()
+        .map(|station| (station.name.as_str(), station.links.as_slice()))
+        .collect();
+    if !links.contains_key(thread.start.as_str()) {
+        return Err(RuntimeError::Message(format!(
+            "thread `{}` starts at unknown station `{}`",
+            thread.name, thread.start
+        )));
+    }
+
+    let mut compiler = StatementCompiler::new(&[]);
+    let fields = compiler.compile_block(&thread.fields, &[])?;
+    let mut current = thread.start.clone();
+    let mut pending = Vec::new();
+    let mut segments = Vec::new();
+    for statement in &thread.body {
+        if let Statement::Go { destination, guard } = statement {
+            if !links[current.as_str()].contains(destination) {
+                return Err(RuntimeError::Message(format!(
+                    "thread `{}` cannot go from `{current}` to `{destination}`",
+                    thread.name
+                )));
+            }
+            let body = compiler.compile_block(&pending, &[])?;
+            segments.push(CompiledTrainSegment {
+                station: current,
+                body,
+                transition: Some((destination.clone(), guard.as_ref().map(compile_expression))),
+            });
+            pending.clear();
+            current = destination.clone();
+        } else {
+            pending.push(statement.clone());
+        }
+    }
+    let body = compiler.compile_block(&pending, &[])?;
+    segments.push(CompiledTrainSegment { station: current, body, transition: None });
+    Ok(CompiledTrainPlan {
+        name: thread.name.clone(),
+        start: thread.start.clone(),
+        fields,
+        segments,
+        blocks: compiler.blocks,
+        code: compiler.code,
+    })
+}
+
 pub fn compile_program_with_locations(
     program: &Program,
     locations: &[DebugSourceLocation],
@@ -628,7 +699,8 @@ impl StatementCompiler {
             }),
             Statement::FunctionDecl(_) => return Ok(Vec::new()),
             Statement::StationDecl(_) => return Err(RuntimeError::Message("station execution is not connected to the APL runtime yet".to_owned())),
-            Statement::ThreadDecl(_) | Statement::Go { .. } => return Err(RuntimeError::Message("thread execution is not connected to the APL runtime yet".to_owned())),
+            Statement::ThreadDecl(_) => return Err(RuntimeError::Message("thread execution is not connected to the APL runtime yet".to_owned())),
+            Statement::Go { .. } => return Err(RuntimeError::Message("nested go requires stackless control-flow lowering".to_owned())),
             Statement::Assignment(assignment) => StatementOp::Assignment(CompiledAssignment {
                 name: assignment.name.clone(),
                 operator: assignment.operator,
@@ -4664,6 +4736,33 @@ mod tests {
         validate_program, Assignment, BinaryOperator, Expression, ListDecl, ListElement, Statement,
         Value, VariableDecl, WhileStatement,
     };
+
+    #[test]
+    fn train_plan_splits_code_at_go_without_worker_waits() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links inbox\n}\nstation inbox {\n  links done\n}\nstation done {\n}\nthread courier {\n  AVInt count = 0\n  start depot\n  count += 1\n  go inbox when true\n  count += 2\n  go done\n  count += 3\n}"
+        ).unwrap();
+        let stations: Vec<_> = program.statements.iter().filter_map(|statement| {
+            if let Statement::StationDecl(station) = statement { Some(station.clone()) } else { None }
+        }).collect();
+        let thread = program.statements.iter().find_map(|statement| {
+            if let Statement::ThreadDecl(thread) = statement { Some(thread) } else { None }
+        }).unwrap();
+        let plan = compile_train_plan(thread, &stations).unwrap();
+        assert_eq!(plan.segments.len(), 3);
+        assert_eq!(plan.segments.iter().map(|segment| segment.station.as_str()).collect::<Vec<_>>(), ["depot", "inbox", "done"]);
+        assert!(plan.segments[0].transition.as_ref().unwrap().1.is_some());
+        assert!(plan.segments[1].transition.as_ref().unwrap().1.is_none());
+        assert!(plan.segments[2].transition.is_none());
+        assert!(plan.blocks[plan.fields].end > plan.blocks[plan.fields].start);
+        assert!(plan.segments.iter().all(|segment| plan.blocks[segment.body].end > plan.blocks[segment.body].start));
+
+        let nested = apl_parser::parse_program(
+            "thread courier {\n  start depot\n  if true {\n    go inbox\n  }\n}"
+        ).unwrap();
+        let Statement::ThreadDecl(nested_thread) = &nested.statements[0] else { unreachable!() };
+        assert!(matches!(compile_train_plan(nested_thread, &stations), Err(RuntimeError::Message(message)) if message.contains("nested go")));
+    }
 
     #[test]
     fn runtime_list_can_move_between_workers_without_mutable_aliasing() {

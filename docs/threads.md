@@ -20,8 +20,13 @@ trains are parked. A host event can update a free station through
 that update. It is not yet connected to APL source, the interpreter, or native
 compilation.
 
-The station declaration is now recognized by both APL frontends, but execution
-still reports an explicit unsupported-runtime error.
+Station and thread declarations are recognized by both APL frontends, but
+execution still reports an explicit unsupported-runtime error.
+The Rust VM compiler can split a thread's linear body at each top-level `go`
+into separate blocks with saved destinations and guards. This is the first
+stackless plan for resuming after admission; train blocks are not dispatched to
+the scheduler yet. A `go` nested inside an `if` or loop reports an explicit
+lowering error until nested control flow has resumable frames.
 
 The `threads` library can begin after minimal worker, parking, and wakeup
 primitives work on one supported host; complete Windows and Linux libraries
