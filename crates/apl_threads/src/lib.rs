@@ -908,6 +908,31 @@ mod tests {
     }
 
     #[test]
+    fn many_parked_trains_do_not_hold_workers_or_block_a_producer() {
+        let mut engine = Engine::<bool, ()>::new();
+        let station = engine.add_station(false).unwrap();
+        let completed = Arc::new(AtomicUsize::new(0));
+        for _ in 0..256 {
+            let completed = Arc::clone(&completed);
+            engine.spawn(
+                station,
+                (),
+                Some(Box::new(|_, ready| Ok(*ready))),
+                move |_, _| {
+                    completed.fetch_add(1, Ordering::SeqCst);
+                    TrainStep::Finish
+                },
+            ).unwrap();
+        }
+        engine.spawn(station, (), None, |_, ready| {
+            *ready = true;
+            TrainStep::Finish
+        }).unwrap();
+        assert_eq!(engine.run_workers(2), Ok(PoolRun::Completed));
+        assert_eq!(completed.load(Ordering::SeqCst), 256);
+    }
+
+    #[test]
     fn host_cannot_change_station_occupied_by_train() {
         let mut scheduler = Scheduler::<i64, ()>::new();
         let station = scheduler.add_station(1).unwrap();
