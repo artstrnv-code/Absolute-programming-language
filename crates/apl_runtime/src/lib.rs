@@ -345,15 +345,23 @@ impl TrainSession {
     /// Reports queued trains. After `PoolRun::Parked`, every reported train is
     /// waiting without occupying a worker or station.
     pub fn parked_trains(&self) -> Vec<(String, String)> {
-        let mut parked = self.train_names.iter().filter_map(|(id, name)| {
+        let mut parked = self.parked_train_details().into_iter()
+            .map(|(_, name, station)| (name, station)).collect::<Vec<_>>();
+        parked.sort();
+        parked
+    }
+
+    /// Includes the stable ID so two parked instances of the same declared
+    /// thread remain distinguishable to the host.
+    pub fn parked_train_details(&self) -> Vec<(TrainId, String, String)> {
+        self.train_order.iter().filter_map(|id| {
             let TrainState::Queued(station_id) = self.engine.scheduler().train_state(*id).ok()? else {
                 return None;
             };
             let station = self.station_ids.iter().find(|(_, candidate)| **candidate == station_id)?.0;
-            Some((name.clone(), station.clone()))
-        }).collect::<Vec<_>>();
-        parked.sort();
-        parked
+            let name = self.train_names.get(id)?;
+            Some((*id, name.clone(), station.clone()))
+        }).collect()
     }
 
     /// Applies a host event to a writable scalar field of a free station.
@@ -5840,6 +5848,9 @@ mod tests {
             ("consumer".to_owned(), "inbox".to_owned()),
             ("consumer".to_owned(), "inbox".to_owned()),
         ]);
+        let parked = session.parked_train_details();
+        assert_eq!(parked.len(), 2);
+        assert_ne!(parked[0].0, parked[1].0);
         session.set_station_field("inbox", "ready", AstValue::Bool(true)).unwrap();
         assert_eq!(session.run_workers(2).unwrap(), PoolRun::Completed);
         assert_eq!(session.take_all_output().unwrap().stdout, "okok");

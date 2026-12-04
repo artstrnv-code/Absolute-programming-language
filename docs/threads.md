@@ -28,7 +28,8 @@ it does not wait for a future external event. The host runtime API can call
 trains is collected in declaration order.
 The host can call `TrainSession::spawn_train` again with the same compiled
 plan, including after an earlier instance finishes. Each instance gets fresh
-private fields and input; APL syntax for spawning instances is still open.
+private fields and input. A train can provisionally request another instance
+with `threads::spawn("name")`.
 The standalone checker rejects reads of fields owned by another station,
 writes to `read` fields, impure `when` guards, and guards that use declared
 ASV/SASV fields. Runtime checks still guard against values that acquire
@@ -68,9 +69,9 @@ execution keeps its borrowed program path. Segmented train execution uses the
 shared program path.
 
 The worker, parking, and wakeup primitives now work on Windows without a
-complete Windows or Linux library. The remaining thread interface, especially
-owned cargo handoff and spawning multiple instances, belongs in the planned
-`threads` library. The compiler and runtime provide the scheduling primitives.
+complete Windows or Linux library. The provisional `threads::take`, `put`,
+`clear`, and `spawn` calls expose part of the interface; packaging them as a
+normal `threads` library and finalizing the syntax remain future work.
 
 ## Model
 
