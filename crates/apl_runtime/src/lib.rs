@@ -1078,6 +1078,14 @@ pub fn run_compiled_program(
     runtime.run(program)
 }
 
+pub fn run_compiled_program_shared(
+    program: Arc<CompiledProgram>,
+    input: Vec<String>,
+) -> Result<RunOutput, RuntimeError> {
+    let mut runtime = Runtime::new(input);
+    runtime.run_shared(program)
+}
+
 pub fn run_compiled_program_with_arguments(
     program: &CompiledProgram,
     input: Vec<String>,
@@ -1145,8 +1153,24 @@ impl RuntimeInput {
     }
 }
 
+enum ProgramHandle<'a> {
+    Borrowed(&'a CompiledProgram),
+    Shared(Arc<CompiledProgram>),
+}
+
+impl std::ops::Deref for ProgramHandle<'_> {
+    type Target = CompiledProgram;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(program) => program,
+            Self::Shared(program) => program,
+        }
+    }
+}
+
 struct Runtime<'a, 'debug> {
-    program: Option<&'a CompiledProgram>,
+    program: Option<ProgramHandle<'a>>,
     absolute: HashMap<String, AbsoluteSlot>,
     lists: HashMap<String, RuntimeValue>,
     scopes: Vec<HashMap<String, RuntimeValue>>,
@@ -1539,9 +1563,18 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
     }
 
     fn run(&mut self, program: &'a CompiledProgram) -> Result<RunOutput, RuntimeError> {
-        self.program = Some(program);
+        self.program = Some(ProgramHandle::Borrowed(program));
+        self.run_entry(program.entry)
+    }
 
-        match self.exec_active_block(program.entry)? {
+    fn run_shared(&mut self, program: Arc<CompiledProgram>) -> Result<RunOutput, RuntimeError> {
+        let entry = program.entry;
+        self.program = Some(ProgramHandle::Shared(program));
+        self.run_entry(entry)
+    }
+
+    fn run_entry(&mut self, entry: BlockId) -> Result<RunOutput, RuntimeError> {
+        match self.exec_active_block(entry)? {
             Flow::None | Flow::Stop => Ok(RunOutput {
                 stdout: self.stdout.clone(),
             }),
@@ -1554,6 +1587,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
     fn exec_block(&mut self, block_id: BlockId) -> Result<Flow, RuntimeError> {
         let block = self
             .program
+            .as_ref()
             .and_then(|program| program.blocks.get(block_id))
             .ok_or_else(|| RuntimeError::Message(format!("unknown block `{block_id}`")))?;
         let mut frame = BlockFrame {
@@ -1578,6 +1612,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
     fn exec_debug_block(&mut self, block_id: BlockId) -> Result<Flow, RuntimeError> {
         let block = self
             .program
+            .as_ref()
             .and_then(|program| program.blocks.get(block_id))
             .ok_or_else(|| RuntimeError::Message(format!("unknown block `{block_id}`")))?;
         let mut frame = BlockFrame {
@@ -1617,6 +1652,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
     ) -> Result<Option<(usize, StatementOp)>, RuntimeError> {
         let block = self
             .program
+            .as_ref()
             .and_then(|program| program.blocks.get(frame.block_id))
             .ok_or_else(|| RuntimeError::Message(format!("unknown block `{}`", frame.block_id)))?;
         if frame.pc >= block.end {
@@ -1625,6 +1661,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
         let pc = frame.pc;
         let op = self
             .program
+            .as_ref()
             .and_then(|program| program.code.get(frame.pc))
             .cloned()
             .ok_or_else(|| RuntimeError::Message(format!("unknown pc `{}`", frame.pc)))?;
@@ -1635,6 +1672,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
     fn debug_before(&mut self, pc: usize) -> DebugAction {
         let Some(location) = self
             .program
+            .as_ref()
             .and_then(|program| program.source_locations.get(pc))
             .and_then(Option::as_ref)
             .cloned()
@@ -2177,6 +2215,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
 
         if let Some(function) = self
             .program
+            .as_ref()
             .and_then(|program| program.functions.get(name))
             .cloned()
         {
@@ -4739,6 +4778,16 @@ mod tests {
         require_send::<RawMemoryTable>();
         require_send::<WindowsHost>();
         require_send::<Runtime<'static, 'static>>();
+    }
+
+    #[test]
+    fn shared_compiled_program_runs_on_another_worker() {
+        let source = apl_parser::parse_program("AVInt x = 2\nout x").unwrap();
+        let program = Arc::new(compile_program(&source).unwrap());
+        let output = std::thread::spawn(move || {
+            run_compiled_program_shared(program, vec![])
+        }).join().unwrap().unwrap();
+        assert_eq!(output.stdout, "2");
     }
     use apl_core::{
         validate_program, Assignment, BinaryOperator, Expression, ListDecl, ListElement, Statement,
@@ -8997,7 +9046,7 @@ out output"#,
             loop_limits: HashMap::new(),
         };
         let mut runtime = runtime;
-        runtime.program = Some(&compiled);
+        runtime.program = Some(ProgramHandle::Borrowed(&compiled));
 
         assert!(matches!(
             runtime.next_statement_op(&mut frame).unwrap(),
