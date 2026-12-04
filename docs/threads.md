@@ -10,7 +10,14 @@ made of station, thread, and helper function declarations. For example:
 ```powershell
 apl run examples/threads_producer_consumer.apl
 # 42
+apl emit examples/threads_producer_consumer.apl train.aplir
+apl run-ir train.aplir
+# 42
 ```
+
+`emit` stores a portable thread program that `run-ir` can execute. Numbered
+input flags (`-1 value`, `-2 value`, and so on) work with both `run` and
+`run-ir` for thread programs.
 
 The standalone execution path does not yet support ordinary top-level code,
 imported libraries, `std::main`, nested `go`, or native

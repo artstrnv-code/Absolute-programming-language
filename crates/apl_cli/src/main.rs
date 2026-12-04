@@ -46,7 +46,7 @@ fn main() {
                         println!("ok: threaded program");
                     } else {
                         let input = read_input();
-                        match apl_runtime::run_thread_program(&program, input, 2) {
+                        match apl_runtime::run_thread_program_with_arguments(&program, input, &input_arguments, 2) {
                             Ok(output) => print!("{}", output.stdout),
                             Err(error) => {
                                 eprintln!("thread run error: {error:?}");

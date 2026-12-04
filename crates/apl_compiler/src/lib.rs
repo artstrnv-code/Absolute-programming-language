@@ -1374,7 +1374,13 @@ pub fn emit_ir_file(
     runtime_prelude: &str,
 ) -> Result<(), CompileError> {
     let source = fs::read_to_string(source_path)?;
-    let program = checked_program_with_prelude(runtime_prelude, &source)?;
+    let parsed = apl_parser::parse_program(&source)?;
+    let program = if parsed.statements.iter().any(|statement| matches!(statement, apl_core::Statement::ThreadDecl(_))) {
+        apl_runtime::compile_thread_program(&parsed)?;
+        parsed
+    } else {
+        checked_program_with_prelude(runtime_prelude, &source)?
+    };
     let ir = apl_ir::encode_program(&program)?;
     fs::write(output_path, ir)?;
     Ok(())

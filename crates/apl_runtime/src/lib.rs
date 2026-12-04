@@ -243,6 +243,15 @@ impl TrainSession {
         stations: &[StationDecl],
         input: Vec<String>,
     ) -> Result<Self, RuntimeError> {
+        Self::new_with_arguments(plan, stations, input, NumberedInputArguments::default())
+    }
+
+    pub fn new_with_arguments(
+        plan: CompiledTrainPlan,
+        stations: &[StationDecl],
+        input: Vec<String>,
+        arguments: NumberedInputArguments,
+    ) -> Result<Self, RuntimeError> {
         let mut engine = TrainEngine::new();
         let mut station_ids = HashMap::new();
         for station in stations {
@@ -258,13 +267,22 @@ impl TrainSession {
             }
         }
         let mut session = Self { engine, first_train_id: None, train_names: HashMap::new(), station_ids };
-        session.spawn_train(plan, input)?;
+        session.spawn_train_with_arguments(plan, input, arguments)?;
         Ok(session)
     }
 
     /// Starts another virtual train on the same station graph. Its private VM
     /// state and input are independent of every train already in the session.
     pub fn spawn_train(&mut self, plan: CompiledTrainPlan, input: Vec<String>) -> Result<TrainId, RuntimeError> {
+        self.spawn_train_with_arguments(plan, input, NumberedInputArguments::default())
+    }
+
+    pub fn spawn_train_with_arguments(
+        &mut self,
+        plan: CompiledTrainPlan,
+        input: Vec<String>,
+        arguments: NumberedInputArguments,
+    ) -> Result<TrainId, RuntimeError> {
         for segment in &plan.segments {
             if !self.station_ids.contains_key(&segment.station) {
                 return Err(RuntimeError::Message(format!("train plan uses unknown station `{}`", segment.station)));
@@ -276,7 +294,7 @@ impl TrainSession {
             }
         }
         let program = plan.shared_program();
-        let mut runtime = Runtime::new(input);
+        let mut runtime = Runtime::new_with_arguments(input, arguments);
         runtime.program = Some(ProgramHandle::Shared(Arc::clone(&program)));
         if !matches!(runtime.exec_active_block(plan.fields)?, Flow::None) {
             return Err(RuntimeError::Message("thread fields cannot terminate execution".to_owned()));
@@ -404,12 +422,23 @@ pub fn compile_thread_program(program: &Program) -> Result<(Vec<StationDecl>, Ve
 /// Runs all declared trains on a bounded worker pool. The returned output is
 /// collected in declaration order so the CLI result is stable across schedules.
 pub fn run_thread_program(program: &Program, input: Vec<String>, worker_count: usize) -> Result<RunOutput, RuntimeError> {
+    run_thread_program_with_arguments(program, input, &[], worker_count)
+}
+
+pub fn run_thread_program_with_arguments(
+    program: &Program,
+    input: Vec<String>,
+    arguments: &[String],
+    worker_count: usize,
+) -> Result<RunOutput, RuntimeError> {
+    let arguments = parse_numbered_input_arguments(arguments)
+        .map_err(|message| RuntimeError::Message(format!("input argument error: {message}")))?;
     let (stations, mut plans) = compile_thread_program(program)?;
     let first = plans.remove(0);
-    let mut session = TrainSession::new(first, &stations, input.clone())?;
+    let mut session = TrainSession::new_with_arguments(first, &stations, input.clone(), arguments.clone())?;
     let mut later_ids = Vec::new();
     for plan in plans {
-        later_ids.push(session.spawn_train(plan, input.clone())?);
+        later_ids.push(session.spawn_train_with_arguments(plan, input.clone(), arguments.clone())?);
     }
     if session.run_workers(worker_count)? == PoolRun::Parked {
         let waits = session.parked_trains().into_iter()
@@ -1765,7 +1794,11 @@ where
 }
 
 pub fn run_ir_bytes(bytes: &[u8], input: Vec<String>) -> Result<RunOutput, RuntimeError> {
-    let program = compile_ir_bytes(bytes)?;
+    let source = apl_ir::decode_program(bytes)?;
+    if source.statements.iter().any(|statement| matches!(statement, Statement::ThreadDecl(_))) {
+        return run_thread_program(&source, input, 2);
+    }
+    let program = compile_program(&source)?;
     run_compiled_program(&program, input)
 }
 
@@ -1774,7 +1807,11 @@ pub fn run_ir_bytes_with_arguments(
     input: Vec<String>,
     arguments: &[String],
 ) -> Result<RunOutput, RuntimeError> {
-    let program = compile_ir_bytes(bytes)?;
+    let source = apl_ir::decode_program(bytes)?;
+    if source.statements.iter().any(|statement| matches!(statement, Statement::ThreadDecl(_))) {
+        return run_thread_program_with_arguments(&source, input, arguments, 2);
+    }
+    let program = compile_program(&source)?;
     run_compiled_program_with_arguments(&program, input, arguments)
 }
 
@@ -5674,6 +5711,27 @@ mod tests {
             "func anys VTime twice(anys VTime value) {\n  return value * 2\n}\nstation depot {\n}\nthread worker {\n  AVInt value = 21\n  start depot\n  out twice(value)\n}"
         ).unwrap();
         assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "42");
+    }
+
+    #[test]
+    fn thread_program_runs_after_ir_roundtrip() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links inbox\n}\nstation inbox {\n  write AVBool ready = false\n  write AVInt value = 0\n}\nthread consumer {\n  start depot\n  go inbox when ready == true\n  out value\n}\nthread producer {\n  start inbox\n  value = 42\n  ready = true\n}"
+        ).unwrap();
+        let bytes = apl_ir::encode_program(&program).unwrap();
+        assert_eq!(run_ir_bytes(&bytes, vec![]).unwrap().stdout, "42");
+        assert_eq!(run_ir_bytes_with_arguments(&bytes, vec![], &[]).unwrap().stdout, "42");
+    }
+
+    #[test]
+    fn thread_program_ir_reads_numbered_input_flags() {
+        let program = apl_parser::parse_program(
+            "station depot {\n}\nthread worker {\n  AVInt value = input\n  start depot\n  out value\n}"
+        ).unwrap();
+        let bytes = apl_ir::encode_program(&program).unwrap();
+        let arguments = ["-1".to_owned(), "42".to_owned()];
+        assert_eq!(run_thread_program_with_arguments(&program, vec![], &arguments, 1).unwrap().stdout, "42");
+        assert_eq!(run_ir_bytes_with_arguments(&bytes, vec![], &arguments).unwrap().stdout, "42");
     }
 
     #[test]
