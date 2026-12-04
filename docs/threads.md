@@ -27,6 +27,10 @@ into separate blocks with saved destinations and guards. This is the first
 stackless plan for resuming after admission; train blocks are not dispatched to
 the scheduler yet. A `go` nested inside an `if` or loop reports an explicit
 lowering error until nested control flow has resumable frames.
+The complete Rust VM state now satisfies `Send`, including its memory and
+Windows hosts. Studio's debug callback also satisfies this bound. The VM still
+borrows its compiled program during execution; a train will need an owned or
+shared program handle before that state can be parked and moved between workers.
 
 The `threads` library can begin after minimal worker, parking, and wakeup
 primitives work on one supported host; complete Windows and Linux libraries

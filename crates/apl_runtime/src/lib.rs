@@ -1096,7 +1096,7 @@ pub fn run_program_debug<F>(
     mut hook: F,
 ) -> Result<RunOutput, RuntimeError>
 where
-    F: FnMut(&DebugSnapshot) -> DebugAction,
+    F: FnMut(&DebugSnapshot) -> DebugAction + Send,
 {
     let compiled = compile_program_with_locations(program, locations)?;
     let mut runtime = Runtime::new_debug(input, &mut hook);
@@ -1153,7 +1153,7 @@ struct Runtime<'a, 'debug> {
     input: RuntimeInput,
     stdout: String,
     stopped: bool,
-    debug_hook: Option<&'debug mut dyn FnMut(&DebugSnapshot) -> DebugAction>,
+    debug_hook: Option<&'debug mut (dyn FnMut(&DebugSnapshot) -> DebugAction + Send)>,
     call_stack: Vec<String>,
     timer: TimerState,
     raw_memory: RawMemoryTable,
@@ -1515,7 +1515,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
 
     fn new_debug(
         input: Vec<String>,
-        hook: &'debug mut dyn FnMut(&DebugSnapshot) -> DebugAction,
+        hook: &'debug mut (dyn FnMut(&DebugSnapshot) -> DebugAction + Send),
     ) -> Self {
         let mut runtime = Self::new(input);
         runtime.debug_hook = Some(hook);
@@ -4732,6 +4732,14 @@ fn normalize_reverse_slice_end(len: usize, end: Option<i64>) -> isize {
 mod tests {
     use super::*;
     use apl_threads::{Engine, PoolRun, Slot, TrainStep};
+
+    #[test]
+    fn train_runtime_hosts_are_movable_between_workers() {
+        fn require_send<T: Send>() {}
+        require_send::<RawMemoryTable>();
+        require_send::<WindowsHost>();
+        require_send::<Runtime<'static, 'static>>();
+    }
     use apl_core::{
         validate_program, Assignment, BinaryOperator, Expression, ListDecl, ListElement, Statement,
         Value, VariableDecl, WhileStatement,

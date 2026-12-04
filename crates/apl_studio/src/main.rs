@@ -17,7 +17,7 @@ mod windows_app {
         path::{Path, PathBuf},
         process::Command,
         ptr::{null, null_mut},
-        sync::mpsc::{self, Receiver, Sender, TryRecvError},
+        sync::{atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, Sender, TryRecvError}, Arc},
         thread,
         time::{SystemTime, UNIX_EPOCH},
     };
@@ -1923,14 +1923,15 @@ mod windows_app {
         let mut mode = DebugRunMode::StepInto;
         let mut first = true;
         let mut pause_requested = false;
-        let mut stopped = false;
+        let stopped = Arc::new(AtomicBool::new(false));
+        let debug_stopped = Arc::clone(&stopped);
         let result =
-            apl_runtime::run_program_debug(&parsed.program, &locations, input, |snapshot| {
+            apl_runtime::run_program_debug(&parsed.program, &locations, input, move |snapshot| {
                 loop {
                     match receiver.try_recv() {
                         Ok(DebugCommand::Pause) => pause_requested = true,
                         Ok(DebugCommand::Stop) => {
-                            stopped = true;
+                            debug_stopped.store(true, Ordering::Relaxed);
                             return apl_runtime::DebugAction::Stop;
                         }
                         Ok(command) => {
@@ -1938,7 +1939,7 @@ mod windows_app {
                         }
                         Err(TryRecvError::Empty) => break,
                         Err(TryRecvError::Disconnected) => {
-                            stopped = true;
+                            debug_stopped.store(true, Ordering::Relaxed);
                             return apl_runtime::DebugAction::Stop;
                         }
                     }
@@ -1967,14 +1968,14 @@ mod windows_app {
                 };
                 if posted == 0 {
                     unsafe { drop(Box::from_raw(event_ptr)) };
-                    stopped = true;
+                    debug_stopped.store(true, Ordering::Relaxed);
                     return apl_runtime::DebugAction::Stop;
                 }
 
                 loop {
                     match receiver.recv() {
                         Ok(DebugCommand::Stop) | Err(_) => {
-                            stopped = true;
+                            debug_stopped.store(true, Ordering::Relaxed);
                             return apl_runtime::DebugAction::Stop;
                         }
                         Ok(DebugCommand::Pause) => {}
@@ -1987,7 +1988,7 @@ mod windows_app {
             });
 
         match result {
-            Ok(output) if stopped => StudioResult {
+            Ok(output) if stopped.load(Ordering::Relaxed) => StudioResult {
                 text: if output.stdout.is_empty() {
                     "Debug session stopped.".to_owned()
                 } else {
