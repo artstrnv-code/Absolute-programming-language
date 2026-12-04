@@ -26,6 +26,9 @@ it does not wait for a future external event. The host runtime API can call
 `TrainSession::set_station_field` on a free station, inspect
 `TrainSession::parked_trains`, and resume the session. Output from completed
 trains is collected in declaration order.
+The host can call `TrainSession::spawn_train` again with the same compiled
+plan, including after an earlier instance finishes. Each instance gets fresh
+private fields and input; APL syntax for spawning instances is still open.
 The standalone checker rejects reads of fields owned by another station,
 writes to `read` fields, impure `when` guards, and guards that use declared
 ASV/SASV fields. Runtime checks still guard against values that acquire

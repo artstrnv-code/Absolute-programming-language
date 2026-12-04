@@ -5706,6 +5706,24 @@ mod tests {
     }
 
     #[test]
+    fn repeated_train_instances_keep_private_lists_and_input_separate() {
+        let program = apl_parser::parse_program(
+            "station depot {\n}\nthread worker {\n  List cargo = [0]\n  AVInt number = input\n  start depot\n  std::add(cargo, number)\n  out std::len(cargo)\n  out cargo[1]\n}"
+        ).unwrap();
+        let (stations, plans) = compile_thread_program(&program).unwrap();
+        let plan = plans[0].clone();
+        let mut session = TrainSession::new(plan.clone(), &stations, vec!["1".to_owned()]).unwrap();
+        let second = session.spawn_train(plan.clone(), vec!["2".to_owned()]).unwrap();
+        assert_eq!(session.run_workers(2).unwrap(), PoolRun::Completed);
+        assert_eq!(session.take_output().unwrap().unwrap().stdout, "21");
+        assert_eq!(session.take_output_for(second).unwrap().unwrap().stdout, "22");
+
+        let third = session.spawn_train(plan, vec!["3".to_owned()]).unwrap();
+        assert_eq!(session.run_workers(1).unwrap(), PoolRun::Completed);
+        assert_eq!(session.take_output_for(third).unwrap().unwrap().stdout, "23");
+    }
+
+    #[test]
     fn apl_train_can_call_user_function() {
         let program = apl_parser::parse_program(
             "func anys VTime twice(anys VTime value) {\n  return value * 2\n}\nstation depot {\n}\nthread worker {\n  AVInt value = 21\n  start depot\n  out twice(value)\n}"
