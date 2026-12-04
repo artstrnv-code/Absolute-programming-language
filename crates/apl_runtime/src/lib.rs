@@ -204,6 +204,7 @@ pub struct CompiledTrainPlan {
     segments: Vec<CompiledTrainSegment>,
     blocks: Vec<CompiledBlock>,
     code: Vec<StatementOp>,
+    functions: HashMap<String, CompiledFunction>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -383,17 +384,19 @@ pub fn compile_thread_program(program: &Program) -> Result<(Vec<StationDecl>, Ve
         .map_err(|error| RuntimeError::Message(format!("thread check error: {error:?}")))?;
     let mut stations = Vec::new();
     let mut threads = Vec::new();
+    let mut functions = Vec::new();
     for statement in &program.statements {
         match statement {
             Statement::StationDecl(station) => stations.push(station.clone()),
             Statement::ThreadDecl(thread) => threads.push(thread),
-            _ => return Err(RuntimeError::Message("standalone thread execution accepts only station and thread declarations".to_owned())),
+            Statement::FunctionDecl(function) => functions.push(function),
+            _ => return Err(RuntimeError::Message("standalone thread execution accepts only station, thread, and function declarations".to_owned())),
         }
     }
     if threads.is_empty() {
         return Err(RuntimeError::Message("thread program has no threads".to_owned()));
     }
-    let plans = threads.into_iter().map(|thread| compile_train_plan(thread, &stations))
+    let plans = threads.into_iter().map(|thread| compile_train_plan_with_functions(thread, &stations, &functions))
         .collect::<Result<Vec<_>, _>>()?;
     Ok((stations, plans))
 }
@@ -691,6 +694,14 @@ pub fn compile_train_plan(
     thread: &ThreadDecl,
     stations: &[StationDecl],
 ) -> Result<CompiledTrainPlan, RuntimeError> {
+    compile_train_plan_with_functions(thread, stations, &[])
+}
+
+fn compile_train_plan_with_functions(
+    thread: &ThreadDecl,
+    stations: &[StationDecl],
+    helpers: &[&FunctionDecl],
+) -> Result<CompiledTrainPlan, RuntimeError> {
     let links: HashMap<&str, &[String]> = stations
         .iter()
         .map(|station| (station.name.as_str(), station.links.as_slice()))
@@ -703,6 +714,23 @@ pub fn compile_train_plan(
     }
 
     let mut compiler = StatementCompiler::new(&[]);
+    let mut functions = HashMap::new();
+    let station_owners: HashMap<&str, &str> = stations.iter().flat_map(|station| {
+        station.fields.iter().filter_map(move |field| {
+            train_decl_name(&field.declaration).map(|name| (name, station.name.as_str()))
+        })
+    }).collect();
+    for function in helpers {
+        if function.name == "std::main" {
+            return Err(RuntimeError::Message("thread program cannot declare std::main yet".to_owned()));
+        }
+        if function.body.iter().any(|statement| train_foreign_field_in_statement(statement, "", &station_owners).is_some()) {
+            return Err(RuntimeError::Message(format!("function `{}` cannot access station fields directly", function.name)));
+        }
+        if functions.insert(function.name.clone(), compiler.compile_function(function, &[])?).is_some() {
+            return Err(RuntimeError::Message(format!("duplicate function `{}`", function.name)));
+        }
+    }
     let fields = compiler.compile_block(&thread.fields, &[])?;
     let mut current = thread.start.clone();
     let private_names: BTreeSet<&str> = thread.fields.iter().filter_map(train_decl_name).collect();
@@ -766,6 +794,7 @@ pub fn compile_train_plan(
         segments,
         blocks: compiler.blocks,
         code: compiler.code,
+        functions,
     })
 }
 
@@ -1047,7 +1076,7 @@ impl CompiledTrainPlan {
     fn shared_program(&self) -> Arc<CompiledProgram> {
         Arc::new(CompiledProgram {
             entry: self.fields,
-            functions: HashMap::new(),
+            functions: self.functions.clone(),
             blocks: self.blocks.clone(),
             code: self.code.clone(),
             source_locations: vec![None; self.code.len()],
@@ -5637,6 +5666,22 @@ mod tests {
         assert_eq!(session.run_workers(1).unwrap(), PoolRun::Completed);
         assert_eq!(session.take_output().unwrap().unwrap().stdout, "42");
         assert_eq!(session.take_output_for(producer_id).unwrap().unwrap().stdout, "");
+    }
+
+    #[test]
+    fn apl_train_can_call_user_function() {
+        let program = apl_parser::parse_program(
+            "func anys VTime twice(anys VTime value) {\n  return value * 2\n}\nstation depot {\n}\nthread worker {\n  AVInt value = 21\n  start depot\n  out twice(value)\n}"
+        ).unwrap();
+        assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "42");
+    }
+
+    #[test]
+    fn apl_train_helper_cannot_reach_station_field_directly() {
+        let program = apl_parser::parse_program(
+            "func anys VTime peek() {\n  return shared\n}\nstation depot {\n  read AVInt shared = 7\n}\nthread worker {\n  start depot\n  out peek()\n}"
+        ).unwrap();
+        assert!(matches!(compile_thread_program(&program), Err(RuntimeError::Message(message)) if message.contains("cannot access station fields")));
     }
 
     #[test]

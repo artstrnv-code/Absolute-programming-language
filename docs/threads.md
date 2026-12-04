@@ -5,7 +5,7 @@ parsed by both frontends. The Rust runtime now executes linear APL train bodies
 on a bounded worker pool. A false `when` parks its train without occupying a
 worker or the destination station. Another train can change that station and
 wake the parked train. `apl run`, `apl --check`, and Studio F5 accept standalone programs
-made only of station and thread declarations. For example:
+made of station, thread, and helper function declarations. For example:
 
 ```powershell
 apl run examples/threads_producer_consumer.apl
@@ -13,7 +13,7 @@ apl run examples/threads_producer_consumer.apl
 ```
 
 The standalone execution path does not yet support ordinary top-level code,
-imported libraries, user functions in train bodies, nested `go`, or native
+imported libraries, `std::main`, nested `go`, or native
 `build`/Studio F7. A run with no runnable train reports that trains are parked;
 it does not wait for a future external event. The host runtime API can call
 `TrainSession::set_station_field` on a free station, inspect
@@ -23,6 +23,8 @@ The standalone checker rejects reads of fields owned by another station,
 writes to `read` fields, impure `when` guards, and guards that use declared
 ASV/SASV fields. Runtime checks still guard against values that acquire
 protection dynamically.
+Train bodies can call ordinary APL helper functions. Helpers cannot address
+station fields directly; a train accesses those fields only while admitted.
 
 The Windows low-level module now imports native thread creation, event
 signaling, waits, and processor count functions. The
