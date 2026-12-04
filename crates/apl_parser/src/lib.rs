@@ -2,7 +2,7 @@ use apl_core::{
     Assignment, AssignmentOperator, BinaryOperator, ElseIfBranch, Expression, FunctionContract, FunctionDecl,
     DictDecl, DictEntry, IfStatement, InfoAssignment, ListDecl, ListElement, MatchCase, MatchPattern, MatchStatement,
     PickStatement, Program, ProtectionLevel, Statement, UnaryOperator, VTimeDecl, Value, ValueType,
-    VariableDecl, WhileStatement, StationDecl, StationFieldDecl, StationAccess,
+    VariableDecl, WhileStatement, StationDecl, StationFieldDecl, StationAccess, ThreadDecl,
 };
 
 pub fn parse_program(source: &str) -> Result<Program, ParseError> {
@@ -327,6 +327,16 @@ impl Parser<'_> {
             return self.parse_station_decl().map(Statement::StationDecl);
         }
 
+        if self.eat_keyword("thread") {
+            return self.parse_thread_decl().map(Statement::ThreadDecl);
+        }
+
+        if self.eat_keyword("go") {
+            let destination = self.expect_ident()?;
+            let guard = self.eat_word("when").then(|| self.parse_expression()).transpose()?;
+            return Ok(Statement::Go { destination, guard });
+        }
+
         if self.check_keyword("class") {
             return self.parse_class_placeholder().map(Statement::FunctionDecl);
         }
@@ -547,6 +557,39 @@ impl Parser<'_> {
         }
         self.expect_symbol(Symbol::RightBrace)?;
         Ok(StationDecl { name, fields, links })
+    }
+
+    fn parse_thread_decl(&mut self) -> Result<ThreadDecl, ParseError> {
+        let name = self.expect_ident()?;
+        self.expect_symbol(Symbol::LeftBrace)?;
+        self.expect_newline("thread body must start on a new line")?;
+        self.skip_newlines();
+        let mut fields = Vec::new();
+        while !self.check_word("start") {
+            if self.is_done() || self.check_symbol(Symbol::RightBrace) {
+                return Err(self.error("thread requires a start station"));
+            }
+            let field = self.parse_statement()?;
+            if !matches!(field, Statement::VariableDecl(_) | Statement::ListDecl(_)) {
+                return Err(self.error("thread field requires a typed value or List declaration"));
+            }
+            fields.push(field);
+            self.expect_statement_end()?;
+            self.skip_newlines();
+        }
+        self.next();
+        let start = self.expect_ident()?;
+        self.expect_statement_end()?;
+        self.skip_newlines();
+        let mut body = Vec::new();
+        while !self.check_symbol(Symbol::RightBrace) {
+            if self.is_done() { return Err(self.error("expected `}` after thread body")); }
+            body.push(self.parse_statement()?);
+            self.expect_statement_end()?;
+            self.skip_newlines();
+        }
+        self.expect_symbol(Symbol::RightBrace)?;
+        Ok(ThreadDecl { name, fields, start, body })
     }
 
     fn looks_like_dict_set(&self) -> bool {
@@ -1769,6 +1812,10 @@ impl Parser<'_> {
         }
     }
 
+    fn check_word(&self, expected: &str) -> bool {
+        matches!(self.peek(), Some(Token::Keyword(value) | Token::Ident(value)) if value == expected)
+    }
+
     fn eat_keyword_after_optional_newlines(&mut self, expected: &str) -> bool {
         let checkpoint = self.cursor;
         self.skip_newlines();
@@ -2322,6 +2369,8 @@ fn is_keyword(value: &str) -> bool {
             | "class"
             | "struct"
             | "station"
+            | "thread"
+            | "go"
             | "override"
             | "break"
             | "continue"
@@ -2382,6 +2431,21 @@ mod tests {
         assert!(matches!(validate_program(&bad_type), Err(apl_core::CheckError::TypeMismatch { .. })));
         let isolated = parse_program("station a {\n  read AVInt value = 1\n}\nout value").unwrap();
         assert_eq!(validate_program(&isolated), Err(apl_core::CheckError::UnknownVariable("value".to_owned())));
+    }
+
+    #[test]
+    fn parses_thread_fields_start_and_guarded_move() {
+        let source = "thread courier {\n  AVInt delivered = 0\n  List cargo = []\n  start depot\n  go inbox when ready == true\n}\nstation inbox {\n  read AVBool ready = true\n}\nstation depot {\n  links inbox\n}";
+        let program = parse_program(source).unwrap();
+        let Statement::ThreadDecl(thread) = &program.statements[0] else { panic!("thread expected") };
+        assert_eq!(thread.name, "courier");
+        assert_eq!(thread.start, "depot");
+        assert_eq!(thread.fields.len(), 2);
+        assert!(matches!(&thread.body[0], Statement::Go { destination, guard: Some(_) } if destination == "inbox"));
+        assert!(matches!(validate_program(&program), Err(apl_core::CheckError::InvalidOperation(message)) if message.contains("not connected")));
+
+        let invalid = parse_program("station depot {\n}\nstation inbox {\n}\nthread courier {\n  start depot\n  go inbox\n}").unwrap();
+        assert!(matches!(validate_program(&invalid), Err(apl_core::CheckError::InvalidOperation(message)) if message.contains("cannot go")));
     }
 
     #[test]

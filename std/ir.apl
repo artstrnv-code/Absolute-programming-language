@@ -206,6 +206,10 @@ func anys VTime ir.compile_node(anys VTime node) {
     return [ir.OP_ERROR, "station execution is not connected to the APL runtime yet"]
   }
 
+  if (kind == parser.NODE_THREAD) or (kind == parser.NODE_GO) {
+    return [ir.OP_ERROR, "thread execution is not connected to the APL runtime yet"]
+  }
+
   if kind == parser.NODE_RETURN {
     return [ir.OP_RETURN, ir.compile_expr(get(node, 1))]
   }

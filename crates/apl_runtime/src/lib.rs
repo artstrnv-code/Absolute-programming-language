@@ -628,6 +628,7 @@ impl StatementCompiler {
             }),
             Statement::FunctionDecl(_) => return Ok(Vec::new()),
             Statement::StationDecl(_) => return Err(RuntimeError::Message("station execution is not connected to the APL runtime yet".to_owned())),
+            Statement::ThreadDecl(_) | Statement::Go { .. } => return Err(RuntimeError::Message("thread execution is not connected to the APL runtime yet".to_owned())),
             Statement::Assignment(assignment) => StatementOp::Assignment(CompiledAssignment {
                 name: assignment.name.clone(),
                 operator: assignment.operator,

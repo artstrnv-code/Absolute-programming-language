@@ -3,7 +3,7 @@ use apl_core::{
     DictDecl, DictEntry, IfStatement, ListDecl, ListElement, MatchCase, MatchPattern, MatchStatement, PickStatement,
     Program, ProtectionLevel, Statement, UnaryOperator, VTimeDecl, Value, ValueType, VariableDecl,
     VariableKind, WhileStatement,
-    StationDecl, StationFieldDecl, StationAccess,
+    StationDecl, StationFieldDecl, StationAccess, ThreadDecl,
 };
 
 const MAGIC_V1: &[u8; 8] = b"APLIR001";
@@ -175,6 +175,18 @@ impl Writer {
                 self.len(station.links.len())?;
                 for link in &station.links { self.string(link)?; }
                 Ok(())
+            }
+            Statement::ThreadDecl(thread) => {
+                self.u8(30);
+                self.string(&thread.name)?;
+                self.statements(&thread.fields)?;
+                self.string(&thread.start)?;
+                self.statements(&thread.body)
+            }
+            Statement::Go { destination, guard } => {
+                self.u8(31);
+                self.string(destination)?;
+                self.option_expression(guard.as_ref())
             }
             Statement::Assignment(assignment) => {
                 self.u8(4);
@@ -680,6 +692,16 @@ impl<'a> Reader<'a> {
                 for _ in 0..link_count { links.push(self.string()?); }
                 Ok(Statement::StationDecl(StationDecl { name, fields, links }))
             }
+            30 => Ok(Statement::ThreadDecl(ThreadDecl {
+                name: self.string()?,
+                fields: self.statements()?,
+                start: self.string()?,
+                body: self.statements()?,
+            })),
+            31 => Ok(Statement::Go {
+                destination: self.string()?,
+                guard: self.option_expression()?,
+            }),
             4 => Ok(Statement::Assignment(Assignment {
                 name: self.string()?,
                 operator: self.assignment_operator()?,
@@ -1247,6 +1269,25 @@ mod tests {
                 })),
             }],
             links: vec!["depot".to_owned()],
+        })]);
+        assert_eq!(decode_program(&encode_program(&program).unwrap()).unwrap(), program);
+    }
+
+    #[test]
+    fn round_trips_thread_start_and_guarded_move() {
+        let program = Program::new(vec![Statement::ThreadDecl(ThreadDecl {
+            name: "courier".to_owned(),
+            fields: vec![Statement::VariableDecl(VariableDecl {
+                kind: VariableKind::Av,
+                value_type: ValueType::Int,
+                name: "delivered".to_owned(),
+                initial_value: Expression::Literal(Value::Int(0)),
+            })],
+            start: "depot".to_owned(),
+            body: vec![Statement::Go {
+                destination: "inbox".to_owned(),
+                guard: Some(Expression::Literal(Value::Bool(true))),
+            }],
         })]);
         assert_eq!(decode_program(&encode_program(&program).unwrap()).unwrap(), program);
     }

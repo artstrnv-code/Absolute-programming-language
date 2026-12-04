@@ -3759,6 +3759,17 @@ func anys VTime checker.validate_statement(anys VTime node, anys VTime names, an
     return checker.ok(names)
   }
 
+  if kind == parser.NODE_THREAD {
+    if in_function {
+      return checker.fail_at_node(names, "thread declaration must be top-level", node)
+    }
+    return checker.fail_at_node(names, "thread execution is not connected to the APL checker yet", node)
+  }
+
+  if kind == parser.NODE_GO {
+    return checker.fail_at_node(names, "go requires a thread body", node)
+  }
+
   VTime collision_state = checker.validate_decl_collision(node, names, allow_predeclared_func)
 
   if get(collision_state, 0) != checker.STATUS_OK {
@@ -4711,7 +4722,7 @@ func anys VTime checker.validate_executable_shape(anys VTime statements) {
           return checker.fail_at_node([], "std::main may finish without returning AVInt", statement)
         }
       }
-    } else if (((kind != parser.NODE_DECL) and (kind != parser.NODE_LIST_DECL)) and (kind != parser.NODE_VTIME_DECL)) and (kind != parser.NODE_STATION) {
+    } else if ((((kind != parser.NODE_DECL) and (kind != parser.NODE_LIST_DECL)) and (kind != parser.NODE_VTIME_DECL)) and (kind != parser.NODE_STATION)) and (kind != parser.NODE_THREAD) {
       return checker.fail_at_node([], "executable statement must be inside std::main", statement)
     }
   }
@@ -4763,6 +4774,27 @@ func anys VTime checker.validate_station_graph(anys VTime statements) {
           return checker.fail_at_node([], join(["duplicate link from `", get(statement, 1), "` to `", target, "`"], ""), statement)
         }
         add(targets, target)
+      }
+    }
+    if parser.node_kind(statement) == parser.NODE_THREAD {
+      VTime current = get(statement, 3)
+      if parser.includes_value(station_names, current) != true {
+        return checker.fail_at_node([], join(["thread `", get(statement, 1), "` starts at unknown station `", current, "`"], ""), statement)
+      }
+      pick(get(statement, 4)): step {
+        if parser.node_kind(step) == parser.NODE_GO {
+          VTime destination = get(step, 1)
+          VTime source_links = NONE
+          pick(statements): station_statement {
+            if (parser.node_kind(station_statement) == parser.NODE_STATION) and (get(station_statement, 1) == current) {
+              source_links = get(station_statement, 3)
+            }
+          }
+          if parser.includes_value(source_links, destination) != true {
+            return checker.fail_at_node([], join(["thread `", get(statement, 1), "` cannot go from `", current, "` to `", destination, "`"], ""), step)
+          }
+          current = destination
+        }
       }
     }
   }

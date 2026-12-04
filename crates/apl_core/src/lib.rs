@@ -32,6 +32,8 @@ pub enum Statement {
     VTimeDecl(VTimeDecl),
     FunctionDecl(FunctionDecl),
     StationDecl(StationDecl),
+    ThreadDecl(ThreadDecl),
+    Go { destination: String, guard: Option<Expression> },
     Assignment(Assignment),
     InfoAssignment(InfoAssignment),
     AddToList {
@@ -122,6 +124,14 @@ pub struct StationDecl {
 pub struct StationFieldDecl {
     pub access: StationAccess,
     pub declaration: Box<Statement>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThreadDecl {
+    pub name: String,
+    pub fields: Vec<Statement>,
+    pub start: String,
+    pub body: Vec<Statement>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -615,12 +625,14 @@ pub fn validate_executable_program_with_prelude(
 fn validate_station_graph(statements: &[Statement]) -> Result<(), CheckError> {
     let mut names = HashSet::new();
     let mut field_owners = HashMap::new();
+    let mut station_links = HashMap::new();
     for statement in statements {
         let Statement::StationDecl(station) = statement else { continue };
         validate_variable_name(&station.name)?;
         if !names.insert(station.name.as_str()) {
             return Err(CheckError::InvalidOperation(format!("duplicate station `{}`", station.name)));
         }
+        station_links.insert(station.name.as_str(), station.links.as_slice());
         let mut local_fields = HashSet::new();
         for field in &station.fields {
             let name = match field.declaration.as_ref() {
@@ -646,6 +658,41 @@ fn validate_station_graph(statements: &[Statement]) -> Result<(), CheckError> {
             }
             if !links.insert(target.as_str()) {
                 return Err(CheckError::InvalidOperation(format!("duplicate link from `{}` to `{target}`", station.name)));
+            }
+        }
+    }
+    let mut thread_names = HashSet::new();
+    for statement in statements {
+        let Statement::ThreadDecl(thread) = statement else { continue };
+        validate_variable_name(&thread.name)?;
+        if !thread_names.insert(thread.name.as_str()) {
+            return Err(CheckError::InvalidOperation(format!("duplicate thread `{}`", thread.name)));
+        }
+        if !names.contains(thread.start.as_str()) {
+            return Err(CheckError::InvalidOperation(format!("thread `{}` starts at unknown station `{}`", thread.name, thread.start)));
+        }
+        let mut private_names = HashSet::new();
+        for field in &thread.fields {
+            let name = match field {
+                Statement::VariableDecl(decl) => &decl.name,
+                Statement::ListDecl(decl) => &decl.name,
+                _ => return Err(CheckError::InvalidOperation("thread field requires a typed declaration".to_owned())),
+            };
+            validate_variable_name(name)?;
+            if !private_names.insert(name.as_str()) {
+                return Err(CheckError::InvalidOperation(format!("duplicate private field `{name}` in thread `{}`", thread.name)));
+            }
+            if field_owners.contains_key(name.as_str()) {
+                return Err(CheckError::InvalidOperation(format!("private field `{name}` conflicts with a station field")));
+            }
+        }
+        let mut current = thread.start.as_str();
+        for step in &thread.body {
+            if let Statement::Go { destination, .. } = step {
+                if !station_links[current].contains(&destination) {
+                    return Err(CheckError::InvalidOperation(format!("thread `{}` cannot go from `{current}` to `{destination}`", thread.name)));
+                }
+                current = destination;
             }
         }
     }
@@ -858,6 +905,7 @@ impl Checker {
                     | Statement::VTimeDecl(_)
                     | Statement::FunctionDecl(_)
                     | Statement::StationDecl(_)
+                    | Statement::ThreadDecl(_)
             )
         }) {
             return Err(CheckError::TopLevelExecutableStatement);
@@ -928,6 +976,8 @@ impl Checker {
             Statement::VTimeDecl(decl) => self.check_vtime_decl(decl),
             Statement::FunctionDecl(function) => self.check_function_decl(function),
             Statement::StationDecl(station) => self.check_station_decl(station),
+            Statement::ThreadDecl(_) => Err(CheckError::InvalidOperation("thread execution is not connected to the APL checker yet".to_owned())),
+            Statement::Go { .. } => Err(CheckError::InvalidOperation("go requires a thread body".to_owned())),
             Statement::Assignment(assignment) => self.check_assignment(assignment),
             Statement::InfoAssignment(assignment) => self.check_info_assignment(assignment),
             Statement::AddToList { list_name, element } => {
@@ -3075,6 +3125,15 @@ fn validate_standard_call_prefixes(
             Statement::StationDecl(station) => {
                 for field in &station.fields {
                     validate_standard_call_prefixes(std::slice::from_ref(field.declaration.as_ref()), std_open)?;
+                }
+            }
+            Statement::ThreadDecl(thread) => {
+                validate_standard_call_prefixes(&thread.fields, std_open)?;
+                validate_standard_call_prefixes(&thread.body, std_open)?;
+            }
+            Statement::Go { guard, .. } => {
+                if let Some(guard) = guard {
+                    validate_expression_prefixes(guard, std_open)?;
                 }
             }
             Statement::Assignment(assignment) => {

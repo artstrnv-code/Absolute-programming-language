@@ -1,8 +1,9 @@
 # Planned Threads Library
 
-Status: partial implementation. The `station` declaration shape shown below
-is provisionally parsed and graph-checked. `thread` and `go` are still design
-syntax; none of these declarations execute APL train code yet.
+Status: partial implementation. The `station`, `thread`, and `go` declaration
+shapes shown below are provisionally parsed by both frontends. Station ownership,
+start stations, and direct graph routes are checked. Train bodies do not execute
+APL code yet.
 
 The Windows low-level module now imports native thread creation, event
 signaling, waits, and processor count functions. The
@@ -44,25 +45,33 @@ guarded waits, and supported asynchronous operations.
 The current station declaration and proposed thread declaration look like this:
 
 ```apl
+station depot0 {
+  links inbox
+}
+
 station inbox {
   read AVInt capacity = 64
   write List messages = []
-  links depot0, process
+  links process
+}
+
+station process {
 }
 
 thread courier {
   AVInt delivered = 0
   List cargo = []
   start depot0
+  go inbox when messages != NONE
 }
 ```
 
 `start` names a station symbol rather than a string so the compiler can check
 the graph. Fields are declared and initialized inside their owning `station`
 or `thread`; `read` and `write` are part of station-field declarations, not
-imports of mutable globals. The `station` declaration is accepted provisionally;
-`thread` is still a design sketch. The exact movement and operation syntax
-remains open.
+imports of mutable globals. These declarations are accepted provisionally,
+then the checker reports that thread execution is not connected yet. The
+movement syntax may still change before runnable APL trains are released.
 
 ## Execution Lifecycle
 
@@ -275,8 +284,7 @@ delivery; a depot/error-station policy is the current direction.
 
 ## Unsettled Interface Decisions
 
-The `thread` declaration sketch above is not parser syntax. The final forms for
-spawning, station work, movement, `copy`/`take`/`put`/`snapshot`, and joining a
+The final forms for spawning, station work, `copy`/`take`/`put`/`snapshot`, and joining a
 train are still open. The recovery route for owned cargo after a failed train
 remains open as described above. Arbitration and starvation policy between
 unrelated incoming edges also remains to be specified. The exact list handoff

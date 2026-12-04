@@ -31,6 +31,8 @@ AVStr parser.NODE_NC = "NoConflicts"
 AVStr parser.NODE_CLASS = "Class"
 AVStr parser.NODE_STRUCT = "Struct"
 AVStr parser.NODE_STATION = "Station"
+AVStr parser.NODE_THREAD = "Thread"
+AVStr parser.NODE_GO = "Go"
 AVStr parser.NODE_CLASS_INSTANCE = "ClassInstance"
 AVStr parser.NODE_ATTRIBUTED = "Attributed"
 AVStr parser.NODE_ERROR = "Error"
@@ -64,7 +66,7 @@ List parser.DECL_KEYWORDS = ["AVInt", "AVFloat", "AVBool", "AVStr", "AVBytes", "
 
 List parser.ASSIGN_OPS = ["=", "+=", "-=", "*=", "/=", "%="]
 List parser.BINARY_OPS = ["==", "!=", ">", "<", ">=", "<=", "and", "or", "+", "-", "*", "/", "**", "%"]
-List parser.STATEMENT_KEYWORDS = ["dict", "include", "exclude", "using", "nc", "class", "struct", "station", "if", "func", "DLLfunc", "while", "match", "pick", "break", "continue", "return", "secretup", "stop", "fail", "out", "VTime", "List"]
+List parser.STATEMENT_KEYWORDS = ["dict", "include", "exclude", "using", "nc", "class", "struct", "station", "thread", "go", "if", "func", "DLLfunc", "while", "match", "pick", "break", "continue", "return", "secretup", "stop", "fail", "out", "VTime", "List"]
 
 func anys VTime parser.node_kind(anys VTime node) {
   return get(node, 0)
@@ -1315,6 +1317,82 @@ func anys VTime parser.parse_statement(anys VTime tokens, anys VTime index) {
       station_index = member_end
     }
     return parser.error(tokens, "station expects }", station_index)
+  }
+
+  if parser.is_keyword_token(token, "thread") {
+    VTime name_token = get(tokens, index + 1)
+    if parser.is_identifier_token(name_token) != true {
+      return parser.error(tokens, "thread expects identifier", index + 1)
+    }
+    if parser.is_symbol_token(get(tokens, index + 2), "{") != true {
+      return parser.error(tokens, "thread expects {", index + 2)
+    }
+    VTime thread_index = index + 3
+    if parser.is_newline_token(get(tokens, thread_index)) != true {
+      return parser.error(tokens, "thread body must start on a new line", thread_index)
+    }
+    thread_index = parser.skip_newlines(tokens, thread_index)
+    VTime fields = []
+    while (thread_index < len(tokens)) (-1) {
+      if parser.is_word_token(get(tokens, thread_index), "start") {
+        break
+      }
+      if parser.is_symbol_token(get(tokens, thread_index), "}") {
+        return parser.error(tokens, "thread requires a start station", thread_index)
+      }
+      VTime parsed_field = parser.parse_statement(tokens, thread_index)
+      VTime field = get(parsed_field, 0)
+      if parser.node_kind(field) == parser.NODE_ERROR {
+        return parsed_field
+      }
+      if (parser.node_kind(field) != parser.NODE_DECL) and (parser.node_kind(field) != parser.NODE_LIST_DECL) {
+        return parser.error(tokens, "thread field requires a typed value or List declaration", thread_index)
+      }
+      add(fields, field)
+      thread_index = parser.line_end_index(tokens, get(parsed_field, 1))
+      if thread_index < 0 {
+        return parser.error(tokens, "expected end of line after thread field", get(parsed_field, 1))
+      }
+    }
+    if parser.is_word_token(get(tokens, thread_index), "start") != true {
+      return parser.error(tokens, "thread requires a start station", thread_index)
+    }
+    VTime start_token = get(tokens, thread_index + 1)
+    if parser.is_identifier_token(start_token) != true {
+      return parser.error(tokens, "start expects station identifier", thread_index + 1)
+    }
+    thread_index = parser.line_end_index(tokens, thread_index + 2)
+    if thread_index < 0 {
+      return parser.error(tokens, "expected end of line after start", thread_index + 2)
+    }
+    VTime body = []
+    while (thread_index < len(tokens)) (-1) {
+      if parser.is_symbol_token(get(tokens, thread_index), "}") {
+        return [parser.node_at([parser.NODE_THREAD, lexer.token_value(name_token), fields, lexer.token_value(start_token), body], index), thread_index + 1]
+      }
+      VTime parsed_step = parser.parse_statement(tokens, thread_index)
+      if parser.node_kind(get(parsed_step, 0)) == parser.NODE_ERROR {
+        return parsed_step
+      }
+      add(body, get(parsed_step, 0))
+      thread_index = parser.line_end_index(tokens, get(parsed_step, 1))
+      if thread_index < 0 {
+        return parser.error(tokens, "expected end of line after thread step", get(parsed_step, 1))
+      }
+    }
+    return parser.error(tokens, "thread expects }", thread_index)
+  }
+
+  if parser.is_keyword_token(token, "go") {
+    VTime destination = get(tokens, index + 1)
+    if parser.is_identifier_token(destination) != true {
+      return parser.error(tokens, "go expects station identifier", index + 1)
+    }
+    if parser.is_word_token(get(tokens, index + 2), "when") {
+      VTime guard = parser.parse_expression(tokens, index + 3)
+      return [parser.node_at([parser.NODE_GO, lexer.token_value(destination), get(guard, 0)], index), get(guard, 1)]
+    }
+    return [parser.node_at([parser.NODE_GO, lexer.token_value(destination), NONE], index), index + 2]
   }
 
   if parser.is_keyword_token(token, "struct") {

@@ -2686,6 +2686,17 @@ mod tests {
     }
 
     #[test]
+    fn thread_source_checks_routes_before_execution_boundary() {
+        let source = "thread courier {\n  AVInt delivered = 0\n  start depot\n  go inbox when ready == true\n}\nstation depot {\n  links inbox\n}\nstation inbox {\n  read AVBool ready = true\n}\nAVInt std::main() {\n  return 0\n}";
+        let error = compile_linked_artifact(source).unwrap_err();
+        assert!(format!("{error:?}").contains("thread execution is not connected"), "{error:?}");
+
+        let invalid = "station depot {\n}\nstation inbox {\n}\nthread courier {\n  start depot\n  go inbox\n}\nAVInt std::main() {\n  return 0\n}";
+        let error = compile_linked_artifact(invalid).unwrap_err();
+        assert!(format!("{error:?}").contains("cannot go"), "{error:?}");
+    }
+
+    #[test]
     fn linked_artifact_honors_base_composition_directives() {
         let artifact = compile_linked_artifact(
             "include >> base\nexclude \"pick\" << base\nexclude \"len\" << base\nout 42",
