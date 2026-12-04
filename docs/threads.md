@@ -15,9 +15,10 @@ apl run examples/threads_producer_consumer.apl
 The standalone execution path does not yet support ordinary top-level code,
 imported libraries, user functions in train bodies, nested `go`, or native
 `build`/Studio F7. A run with no runnable train reports that trains are parked;
-it does not wait for a future external event. The host runtime API can update a
-free station and resume a parked session. Output from completed trains is
-collected in declaration order.
+it does not wait for a future external event. The host runtime API can call
+`TrainSession::set_station_field` on a free station, inspect
+`TrainSession::parked_trains`, and resume the session. Output from completed
+trains is collected in declaration order.
 The standalone checker rejects reads of fields owned by another station,
 writes to `read` fields, impure `when` guards, and guards that use declared
 ASV/SASV fields. Runtime checks still guard against values that acquire

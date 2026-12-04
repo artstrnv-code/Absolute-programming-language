@@ -8,7 +8,7 @@ use apl_raw_memory::{
     DESCRIPTOR_MAGIC,
 };
 use apl_windows::WindowsHost;
-use apl_threads::{Engine as TrainEngine, Guard as TrainGuard, PoolRun, TrainId, TrainStep};
+use apl_threads::{Engine as TrainEngine, Guard as TrainGuard, PoolRun, TrainId, TrainState, TrainStep};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fs,
@@ -232,6 +232,7 @@ struct TrainBaggage {
 pub struct TrainSession {
     engine: TrainEngine<TrainStationStorage, TrainBaggage>,
     first_train_id: Option<TrainId>,
+    train_names: HashMap<TrainId, String>,
     station_ids: HashMap<String, apl_threads::StationId>,
 }
 
@@ -255,7 +256,7 @@ impl TrainSession {
                 engine.connect(from, to).map_err(|error| RuntimeError::Message(format!("station error: {error:?}")))?;
             }
         }
-        let mut session = Self { engine, first_train_id: None, station_ids };
+        let mut session = Self { engine, first_train_id: None, train_names: HashMap::new(), station_ids };
         session.spawn_train(plan, input)?;
         Ok(session)
     }
@@ -281,6 +282,7 @@ impl TrainSession {
         }
         runtime.promote_declared_lists();
         let start = *self.station_ids.get(&plan.start).ok_or_else(|| RuntimeError::Message(format!("unknown station `{}`", plan.start)))?;
+        let name = plan.name.clone();
         let plan = Arc::new(plan);
         let route_ids = self.station_ids.clone();
         let train_id = self.engine.spawn(
@@ -311,6 +313,7 @@ impl TrainSession {
         if self.first_train_id.is_none() {
             self.first_train_id = Some(train_id);
         }
+        self.train_names.insert(train_id, name);
         Ok(train_id)
     }
 
@@ -321,6 +324,45 @@ impl TrainSession {
 
     pub fn station_id(&self, name: &str) -> Option<apl_threads::StationId> {
         self.station_ids.get(name).copied()
+    }
+
+    /// Reports queued trains. After `PoolRun::Parked`, every reported train is
+    /// waiting without occupying a worker or station.
+    pub fn parked_trains(&self) -> Vec<(String, String)> {
+        let mut parked = self.train_names.iter().filter_map(|(id, name)| {
+            let TrainState::Queued(station_id) = self.engine.scheduler().train_state(*id).ok()? else {
+                return None;
+            };
+            let station = self.station_ids.iter().find(|(_, candidate)| **candidate == station_id)?.0;
+            Some((name.clone(), station.clone()))
+        }).collect::<Vec<_>>();
+        parked.sort();
+        parked
+    }
+
+    /// Applies a host event to a writable scalar field of a free station.
+    /// A parked train can become eligible on the next `run_workers` call.
+    pub fn set_station_field(&mut self, station: &str, field: &str, value: AstValue) -> Result<(), RuntimeError> {
+        let station_id = *self.station_ids.get(station)
+            .ok_or_else(|| RuntimeError::Message(format!("unknown station `{station}`")))?;
+        let result = self.engine.with_free_station(station_id, |storage| {
+            if storage.read_only.contains(field) {
+                return Err(RuntimeError::Message(format!("station field `{field}` is read-only")));
+            }
+            let slot = storage.absolute.get_mut(field)
+                .ok_or_else(|| RuntimeError::Message(format!("unknown scalar field `{field}` at station `{station}`")))?;
+            let value = RuntimeValue::from_ast(value);
+            if !value.matches_type(slot.value_type) {
+                return Err(RuntimeError::Message(format!("wrong type for station field `{field}`")));
+            }
+            let protection = variable_kind_protection(slot.kind);
+            if value.effective_protection() > protection {
+                return Err(RuntimeError::Message(format!("refusing to downgrade protection of `{field}`")));
+            }
+            slot.current = value.with_protection(protection);
+            Ok(())
+        }).map_err(|error| RuntimeError::Message(format!("station event error: {error:?}")))?;
+        result
     }
 
     pub fn take_output(&mut self) -> Result<Option<RunOutput>, RuntimeError> {
@@ -367,7 +409,10 @@ pub fn run_thread_program(program: &Program, input: Vec<String>, worker_count: u
         later_ids.push(session.spawn_train(plan, input.clone())?);
     }
     if session.run_workers(worker_count)? == PoolRun::Parked {
-        return Err(RuntimeError::Message("all runnable trains finished; remaining trains are parked".to_owned()));
+        let waits = session.parked_trains().into_iter()
+            .map(|(train, station)| format!("`{train}` waits for `{station}`"))
+            .collect::<Vec<_>>().join(", ");
+        return Err(RuntimeError::Message(format!("all runnable trains finished; parked: {waits}")));
     }
     let mut output = session.take_output()?.expect("first train finished").stdout;
     for id in later_ids {
@@ -5475,12 +5520,15 @@ mod tests {
         let plan = compile_train_plan(thread, &stations).unwrap();
         let mut session = TrainSession::new(plan, &stations, vec![]).unwrap();
         assert_eq!(session.run_workers(2).unwrap(), PoolRun::Parked);
-        let inbox = session.station_id("inbox").unwrap();
-        session.engine.with_free_station(inbox, |storage| {
-            storage.absolute.get_mut("ready").unwrap().current = RuntimeValue::from_ast(AstValue::Bool(true));
-        }).unwrap();
+        assert_eq!(session.parked_trains(), vec![("courier".to_owned(), "inbox".to_owned())]);
+        assert!(matches!(session.set_station_field("inbox", "ready", AstValue::Int(1)),
+            Err(RuntimeError::Message(message)) if message.contains("wrong type")));
+        assert_eq!(session.run_workers(1).unwrap(), PoolRun::Parked);
+        session.set_station_field("inbox", "ready", AstValue::Bool(true)).unwrap();
         assert_eq!(session.run_workers(2).unwrap(), PoolRun::Completed);
         assert_eq!(session.take_output().unwrap().unwrap().stdout, "3");
+        assert!(matches!(run_thread_program(&program, vec![], 1), Err(RuntimeError::Message(message))
+            if message.contains("`courier` waits for `inbox`")));
     }
 
     #[test]
