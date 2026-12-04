@@ -5696,6 +5696,21 @@ mod tests {
     }
 
     #[test]
+    fn read_only_station_list_rolls_back_builtin_mutation() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  read List values = [1]\n}\nthread bad {\n  start depot\n  std::del(values, 0)\n}"
+        ).unwrap();
+        let (stations, mut plans) = compile_thread_program(&program).unwrap();
+        let mut session = TrainSession::new(plans.remove(0), &stations, vec![]).unwrap();
+        assert!(matches!(session.run_workers(1), Err(RuntimeError::Message(message)) if message.contains("read-only")));
+        let depot = session.station_id("depot").unwrap();
+        let value = session.engine.with_free_station(depot, |station| station.lists["values"].clone()).unwrap();
+        let RuntimeData::List(items) = value.data else { unreachable!() };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].data, RuntimeData::Int(1));
+    }
+
+    #[test]
     fn secret_guard_rejected_before_scheduling() {
         let program = apl_parser::parse_program(
             "station depot {\n  links inbox\n}\nstation inbox {\n}\nthread courier {\n  SASVBool flag = true\n  start depot\n  go inbox when flag\n  out \"leaked\"\n}"
