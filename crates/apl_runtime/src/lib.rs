@@ -1089,13 +1089,17 @@ fn execute_train_segment(
     }
     let mut modified_read_only = None;
     for (name, previous) in read_only_absolute {
-        if station.absolute.get(&name) != Some(&previous) {
+        if !station.absolute.get(&name).is_some_and(|current| {
+            current.kind == previous.kind
+                && current.value_type == previous.value_type
+                && train_value_unchanged(&current.current, &previous.current)
+        }) {
             station.absolute.insert(name.clone(), previous);
             modified_read_only.get_or_insert(name);
         }
     }
     for (name, previous) in read_only_lists {
-        if station.lists.get(&name) != Some(&previous) {
+        if !station.lists.get(&name).is_some_and(|current| train_value_unchanged(current, &previous)) {
             station.lists.insert(name.clone(), previous);
             modified_read_only.get_or_insert(name);
         }
@@ -1104,6 +1108,19 @@ fn execute_train_segment(
         return Err(RuntimeError::Message(format!("station field `{name}` is read-only")));
     }
     result
+}
+
+fn train_value_unchanged(current: &RuntimeValue, previous: &RuntimeValue) -> bool {
+    if current.protection != previous.protection {
+        return false;
+    }
+    match (&current.data, &previous.data) {
+        (RuntimeData::Float(left), RuntimeData::Float(right)) => left.to_bits() == right.to_bits(),
+        (RuntimeData::List(left), RuntimeData::List(right)) => Arc::ptr_eq(left, right),
+        (RuntimeData::Dict(left), RuntimeData::Dict(right)) => Arc::ptr_eq(left, right),
+        (RuntimeData::Str(left), RuntimeData::Str(right)) => Arc::ptr_eq(left, right),
+        _ => current.data == previous.data,
+    }
 }
 
 pub fn compile_program_with_locations(
@@ -5787,6 +5804,18 @@ mod tests {
         let RuntimeData::List(items) = value.data else { unreachable!() };
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].data, RuntimeData::Int(1));
+    }
+
+    #[test]
+    fn read_only_snapshot_accepts_unchanged_nan_and_detects_list_replacement() {
+        let nan = RuntimeValue::new(RuntimeData::Float(f64::NAN), ProtectionLevel::Av);
+        assert!(train_value_unchanged(&nan, &nan.clone()));
+
+        let previous = RuntimeValue::list(vec![RuntimeValue::from_ast(AstValue::Int(1))]);
+        let mut changed = previous.clone();
+        let RuntimeData::List(items) = &mut changed.data else { unreachable!() };
+        Arc::make_mut(items).push(RuntimeValue::from_ast(AstValue::Int(2)));
+        assert!(!train_value_unchanged(&changed, &previous));
     }
 
     #[test]
