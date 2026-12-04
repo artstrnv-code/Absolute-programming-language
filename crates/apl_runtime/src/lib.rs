@@ -219,6 +219,11 @@ struct TrainStationStorage {
     read_only: BTreeSet<String>,
 }
 
+struct TrainExecutionContext {
+    station_fields: BTreeSet<String>,
+    read_only: BTreeSet<String>,
+}
+
 struct TrainBaggage {
     runtime: Runtime<'static, 'static>,
     segment: usize,
@@ -274,6 +279,7 @@ impl TrainSession {
         if !matches!(runtime.exec_active_block(plan.fields)?, Flow::None) {
             return Err(RuntimeError::Message("thread fields cannot terminate execution".to_owned()));
         }
+        runtime.promote_declared_lists();
         let start = *self.station_ids.get(&plan.start).ok_or_else(|| RuntimeError::Message(format!("unknown station `{}`", plan.start)))?;
         let plan = Arc::new(plan);
         let route_ids = self.station_ids.clone();
@@ -391,6 +397,7 @@ impl TrainStationStorage {
         let program = compile_program(&Program::new(fields))?;
         let mut runtime = Runtime::new(vec![]);
         runtime.run(&program)?;
+        runtime.promote_declared_lists();
         Ok(Self {
             absolute: std::mem::take(&mut runtime.absolute),
             lists: std::mem::take(&mut runtime.lists),
@@ -953,7 +960,12 @@ fn execute_train_segment(
         .filter_map(|name| station.lists.get(name).map(|value| (name.clone(), value.clone()))).collect();
     runtime.absolute.extend(std::mem::take(&mut station.absolute));
     runtime.lists.extend(std::mem::take(&mut station.lists));
+    runtime.train_context = Some(TrainExecutionContext {
+        station_fields: absolute_names.iter().chain(list_names.iter()).cloned().collect(),
+        read_only: station.read_only.clone(),
+    });
     let result = runtime.exec_active_block(body);
+    runtime.train_context = None;
     for name in absolute_names {
         station.absolute.insert(name.clone(), runtime.absolute.remove(&name).expect("station field remains declared"));
     }
@@ -1662,6 +1674,7 @@ struct Runtime<'a, 'debug> {
     timer: TimerState,
     raw_memory: RawMemoryTable,
     windows: WindowsHost,
+    train_context: Option<TrainExecutionContext>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1754,6 +1767,21 @@ impl RuntimeData {
             Self::Dict(_) => "Dict",
             Self::None => "NONE",
         }
+    }
+}
+
+fn train_transferable_value(value: &RuntimeValue) -> bool {
+    match &value.data {
+        RuntimeData::List(items) => {
+            let is_raw_descriptor = items.first().is_some_and(|item| {
+                matches!(&item.data, RuntimeData::Str(marker) if marker.as_str() == DESCRIPTOR_MAGIC)
+            });
+            !is_raw_descriptor && items.iter().all(train_transferable_value)
+        }
+        RuntimeData::Dict(_) | RuntimeData::FromEnd(_) => false,
+        RuntimeData::Int(_) | RuntimeData::Float(_) | RuntimeData::Bool(_)
+        | RuntimeData::Str(_) | RuntimeData::Bytes(_) | RuntimeData::Json(_)
+        | RuntimeData::None => true,
     }
 }
 
@@ -2014,6 +2042,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             timer: TimerState::default(),
             raw_memory: RawMemoryTable::new(),
             windows: WindowsHost::default(),
+            train_context: None,
         }
     }
 
@@ -2024,6 +2053,15 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
         let mut runtime = Self::new(input);
         runtime.debug_hook = Some(hook);
         runtime
+    }
+
+    /// Station and train field blocks use the ordinary List declaration path,
+    /// which stores lists in a VM scope. Field lists must instead be persistent
+    /// named slots so they can travel with a train or remain at a station.
+    fn promote_declared_lists(&mut self) {
+        for scope in self.scopes.drain(..) {
+            self.lists.extend(scope);
+        }
     }
 
     fn raw_memory_roots(&self) -> BTreeSet<i64> {
@@ -2795,6 +2833,25 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
         arg_forms: &[ExpressionForm],
     ) -> Result<RuntimeValue, RuntimeError> {
         match name {
+            "threads.clear" => {
+                let [ExpressionForm::Variable(target)] = arg_forms else {
+                    return Err(RuntimeError::Message("threads::clear expects one named slot".to_owned()));
+                };
+                self.train_clear_slot(target)?;
+                Ok(RuntimeValue::none(ProtectionLevel::Av))
+            }
+            "threads.take" | "threads.put" => {
+                let [ExpressionForm::Variable(first), ExpressionForm::Variable(second)] = arg_forms else {
+                    return Err(RuntimeError::Message(format!("{name} expects two named slots")));
+                };
+                let (source, destination) = if name == "threads.take" {
+                    (second.as_str(), first.as_str())
+                } else {
+                    (first.as_str(), second.as_str())
+                };
+                self.train_move_slot(source, destination, name == "threads.take")?;
+                Ok(RuntimeValue::none(ProtectionLevel::Av))
+            }
             "windows_available" => Ok(RuntimeValue::new(
                 RuntimeData::Bool(self.windows.available()),
                 ProtectionLevel::Av,
@@ -4792,6 +4849,81 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
         }
     }
 
+    fn train_field_value(&self, name: &str) -> Result<RuntimeValue, RuntimeError> {
+        if self.vtime_exists(name) {
+            return Err(RuntimeError::Message(format!("threads transfer cannot use temporary `{name}`")));
+        }
+        self.absolute.get(name).map(|slot| slot.current.clone())
+            .or_else(|| self.lists.get(name).cloned())
+            .ok_or_else(|| RuntimeError::Message(format!("unknown train or station slot `{name}`")))
+    }
+
+    fn train_replace_slot(&mut self, name: &str, value: RuntimeValue) -> RuntimeValue {
+        if let Some(slot) = self.absolute.get_mut(name) {
+            return std::mem::replace(&mut slot.current, value);
+        }
+        std::mem::replace(self.lists.get_mut(name).expect("validated list slot"), value)
+    }
+
+    fn train_clear_slot(&mut self, name: &str) -> Result<(), RuntimeError> {
+        let context = self.train_context.as_ref().ok_or_else(||
+            RuntimeError::Message("threads::clear requires an admitted train".to_owned()))?;
+        if context.read_only.contains(name) {
+            return Err(RuntimeError::Message(format!("station field `{name}` is read-only")));
+        }
+        let current = self.train_field_value(name)?;
+        let protection = self.absolute.get(name)
+            .map(|slot| variable_kind_protection(slot.kind))
+            .unwrap_or_else(|| current.effective_protection());
+        self.train_replace_slot(name, RuntimeValue::none(protection));
+        Ok(())
+    }
+
+    fn train_move_slot(&mut self, source: &str, destination: &str, source_is_station_expected: bool) -> Result<(), RuntimeError> {
+        let context = self.train_context.as_ref().ok_or_else(||
+            RuntimeError::Message("threads transfer requires an admitted train".to_owned()))?;
+        let source_is_station = context.station_fields.contains(source);
+        let destination_is_station = context.station_fields.contains(destination);
+        if source_is_station != source_is_station_expected || destination_is_station == source_is_station_expected {
+            return Err(RuntimeError::Message("threads transfer uses the wrong train/station slots".to_owned()));
+        }
+        if context.read_only.contains(source) || context.read_only.contains(destination) {
+            return Err(RuntimeError::Message("threads transfer requires a writable station field".to_owned()));
+        }
+        let source_value = self.train_field_value(source)?;
+        let destination_value = self.train_field_value(destination)?;
+        if matches!(source_value.data, RuntimeData::None) {
+            return Err(RuntimeError::Message(format!("source slot `{source}` is empty")));
+        }
+        if !matches!(destination_value.data, RuntimeData::None) {
+            return Err(RuntimeError::Message(format!("destination slot `{destination}` is occupied")));
+        }
+        if !train_transferable_value(&source_value) {
+            return Err(RuntimeError::Message(format!("source slot `{source}` contains non-transferable identity")));
+        }
+        let destination_protection = if let Some(slot) = self.absolute.get(destination) {
+            if !source_value.matches_type(slot.value_type) {
+                return Err(RuntimeError::Message(format!("destination slot `{destination}` has the wrong type")));
+            }
+            let protection = variable_kind_protection(slot.kind);
+            if source_value.effective_protection() > protection {
+                return Err(RuntimeError::Message(format!("refusing to downgrade protection of `{destination}`")));
+            }
+            protection
+        } else {
+            if !matches!(source_value.data, RuntimeData::List(_)) {
+                return Err(RuntimeError::Message(format!("destination slot `{destination}` requires List")));
+            }
+            destination_value.effective_protection().max(source_value.effective_protection())
+        };
+        let source_protection = self.absolute.get(source)
+            .map(|slot| variable_kind_protection(slot.kind))
+            .unwrap_or_else(|| source_value.effective_protection());
+        let moved = self.train_replace_slot(source, RuntimeValue::none(source_protection));
+        self.train_replace_slot(destination, moved.with_protection(destination_protection));
+        Ok(())
+    }
+
     fn assign_existing(&mut self, name: &str, value: RuntimeValue) -> Result<(), RuntimeError> {
         if self.vtime_exists(name) {
             self.update_vtime(name, value);
@@ -5370,6 +5502,91 @@ mod tests {
         assert_eq!(session.run_workers(1).unwrap(), PoolRun::Completed);
         assert_eq!(session.take_output().unwrap().unwrap().stdout, "42");
         assert_eq!(session.take_output_for(producer_id).unwrap().unwrap().stdout, "");
+    }
+
+    #[test]
+    fn apl_list_cargo_moves_between_stations_without_copying_contents() {
+        let program = apl_parser::parse_program(
+            "station source {\n  write List message = [\"hello\"]\n  links sink\n}\nstation sink {\n  write List received = []\n}\nthread courier {\n  List cargo = []\n  start source\n  threads::clear(cargo)\n  threads::take(cargo, message)\n  go sink\n  threads::clear(received)\n  threads::put(cargo, received)\n  out received[0]\n}"
+        ).unwrap();
+        let (stations, mut plans) = compile_thread_program(&program).unwrap();
+        let mut session = TrainSession::new(plans.remove(0), &stations, vec![]).unwrap();
+        let source = session.station_id("source").unwrap();
+        let original = session.engine.with_free_station(source, |station| {
+            let RuntimeData::List(items) = &station.lists["message"].data else { unreachable!() };
+            Arc::as_ptr(items) as usize
+        }).unwrap();
+        assert_eq!(session.run_workers(1).unwrap(), PoolRun::Completed);
+        let sink = session.station_id("sink").unwrap();
+        let delivered = session.engine.with_free_station(sink, |station| {
+            let RuntimeData::List(items) = &station.lists["received"].data else { unreachable!() };
+            Arc::as_ptr(items) as usize
+        }).unwrap();
+        assert_eq!(original, delivered);
+        assert_eq!(session.take_output().unwrap().unwrap().stdout, "hello");
+    }
+
+    #[test]
+    fn failed_apl_put_keeps_station_value_and_owned_cargo() {
+        let program = apl_parser::parse_program(
+            "station source {\n  write List message = [1]\n  links sink\n}\nstation sink {\n  write List received = [2]\n}\nthread courier {\n  List cargo = []\n  start source\n  threads::clear(cargo)\n  threads::take(cargo, message)\n  go sink\n  threads::put(cargo, received)\n}"
+        ).unwrap();
+        let (stations, mut plans) = compile_thread_program(&program).unwrap();
+        let mut session = TrainSession::new(plans.remove(0), &stations, vec![]).unwrap();
+        assert!(matches!(session.run_workers(1), Err(RuntimeError::Message(message)) if message.contains("occupied")));
+        let sink = session.station_id("sink").unwrap();
+        let received = session.engine.with_free_station(sink, |station| station.lists["received"].clone()).unwrap();
+        let RuntimeData::List(received) = received.data else { unreachable!() };
+        assert_eq!(received[0].data, RuntimeData::Int(2));
+        let train = session.first_train_id.unwrap();
+        let baggage = session.engine.recover_cancelled_baggage(train).unwrap().unwrap();
+        let RuntimeData::List(cargo) = &baggage.runtime.lists["cargo"].data else { unreachable!() };
+        assert_eq!(cargo[0].data, RuntimeData::Int(1));
+    }
+
+    #[test]
+    fn apl_train_rejects_raw_descriptor_inside_list_cargo() {
+        let program = apl_parser::parse_program(
+            "station source {\n  write List message = [[\"APL_PTR_1\", 1, 0, \"loaded\"]]\n}\nthread courier {\n  List cargo = []\n  start source\n  threads::clear(cargo)\n  threads::take(cargo, message)\n}"
+        ).unwrap();
+        let (stations, mut plans) = compile_thread_program(&program).unwrap();
+        let mut session = TrainSession::new(plans.remove(0), &stations, vec![]).unwrap();
+        assert!(matches!(session.run_workers(1), Err(RuntimeError::Message(message)) if message.contains("non-transferable identity")));
+        let source = session.station_id("source").unwrap();
+        let retained = session.engine.with_free_station(source, |station| station.lists["message"].clone()).unwrap();
+        assert!(matches!(retained.data, RuntimeData::List(_)));
+        let train = session.first_train_id.unwrap();
+        let baggage = session.engine.recover_cancelled_baggage(train).unwrap().unwrap();
+        assert!(matches!(baggage.runtime.lists["cargo"].data, RuntimeData::None));
+    }
+
+    #[test]
+    fn apl_cargo_transfer_preserves_secret_protection() {
+        let program = apl_parser::parse_program(
+            "station source {\n  write List message = [\"hidden\":SASV]\n  links sink\n}\nstation sink {\n  write List received = []\n}\nthread courier {\n  List cargo = []\n  start source\n  threads::clear(cargo)\n  threads::take(cargo, message)\n  go sink\n  threads::clear(received)\n  threads::put(cargo, received)\n  out received[0]\n}"
+        ).unwrap();
+        let (stations, mut plans) = compile_thread_program(&program).unwrap();
+        let mut session = TrainSession::new(plans.remove(0), &stations, vec![]).unwrap();
+        assert!(matches!(session.run_workers(1), Err(RuntimeError::Message(message)) if message.contains("Secret") || message.contains("secret")));
+        let sink = session.station_id("sink").unwrap();
+        let protection = session.engine.with_free_station(sink, |station| station.lists["received"].effective_protection()).unwrap();
+        assert_eq!(protection, ProtectionLevel::Sasv);
+    }
+
+    #[test]
+    fn apl_scalar_transfer_rejects_wrong_destination_type_without_losing_cargo() {
+        let program = apl_parser::parse_program(
+            "station source {\n  write AVInt value = 5\n  links sink\n}\nstation sink {\n  write AVStr received = NONE\n}\nthread courier {\n  AVInt cargo = NONE\n  start source\n  threads::take(cargo, value)\n  go sink\n  threads::put(cargo, received)\n}"
+        ).unwrap();
+        let (stations, mut plans) = compile_thread_program(&program).unwrap();
+        let mut session = TrainSession::new(plans.remove(0), &stations, vec![]).unwrap();
+        assert!(matches!(session.run_workers(1), Err(RuntimeError::Message(message)) if message.contains("wrong type")));
+        let train = session.first_train_id.unwrap();
+        let baggage = session.engine.recover_cancelled_baggage(train).unwrap().unwrap();
+        assert_eq!(baggage.runtime.absolute["cargo"].current.data, RuntimeData::Int(5));
+        let sink = session.station_id("sink").unwrap();
+        let received = session.engine.with_free_station(sink, |station| station.absolute["received"].current.clone()).unwrap();
+        assert!(matches!(received.data, RuntimeData::None));
     }
 
     #[test]

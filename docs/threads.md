@@ -244,8 +244,9 @@ contents also satisfy the transfer contract. A list containing a class
 reference, raw pointer, or other shared mutable identity is not transferable
 under this first contract. The VM now stores lists, strings, and dictionaries
 in `Arc` containers; mutation uses copy-on-write, so a cloned value cannot
-become a mutable alias on another worker. The APL train bridge still needs to
-move values between private baggage and station slots under this contract.
+become a mutable alias on another worker. The experimental APL bridge now moves
+List values without copying their contents. It rejects raw memory descriptors
+and dictionaries within transferred lists.
 
 Publication uses an explicit snapshot made by the owner. A snapshot is an
 independent immutable value and may then be placed in station state. Primitive
@@ -273,8 +274,18 @@ is not part of the model. The planned operations need to distinguish:
 | `snapshot` | Train baggage | Independent immutable value; baggage unchanged | Owner train |
 | `put` | Train baggage | Station slot receives ownership; baggage slot becomes empty | `write` |
 
-Names such as `copy`, `take`, `put`, and `snapshot` describe the agreed
-semantics but are not final syntax. After a take, the source slot is empty.
+The current standalone runtime exposes provisional calls:
+
+```apl
+threads::clear(cargo)          # explicitly empty a slot; [] is occupied
+threads::take(cargo, message)  # station message -> private cargo
+go sink
+threads::put(cargo, received) # private cargo -> station received
+```
+
+See [`threads_cargo.apl`](../examples/threads_cargo.apl) for a runnable example.
+`read`, `copy`, and `snapshot` still describe planned operations; the final
+library syntax remains open. After a take, the source slot is empty.
 After a put, the train no longer owns the transferred value. Silent shared
 mutable aliases are forbidden.
 
