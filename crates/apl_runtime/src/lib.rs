@@ -894,6 +894,46 @@ fn train_read_only_write(statement: &Statement, read_only: &BTreeSet<&str>) -> O
     if let Some(name) = written.filter(|name| read_only.contains(name)) {
         return Some(name.to_owned());
     }
+    let expressions: Vec<&Expression> = match statement {
+        Statement::VariableDecl(decl) => vec![&decl.initial_value],
+        Statement::VTimeDecl(decl) => vec![&decl.initial_value],
+        Statement::ListDecl(decl) => decl.elements.iter().map(|item| &item.value).collect(),
+        Statement::DictDecl(decl) => {
+            let mut expressions = Vec::new();
+            for entry in &decl.entries {
+                expressions.push(&entry.value);
+                expressions.extend(entry.reserves.iter());
+            }
+            expressions
+        }
+        Statement::Assignment(assignment) => vec![&assignment.value],
+        Statement::SetDictElement { key, value, .. } => vec![key, value],
+        Statement::AddToList { element, .. } => vec![&element.value],
+        Statement::SetListElement { index, element, .. } => vec![index, &element.value],
+        Statement::Expression(expr) | Statement::Out(expr) | Statement::Fail(expr) | Statement::Return(expr) => vec![expr],
+        Statement::Stop(expr) => expr.iter().collect(),
+        Statement::ErrorReturn { message, code } => vec![message, code],
+        Statement::If(branches) => std::iter::once(&branches.condition)
+            .chain(branches.else_if_branches.iter().map(|branch| &branch.condition)).collect(),
+        Statement::While(loop_body) => vec![&loop_body.condition, &loop_body.limit],
+        Statement::Match(branches) => {
+            let mut expressions = vec![&branches.value];
+            for case in &branches.cases {
+                for pattern in &case.patterns {
+                    match pattern {
+                        apl_core::MatchPattern::Value(value) => expressions.push(value),
+                        apl_core::MatchPattern::InclusiveRange { start, end } => expressions.extend([start, end]),
+                    }
+                }
+            }
+            expressions
+        }
+        Statement::Pick(pick) => vec![&pick.value],
+        _ => Vec::new(),
+    };
+    if let Some(name) = expressions.into_iter().find_map(|expr| train_read_only_call(expr, read_only)) {
+        return Some(name);
+    }
     let nested: Vec<&[Statement]> = match statement {
         Statement::If(branches) => {
             let mut bodies = vec![branches.body.as_slice()];
@@ -917,6 +957,36 @@ fn train_read_only_write(statement: &Statement, read_only: &BTreeSet<&str>) -> O
     };
     nested.into_iter().flat_map(|body| body.iter())
         .find_map(|statement| train_read_only_write(statement, read_only))
+}
+
+fn train_read_only_call(expression: &Expression, read_only: &BTreeSet<&str>) -> Option<String> {
+    match expression {
+        Expression::Call { name, args } => {
+            let mutating_positions: &[usize] = match name.as_str() {
+                "std::add" | "std::set" | "std::pop" | "std::del"
+                | "std::keypl" | "std::reserve" | "std::lock" | "std::unlock"
+                | "threads::clear" => &[0],
+                "threads::take" | "threads::put" => &[0, 1],
+                _ => &[],
+            };
+            mutating_positions.iter().filter_map(|index| args.get(*index)).find_map(|arg| {
+                let Expression::Variable(name) = arg else { return None };
+                read_only.contains(name.as_str()).then(|| name.clone())
+            }).or_else(|| args.iter().find_map(|arg| train_read_only_call(arg, read_only)))
+        }
+        Expression::Grouped(inner) | Expression::Unary { expression: inner, .. } | Expression::Unpack(inner) =>
+            train_read_only_call(inner, read_only),
+        Expression::Binary { left, right, .. } => train_read_only_call(left, read_only)
+            .or_else(|| train_read_only_call(right, read_only)),
+        Expression::Index { target, index } => train_read_only_call(target, read_only)
+            .or_else(|| train_read_only_call(index, read_only)),
+        Expression::Slice { target, start, end, step } => train_read_only_call(target, read_only)
+            .or_else(|| [start, end, step].into_iter().flatten()
+                .find_map(|part| train_read_only_call(part, read_only))),
+        Expression::ListLiteral(elements) => elements.iter()
+            .find_map(|item| train_read_only_call(&item.value, read_only)),
+        _ => None,
+    }
 }
 
 fn train_guard_reads_any(expression: &Expression, names: &BTreeSet<&str>) -> bool {
@@ -5700,8 +5770,17 @@ mod tests {
         let program = apl_parser::parse_program(
             "station depot {\n  read List values = [1]\n}\nthread bad {\n  start depot\n  std::del(values, 0)\n}"
         ).unwrap();
-        let (stations, mut plans) = compile_thread_program(&program).unwrap();
-        let mut session = TrainSession::new(plans.remove(0), &stations, vec![]).unwrap();
+        assert!(matches!(compile_thread_program(&program), Err(RuntimeError::Message(message)) if message.contains("read-only")));
+        let mut stations: Vec<_> = program.statements.iter().filter_map(|statement| {
+            if let Statement::StationDecl(station) = statement { Some(station.clone()) } else { None }
+        }).collect();
+        let thread = program.statements.iter().find_map(|statement| {
+            if let Statement::ThreadDecl(thread) = statement { Some(thread) } else { None }
+        }).unwrap();
+        let original_stations = stations.clone();
+        stations[0].fields[0].access = StationAccess::Write;
+        let plan = compile_train_plan(thread, &stations).unwrap();
+        let mut session = TrainSession::new(plan, &original_stations, vec![]).unwrap();
         assert!(matches!(session.run_workers(1), Err(RuntimeError::Message(message)) if message.contains("read-only")));
         let depot = session.station_id("depot").unwrap();
         let value = session.engine.with_free_station(depot, |station| station.lists["values"].clone()).unwrap();
