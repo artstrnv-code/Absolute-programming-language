@@ -52,8 +52,12 @@ that update. The compiler splits a linear train body at each top-level `go`;
 the scheduler retains its VM state between segments. `go` inside an `if` or
 loop reports a lowering error until nested control flow has resumable frames.
 The scheduler can now create a child train from a running continuation. A
-guarded child parks without keeping the parent or a worker occupied; the APL
-surface for requesting that creation is still being designed.
+guarded child parks without keeping the parent or a worker occupied. The
+provisional APL call is `threads::spawn("worker")`; it names another declared
+thread and queues a fresh instance when the caller's current station segment
+ends. Every declaration also starts one instance at program launch. The child
+gets fresh private fields and the program's original input values. See
+[`threads_spawn.apl`](../examples/threads_spawn.apl).
 The host can cancel a parked train between worker-pool runs and recover its
 private baggage once. The APL recovery surface remains open.
 The self-hosted interpreter and native compilation still reject thread bodies.

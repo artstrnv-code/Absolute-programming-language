@@ -411,6 +411,7 @@ pub enum TrainStep<S, T> {
         start: StationId,
         baggage: T,
         guard: Option<Guard<S, T>>,
+        label: Option<String>,
         continuation: Continuation<S, T>,
         then: Box<TrainStep<S, T>>,
     },
@@ -440,6 +441,7 @@ impl<S, T> WorkUnit<S, T> {
 pub struct Engine<S, T> {
     scheduler: Scheduler<S, T>,
     continuations: Vec<Option<Continuation<S, T>>>,
+    spawned: Vec<(TrainId, Option<String>)>,
 }
 
 impl<S, T> Default for Engine<S, T> {
@@ -453,7 +455,12 @@ impl<S, T> Engine<S, T> {
         Self {
             scheduler: Scheduler::new(),
             continuations: Vec::new(),
+            spawned: Vec::new(),
         }
+    }
+
+    pub fn drain_spawned(&mut self) -> Vec<(TrainId, Option<String>)> {
+        std::mem::take(&mut self.spawned)
     }
 
     pub fn scheduler(&self) -> &Scheduler<S, T> {
@@ -571,10 +578,11 @@ impl<S, T> Engine<S, T> {
                 TrainStep::Move { destination, guard } => {
                     return self.scheduler.move_to(train_id, destination, guard);
                 }
-                TrainStep::Spawn { start, baggage, guard, continuation, then } => {
+                TrainStep::Spawn { start, baggage, guard, label, continuation, then } => {
                     let child = self.scheduler.spawn(start, baggage, guard)?;
                     debug_assert_eq!(child.0, self.continuations.len());
                     self.continuations.push(Some(continuation));
+                    self.spawned.push((child, label));
                     step = *then;
                 }
                 TrainStep::Finish => return self.scheduler.finish(train_id),
@@ -973,6 +981,7 @@ mod tests {
                 start: station,
                 baggage: (),
                 guard: Some(Box::new(|_, ready| Ok(*ready))),
+                label: None,
                 continuation: Box::new(move |_, _| {
                     completed.fetch_add(1, Ordering::SeqCst);
                     TrainStep::Finish

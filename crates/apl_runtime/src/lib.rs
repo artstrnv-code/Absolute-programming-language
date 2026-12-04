@@ -8,11 +8,11 @@ use apl_raw_memory::{
     DESCRIPTOR_MAGIC,
 };
 use apl_windows::WindowsHost;
-use apl_threads::{Engine as TrainEngine, Guard as TrainGuard, PoolRun, TrainId, TrainState, TrainStep};
+use apl_threads::{Continuation as TrainContinuation, Engine as TrainEngine, Guard as TrainGuard, PoolRun, TrainId, TrainState, TrainStep};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fs,
-    sync::Arc,
+    sync::{Arc, RwLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -234,7 +234,9 @@ pub struct TrainSession {
     engine: TrainEngine<TrainStationStorage, TrainBaggage>,
     first_train_id: Option<TrainId>,
     train_names: HashMap<TrainId, String>,
+    train_order: Vec<TrainId>,
     station_ids: HashMap<String, apl_threads::StationId>,
+    plans: Arc<RwLock<HashMap<String, Arc<CompiledTrainPlan>>>>,
 }
 
 impl TrainSession {
@@ -266,7 +268,10 @@ impl TrainSession {
                 engine.connect(from, to).map_err(|error| RuntimeError::Message(format!("station error: {error:?}")))?;
             }
         }
-        let mut session = Self { engine, first_train_id: None, train_names: HashMap::new(), station_ids };
+        let mut session = Self {
+            engine, first_train_id: None, train_names: HashMap::new(), train_order: Vec::new(),
+            station_ids, plans: Arc::new(RwLock::new(HashMap::new())),
+        };
         session.spawn_train_with_arguments(plan, input, arguments)?;
         Ok(session)
     }
@@ -293,52 +298,44 @@ impl TrainSession {
                 }
             }
         }
-        let program = plan.shared_program();
-        let mut runtime = Runtime::new_with_arguments(input, arguments);
-        runtime.program = Some(ProgramHandle::Shared(Arc::clone(&program)));
-        if !matches!(runtime.exec_active_block(plan.fields)?, Flow::None) {
-            return Err(RuntimeError::Message("thread fields cannot terminate execution".to_owned()));
-        }
-        runtime.promote_declared_lists();
+        let baggage = initialize_train_baggage(&plan, input.clone(), arguments.clone())?;
         let start = *self.station_ids.get(&plan.start).ok_or_else(|| RuntimeError::Message(format!("unknown station `{}`", plan.start)))?;
         let name = plan.name.clone();
         let plan = Arc::new(plan);
-        let route_ids = self.station_ids.clone();
+        {
+            let mut plans = self.plans.write().expect("train plan registry is available");
+            if let Some(existing) = plans.get(&name) {
+                if **existing != *plan {
+                    return Err(RuntimeError::Message(format!("train `{name}` has a different registered plan")));
+                }
+            } else {
+                plans.insert(name.clone(), Arc::clone(&plan));
+            }
+        }
+        let continuation = train_continuation(
+            plan, Arc::new(self.station_ids.clone()), Arc::clone(&self.plans), input, arguments,
+        );
         let train_id = self.engine.spawn(
             start,
-            TrainBaggage { runtime, segment: 0 },
+            baggage,
             None,
-            move |baggage, station| {
-                let segment = &plan.segments[baggage.segment];
-                match execute_train_segment(&mut baggage.runtime, station, segment.body) {
-                    Ok(Flow::None) => {
-                        if let Some((destination, guard)) = &segment.transition {
-                            baggage.segment += 1;
-                            let destination = route_ids[destination];
-                            let guard = guard.as_ref().map(|expression| {
-                                train_guard(Arc::clone(&program), expression.clone())
-                            });
-                            TrainStep::Move { destination, guard }
-                        } else {
-                            TrainStep::Finish
-                        }
-                    }
-                    Ok(Flow::Stop) => TrainStep::Finish,
-                    Ok(_) => TrainStep::Fail("thread body has invalid control flow".to_owned()),
-                    Err(error) => TrainStep::Fail(format!("{error:?}")),
-                }
-            },
+            continuation,
         ).map_err(|error| RuntimeError::Message(format!("train spawn error: {error:?}")))?;
         if self.first_train_id.is_none() {
             self.first_train_id = Some(train_id);
         }
         self.train_names.insert(train_id, name);
+        self.train_order.push(train_id);
         Ok(train_id)
     }
 
     pub fn run_workers(&mut self, worker_count: usize) -> Result<PoolRun, RuntimeError> {
-        self.engine.run_workers(worker_count)
-            .map_err(|error| RuntimeError::Message(format!("train error: {error:?}")))
+        let result = self.engine.run_workers(worker_count);
+        for (id, label) in self.engine.drain_spawned() {
+            self.train_names.insert(id, label.unwrap_or_else(|| "<unnamed>".to_owned()));
+            self.train_order.push(id);
+        }
+        result.map_err(|error| RuntimeError::Message(format!("train error: {error:?}")))
     }
 
     pub fn station_id(&self, name: &str) -> Option<apl_threads::StationId> {
@@ -393,6 +390,83 @@ impl TrainSession {
             .map(|baggage| baggage.map(|baggage| RunOutput { stdout: baggage.runtime.stdout }))
             .map_err(|error| RuntimeError::Message(format!("train result error: {error:?}")))
     }
+
+    pub fn take_all_output(&mut self) -> Result<RunOutput, RuntimeError> {
+        let mut stdout = String::new();
+        for id in self.train_order.clone() {
+            let output = self.take_output_for(id)?.ok_or_else(||
+                RuntimeError::Message("train output was already taken".to_owned()))?;
+            stdout.push_str(&output.stdout);
+        }
+        Ok(RunOutput { stdout })
+    }
+}
+
+fn initialize_train_baggage(
+    plan: &CompiledTrainPlan,
+    input: Vec<String>,
+    arguments: NumberedInputArguments,
+) -> Result<TrainBaggage, RuntimeError> {
+    let mut runtime = Runtime::new_with_arguments(input, arguments);
+    runtime.program = Some(ProgramHandle::Shared(plan.shared_program()));
+    if !matches!(runtime.exec_active_block(plan.fields)?, Flow::None) {
+        return Err(RuntimeError::Message("thread fields cannot terminate execution".to_owned()));
+    }
+    runtime.promote_declared_lists();
+    Ok(TrainBaggage { runtime, segment: 0 })
+}
+
+fn train_continuation(
+    plan: Arc<CompiledTrainPlan>,
+    route_ids: Arc<HashMap<String, apl_threads::StationId>>,
+    plans: Arc<RwLock<HashMap<String, Arc<CompiledTrainPlan>>>>,
+    input: Vec<String>,
+    arguments: NumberedInputArguments,
+) -> TrainContinuation<TrainStationStorage, TrainBaggage> {
+    let program = plan.shared_program();
+    Box::new(move |baggage, station| {
+        let segment = &plan.segments[baggage.segment];
+        let mut step = match execute_train_segment(&mut baggage.runtime, station, segment.body) {
+            Ok(Flow::None) => {
+                if let Some((destination, guard)) = &segment.transition {
+                    baggage.segment += 1;
+                    let destination = route_ids[destination];
+                    let guard = guard.as_ref().map(|expression| {
+                        train_guard(Arc::clone(&program), expression.clone())
+                    });
+                    TrainStep::Move { destination, guard }
+                } else {
+                    TrainStep::Finish
+                }
+            }
+            Ok(Flow::Stop) => TrainStep::Finish,
+            Ok(_) => TrainStep::Fail("thread body has invalid control flow".to_owned()),
+            Err(error) => TrainStep::Fail(format!("{error:?}")),
+        };
+        if matches!(step, TrainStep::Fail(_)) {
+            baggage.runtime.train_spawns.clear();
+            return step;
+        }
+        for name in std::mem::take(&mut baggage.runtime.train_spawns).into_iter().rev() {
+            let child_plan = match plans.read().expect("train plan registry is available").get(&name).cloned() {
+                Some(plan) => plan,
+                None => return TrainStep::Fail(format!("unknown thread `{name}`")),
+            };
+            let child_baggage = match initialize_train_baggage(&child_plan, input.clone(), arguments.clone()) {
+                Ok(baggage) => baggage,
+                Err(error) => return TrainStep::Fail(format!("cannot spawn `{name}`: {error:?}")),
+            };
+            let start = route_ids[&child_plan.start];
+            let continuation = train_continuation(
+                child_plan, Arc::clone(&route_ids), Arc::clone(&plans), input.clone(), arguments.clone(),
+            );
+            step = TrainStep::Spawn {
+                start, baggage: child_baggage, guard: None, label: Some(name), continuation,
+                then: Box::new(step),
+            };
+        }
+        step
+    })
 }
 
 /// Validates and lowers a standalone station/thread program. Other top-level
@@ -436,9 +510,8 @@ pub fn run_thread_program_with_arguments(
     let (stations, mut plans) = compile_thread_program(program)?;
     let first = plans.remove(0);
     let mut session = TrainSession::new_with_arguments(first, &stations, input.clone(), arguments.clone())?;
-    let mut later_ids = Vec::new();
     for plan in plans {
-        later_ids.push(session.spawn_train_with_arguments(plan, input.clone(), arguments.clone())?);
+        session.spawn_train_with_arguments(plan, input.clone(), arguments.clone())?;
     }
     if session.run_workers(worker_count)? == PoolRun::Parked {
         let waits = session.parked_trains().into_iter()
@@ -446,11 +519,7 @@ pub fn run_thread_program_with_arguments(
             .collect::<Vec<_>>().join(", ");
         return Err(RuntimeError::Message(format!("all runnable trains finished; parked: {waits}")));
     }
-    let mut output = session.take_output()?.expect("first train finished").stdout;
-    for id in later_ids {
-        output.push_str(&session.take_output_for(id)?.expect("train finished").stdout);
-    }
-    Ok(RunOutput { stdout: output })
+    session.take_all_output()
 }
 
 fn train_guard(
@@ -1873,6 +1942,7 @@ struct Runtime<'a, 'debug> {
     raw_memory: RawMemoryTable,
     windows: WindowsHost,
     train_context: Option<TrainExecutionContext>,
+    train_spawns: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2241,6 +2311,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             raw_memory: RawMemoryTable::new(),
             windows: WindowsHost::default(),
             train_context: None,
+            train_spawns: Vec::new(),
         }
     }
 
@@ -3031,6 +3102,19 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
         arg_forms: &[ExpressionForm],
     ) -> Result<RuntimeValue, RuntimeError> {
         match name {
+            "threads.spawn" => {
+                if self.train_context.is_none() {
+                    return Err(RuntimeError::Message("threads::spawn requires an admitted train".to_owned()));
+                }
+                let [target] = args.as_slice() else {
+                    return Err(RuntimeError::Message("threads::spawn expects one thread name".to_owned()));
+                };
+                if target.effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("threads::spawn name must be public".to_owned()));
+                }
+                self.train_spawns.push(runtime_str(target, "threads::spawn name")?);
+                Ok(RuntimeValue::none(ProtectionLevel::Av))
+            }
             "threads.clear" => {
                 let [ExpressionForm::Variable(target)] = arg_forms else {
                     return Err(RuntimeError::Message("threads::clear expects one named slot".to_owned()));
@@ -5721,6 +5805,53 @@ mod tests {
         let third = session.spawn_train(plan, vec!["3".to_owned()]).unwrap();
         assert_eq!(session.run_workers(1).unwrap(), PoolRun::Completed);
         assert_eq!(session.take_output_for(third).unwrap().unwrap().stdout, "23");
+    }
+
+    #[test]
+    fn apl_train_spawns_another_declared_train() {
+        let program = apl_parser::parse_program(
+            "station depot {\n}\nthread parent {\n  start depot\n  threads::spawn(\"child\")\n  out \"P\"\n}\nthread child {\n  AVInt value = input\n  start depot\n  out value\n}"
+        ).unwrap();
+        let arguments = ["-1".to_owned(), "7".to_owned()];
+        assert_eq!(run_thread_program_with_arguments(&program, vec![], &arguments, 2).unwrap().stdout, "P77");
+        let bytes = apl_ir::encode_program(&program).unwrap();
+        assert_eq!(run_ir_bytes_with_arguments(&bytes, vec![], &arguments).unwrap().stdout, "P77");
+    }
+
+    #[test]
+    fn apl_train_rejects_unknown_spawn_target() {
+        let program = apl_parser::parse_program(
+            "station depot {\n}\nthread parent {\n  start depot\n  threads::spawn(\"missing\")\n}"
+        ).unwrap();
+        assert!(matches!(run_thread_program(&program, vec![], 1), Err(RuntimeError::Message(message))
+            if message.contains("unknown thread `missing`")));
+    }
+
+    #[test]
+    fn apl_spawned_child_parks_and_resumes_after_station_event() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links inbox\n}\nstation inbox {\n  write AVBool ready = false\n}\nthread launcher {\n  start depot\n  threads::spawn(\"consumer\")\n}\nthread consumer {\n  start depot\n  go inbox when ready == true\n  out \"ok\"\n}"
+        ).unwrap();
+        let (stations, mut plans) = compile_thread_program(&program).unwrap();
+        let mut session = TrainSession::new(plans.remove(0), &stations, vec![]).unwrap();
+        session.spawn_train(plans.remove(0), vec![]).unwrap();
+        assert_eq!(session.run_workers(2).unwrap(), PoolRun::Parked);
+        assert_eq!(session.parked_trains(), vec![
+            ("consumer".to_owned(), "inbox".to_owned()),
+            ("consumer".to_owned(), "inbox".to_owned()),
+        ]);
+        session.set_station_field("inbox", "ready", AstValue::Bool(true)).unwrap();
+        assert_eq!(session.run_workers(2).unwrap(), PoolRun::Completed);
+        assert_eq!(session.take_all_output().unwrap().stdout, "okok");
+    }
+
+    #[test]
+    fn apl_train_cannot_spawn_from_secret_name() {
+        let program = apl_parser::parse_program(
+            "station depot {\n}\nthread parent {\n  ASVStr target = \"child\"\n  start depot\n  threads::spawn(target)\n}\nthread child {\n  start depot\n  out \"C\"\n}"
+        ).unwrap();
+        assert!(matches!(run_thread_program(&program, vec![], 1), Err(RuntimeError::Message(message))
+            if message.contains("threads::spawn name must be public")));
     }
 
     #[test]
