@@ -1303,7 +1303,13 @@ pub fn build_executable_package(
     runtime_prelude: &str,
 ) -> Result<BuildOutput, CompileError> {
     let source = fs::read_to_string(source_path)?;
-    let program = checked_program_with_prelude(runtime_prelude, &source)?;
+    let parsed = apl_parser::parse_program(&source)?;
+    let program = if parsed.statements.iter().any(|statement| matches!(statement, apl_core::Statement::ThreadDecl(_))) {
+        apl_runtime::compile_thread_program(&parsed)?;
+        parsed
+    } else {
+        checked_program_with_prelude(runtime_prelude, &source)?
+    };
     let ir = apl_ir::encode_program(&program)?;
 
     let package_dir = output_dir.to_path_buf();
@@ -1324,6 +1330,9 @@ pub fn build_executable_package(
     )?;
     fs::write(&ir_path, &ir)?;
     fs::write(&generated_source_path, render_main(&ir))?;
+    if let Ok(runtime_root) = native_runtime_root(source_path) {
+        write_native_cargo_config(&package_dir, &runtime_root)?;
+    }
 
     Ok(BuildOutput {
         package_dir,
@@ -2166,6 +2175,7 @@ fn read_input() -> Vec<String> {{
 }}
 
 fn main() {{
+    let _brand = std::hint::black_box("APLBUILD1:Made with APL");
     let input = read_input();
     let arguments = env::args().skip(1).collect::<Vec<_>>();
 
@@ -2247,10 +2257,15 @@ fn workspace_root_from_source(source_path: &Path) -> PathBuf {
             .find(|ancestor| ancestor.join("crates/apl_runtime").exists())
             .map(Path::to_path_buf)
     };
-    source_path
-        .canonicalize()
+    std::env::current_exe()
         .ok()
         .and_then(|path| find_workspace(&path))
+        .or_else(|| {
+            source_path
+                .canonicalize()
+                .ok()
+                .and_then(|path| find_workspace(&path))
+        })
         .or_else(|| {
             std::env::current_dir()
                 .ok()
@@ -2264,16 +2279,6 @@ fn native_runtime_root(source_path: &Path) -> Result<PathBuf, CompileError> {
     let is_runtime =
         |path: &Path| path.join("Cargo.toml").is_file() && path.join("src/lib.rs").is_file();
 
-    if let Some(path) = env::var_os("APL_NATIVE_RUNTIME_DIR").map(PathBuf::from) {
-        if is_runtime(&path) {
-            return Ok(path);
-        }
-        return Err(CompileError::Bootstrap(format!(
-            "APL_NATIVE_RUNTIME_DIR does not contain an APL native runtime: {}",
-            path.display()
-        )));
-    }
-
     if let Some(path) = env::current_exe()
         .ok()
         .and_then(|path| {
@@ -2283,6 +2288,16 @@ fn native_runtime_root(source_path: &Path) -> Result<PathBuf, CompileError> {
         .filter(|path| is_runtime(path))
     {
         return Ok(path);
+    }
+
+    if let Some(path) = env::var_os("APL_NATIVE_RUNTIME_DIR").map(PathBuf::from) {
+        if is_runtime(&path) {
+            return Ok(path);
+        }
+        return Err(CompileError::Bootstrap(format!(
+            "APL_NATIVE_RUNTIME_DIR does not contain an APL native runtime: {}",
+            path.display()
+        )));
     }
 
     // Development binaries live under target/{debug,release}. Their source

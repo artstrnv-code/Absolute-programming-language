@@ -13,6 +13,8 @@ apl run examples/threads_producer_consumer.apl
 apl emit examples/threads_producer_consumer.apl train.aplir
 apl run-ir train.aplir
 # 42
+apl compile examples/threads_spawn.apl build/threads_spawn
+# build/threads_spawn/target/debug/threads_spawn_compiled.exe
 ```
 
 `emit` stores a portable thread program that `run-ir` can execute. Numbered
@@ -20,8 +22,11 @@ input flags (`-1 value`, `-2 value`, and so on) work with both `run` and
 `run-ir` for thread programs.
 
 The standalone execution path does not yet support ordinary top-level code,
-imported libraries, `std::main`, nested `go`, or native
-`build`/Studio F7. A run with no runnable train reports that trains are parked;
+imported libraries, `std::main`, or nested `go`. `apl build`/`compile` and Studio F7
+now compile standalone train programs into an executable that embeds APL IR
+and runs the Rust host runtime. The portable package ships the runtime source
+and vendored dependencies for offline Cargo builds. The native assembly
+compiler still rejects train bodies. A run with no runnable train reports that trains are parked;
 it does not wait for a future external event. The host runtime API can call
 `TrainSession::set_station_field` on a free station, inspect
 `TrainSession::parked_trains`, and resume the session. Output from completed
@@ -66,7 +71,7 @@ private baggage once. `TrainSession::recover_cancelled_baggage` keeps the
 private slots owned by the host; `deposit_recovered_slot` moves one slot into
 an empty writable field of a free station. A failed deposit preserves both
 slots. The APL recovery surface remains open.
-The self-hosted interpreter and native compilation still reject thread bodies.
+The self-hosted interpreter and native assembly compilation still reject thread bodies.
 The complete Rust VM state now satisfies `Send`, including its memory and
 Windows hosts. Studio's debug callback also satisfies this bound. The VM can
 hold compiled code through a shared `Arc` and run on another worker; ordinary

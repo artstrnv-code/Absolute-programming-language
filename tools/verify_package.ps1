@@ -39,6 +39,7 @@ $requiredFiles = @(
     "LICENSE",
     "examples\package_smoke.apl",
     "examples\native_int_loop.apl",
+    "examples\threads_spawn.apl",
     "docs\installation.md",
     "compiler\std\bootstrap.apl",
     "compiler\std\lexer.apl",
@@ -52,7 +53,17 @@ $requiredFiles = @(
     "compiler\native-runtime\vendor\serde_json\Cargo.toml",
     "compiler\apl_raw_memory\Cargo.toml",
     "compiler\apl_crypto\Cargo.toml",
-    "compiler\apl_windows\Cargo.toml"
+    "compiler\apl_windows\Cargo.toml",
+    "crates\apl_core\Cargo.toml",
+    "crates\apl_crypto\Cargo.toml",
+    "crates\apl_ir\Cargo.toml",
+    "crates\apl_parser\Cargo.toml",
+    "crates\apl_raw_memory\Cargo.toml",
+    "crates\apl_threads\Cargo.toml",
+    "crates\apl_threads\src\lib.rs",
+    "crates\apl_windows\Cargo.toml",
+    "crates\apl_runtime\Cargo.toml",
+    "crates\apl_runtime\src\lib.rs"
 )
 foreach ($requiredFile in $requiredFiles) {
     $null = Require-File $requiredFile
@@ -70,6 +81,7 @@ $manifestEntries = @(
     'self_hosted_source = "compiler/std"',
     'native_runtime = "compiler/native-runtime"',
     'native_vendor = "compiler/native-runtime/vendor"',
+    'host_runtime = "crates/apl_runtime"',
     'artifacts = "libraries"',
     'source = "libraries/source"'
 )
@@ -179,6 +191,70 @@ try {
     }
 } finally {
     Pop-Location
+}
+
+$tempRoot = [System.IO.Path]::GetFullPath((Split-Path -Parent $root))
+$threadSmokeDirectory = [System.IO.Path]::GetFullPath(
+    (Join-Path $tempRoot ("apl-package-thread-smoke-{0}" -f [guid]::NewGuid().ToString("N")))
+)
+$tempPrefix = $tempRoot.TrimEnd(
+    [System.IO.Path]::DirectorySeparatorChar,
+    [System.IO.Path]::AltDirectorySeparatorChar
+) + [System.IO.Path]::DirectorySeparatorChar
+if (-not $threadSmokeDirectory.StartsWith(
+    $tempPrefix,
+    [System.StringComparison]::OrdinalIgnoreCase
+)) {
+    throw "Refusing to create a thread smoke directory outside the APL workspace."
+}
+$previousTemp = $env:TEMP
+$previousTmp = $env:TMP
+try {
+    New-Item -ItemType Directory -Path $threadSmokeDirectory -Force | Out-Null
+    $childTemp = Join-Path $threadSmokeDirectory "tmp"
+    New-Item -ItemType Directory -Path $childTemp -Force | Out-Null
+    $env:TEMP = $childTemp
+    $env:TMP = $childTemp
+    $threadSource = Join-Path $threadSmokeDirectory "threads_spawn.apl"
+    Copy-Item -LiteralPath (Join-Path $package "examples\threads_spawn.apl") -Destination $threadSource
+    $threadBuild = Join-Path $threadSmokeDirectory "build"
+    Push-Location $threadSmokeDirectory
+    try {
+        & $cli compile $threadSource $threadBuild
+        if ($LASTEXITCODE -ne 0) {
+            throw "Packaged APL CLI failed to compile the thread smoke executable."
+        }
+    } finally {
+        Pop-Location
+    }
+    $threadExecutable = Join-Path $threadBuild "target\debug\threads_spawn_compiled.exe"
+    if (-not (Test-Path -LiteralPath $threadExecutable -PathType Leaf)) {
+        throw "Thread smoke executable was not produced at '$threadExecutable'."
+    }
+    $threadOutput = (& $threadExecutable 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $threadOutput -ne "LWW") {
+        throw "Thread smoke executable returned unexpected output: '$threadOutput'"
+    }
+    $threadImage = [System.Text.Encoding]::ASCII.GetString(
+        [System.IO.File]::ReadAllBytes($threadExecutable)
+    )
+    if (-not $threadImage.Contains("APLBUILD1:Made with APL")) {
+        throw "Thread smoke executable is missing the APL build marker."
+    }
+} finally {
+    if ($null -eq $previousTemp) {
+        Remove-Item Env:TEMP -ErrorAction SilentlyContinue
+    } else {
+        $env:TEMP = $previousTemp
+    }
+    if ($null -eq $previousTmp) {
+        Remove-Item Env:TMP -ErrorAction SilentlyContinue
+    } else {
+        $env:TMP = $previousTmp
+    }
+    if (Test-Path -LiteralPath $threadSmokeDirectory) {
+        Remove-Item -LiteralPath $threadSmokeDirectory -Recurse -Force
+    }
 }
 
 if ($NativeSmoke) {

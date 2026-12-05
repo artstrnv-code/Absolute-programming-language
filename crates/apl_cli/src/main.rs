@@ -610,6 +610,30 @@ fn main() {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| default_build_dir(&path));
 
+            let is_thread_program = matches!(command.as_str(), "build" | "compile")
+                && fs::read_to_string(&path).ok()
+                    .and_then(|source| apl_parser::parse_program(&source).ok())
+                    .is_some_and(|program| program.statements.iter().any(|statement|
+                        matches!(statement, apl_core::Statement::ThreadDecl(_))));
+            if is_thread_program {
+                match apl_compiler::build_executable_package(
+                    Path::new(&path), &output_dir, apl_compiler::STANDARD_PRELUDE,
+                ) {
+                    Ok(output) => {
+                        println!("generated: {}", output.package_dir.display());
+                        println!("manifest: {}", output.manifest_path.display());
+                        println!("artifact: {}", output.ir_path.display());
+                        if command == "compile" {
+                            compile_generated_package(&output.package_name, &output.package_dir, &output.manifest_path);
+                        } else {
+                            println!("build with: cargo build --manifest-path {}", output.manifest_path.display());
+                        }
+                    }
+                    Err(error) => exit_compile_error("build", error),
+                }
+                return;
+            }
+
             match apl_compiler::build_linked_executable_package(Path::new(&path), &output_dir) {
                 Ok(output) => {
                     println!("generated: {}", output.package_dir.display());
@@ -933,6 +957,7 @@ fn compile_generated_package_with_profile(
     let status = command
         .arg("--manifest-path")
         .arg(&manifest_path)
+        .env("CARGO_TARGET_DIR", package_dir.join("target"))
         .current_dir(package_dir)
         .status()
         .unwrap_or_else(|error| {

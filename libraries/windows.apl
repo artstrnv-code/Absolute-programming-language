@@ -268,7 +268,7 @@ DLLfunc I32 kernel32::MultiByteToWideChar(U32 code_page, U32 flags, Ptr source, 
 DLLfunc U64 kernel32::GetTickCount64()
 DLLfunc Void kernel32::Sleep(U32 milliseconds)
 DLLfunc Ptr kernel32::CreateThread(Ptr security_attributes, Size stack_size, Ptr start_address, Ptr parameter, U32 creation_flags, Ptr thread_id)
-DLLfunc Bool kernel32::GetExitCodeThread(Ptr thread, Ptr exit_code)
+DLLfunc Bool kernel32::GetExitCodeThread(Ptr thread_handle, Ptr exit_code)
 DLLfunc Ptr kernel32::CreateEventW(Ptr security_attributes, Bool manual_reset, Bool initial_state, Ptr name)
 DLLfunc Bool kernel32::SetEvent(Ptr event)
 DLLfunc Bool kernel32::ResetEvent(Ptr event)

@@ -2290,18 +2290,28 @@ mod windows_app {
         let package_dir =
             std::env::temp_dir().join(format!("apl-studio-native-{}-{stamp}", std::process::id()));
         let result = (|| -> Result<String, String> {
-            let target =
-                apl_compiler::host_native_target().map_err(|error| format!("{error:?}"))?;
-            let output =
-                apl_compiler::build_native_executable_package(source_path, &package_dir, target)
+            let thread_program = apl_parser::parse_program(&source).ok().is_some_and(|program|
+                program.statements.iter().any(|statement|
+                    matches!(statement, apl_core::Statement::ThreadDecl(_))));
+            let (manifest_path, package_name, built_dir) = if thread_program {
+                let output = apl_compiler::build_executable_package(
+                    source_path, &package_dir, apl_compiler::STANDARD_PRELUDE,
+                ).map_err(|error| format!("{error:?}"))?;
+                (output.manifest_path, output.package_name, output.package_dir)
+            } else {
+                let target = apl_compiler::host_native_target().map_err(|error| format!("{error:?}"))?;
+                let output = apl_compiler::build_native_executable_package(source_path, &package_dir, target)
                     .map_err(|error| format!("{error:?}"))?;
+                (output.manifest_path, output.package_name, output.package_dir)
+            };
             let cargo = Command::new("cargo")
                 .arg("build")
                 .arg("--release")
                 .arg("--offline")
                 .arg("--manifest-path")
-                .arg(&output.manifest_path)
-                .current_dir(&output.package_dir)
+                .arg(&manifest_path)
+                .env("CARGO_TARGET_DIR", built_dir.join("target"))
+                .current_dir(&built_dir)
                 .creation_flags(0x0800_0000)
                 .output()
                 .map_err(|error| format!("Could not start Cargo: {error}"))?;
@@ -2309,11 +2319,10 @@ mod windows_app {
                 let details = String::from_utf8_lossy(&cargo.stderr);
                 return Err(format!("Native linker failed:\n{details}"));
             }
-            let built = output
-                .package_dir
+            let built = built_dir
                 .join("target")
                 .join("release")
-                .join(format!("{}.exe", output.package_name));
+                .join(format!("{package_name}.exe"));
             if let Some(parent) = destination.parent() {
                 fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             }
@@ -2325,8 +2334,8 @@ mod windows_app {
                 )
             })?;
             Ok(format!(
-                "Native executable built successfully.\r\n{}\r\n\r\nMade with APL",
-                destination.display()
+                "{} executable built successfully.\r\n{}\r\n\r\nMade with APL",
+                if thread_program { "Thread" } else { "Native" }, destination.display()
             ))
         })();
         let _ = fs::remove_dir_all(&package_dir);
@@ -2976,6 +2985,32 @@ AVInt std::main() {
             let output = Command::new(&executable).output().unwrap();
             assert!(output.status.success());
             assert_eq!(String::from_utf8_lossy(&output.stdout), "42");
+            assert!(fs::read(&executable)
+                .unwrap()
+                .windows(b"APLBUILD1:Made with APL".len())
+                .any(|window| window == b"APLBUILD1:Made with APL"));
+
+            fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn builds_and_brands_thread_executable() {
+            let root = temp_root("thread");
+            fs::create_dir_all(&root).unwrap();
+            let source = root.join("train.apl");
+            let executable = root.join("train.exe");
+            fs::write(
+                &source,
+                "station depot {\n}\nthread worker {\n  start depot\n  out \"W\"\n}\n",
+            )
+            .unwrap();
+
+            let result = build_native_binary(&source, &executable);
+            assert!(result.text.starts_with("Thread executable built successfully"), "{}", result.text);
+            assert!(result.diagnostic.is_none());
+            let output = Command::new(&executable).output().unwrap();
+            assert!(output.status.success());
+            assert_eq!(String::from_utf8_lossy(&output.stdout), "W");
             assert!(fs::read(&executable)
                 .unwrap()
                 .windows(b"APLBUILD1:Made with APL".len())

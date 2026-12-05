@@ -220,7 +220,7 @@ class Pipe {
 # Owns both handles returned by CreateProcessW. Close explicitly after waiting.
 class ProcessHandle {
   List process = []
-  List thread = []
+  List thread_handle = []
   List stdin_writer = []
   List stdout_reader = []
   List stderr_reader = []
@@ -235,7 +235,7 @@ class ProcessHandle {
   }
 
   func AVBool start(AVStr application, AVStr command_line) {
-    if (std::len(self.process) != 0) or (std::len(self.thread) != 0) {
+    if (std::len(self.process) != 0) or (std::len(self.thread_handle) != 0) {
       return false
     }
     if (self.creation_flags < 0) or (self.creation_flags > 4294967295) {
@@ -246,7 +246,7 @@ class ProcessHandle {
       return false
     }
     self.process = launched[0]
-    self.thread = launched[1]
+    self.thread_handle = launched[1]
     self.pid = launched[2]
     self.tid = launched[3]
     return true
@@ -254,7 +254,7 @@ class ProcessHandle {
 
   # Three anonymous pipes; only their child ends enter the new process.
   func AVBool start_piped(AVStr application, AVStr command_line) {
-    if (std::len(self.process) != 0) or (std::len(self.thread) != 0) {
+    if (std::len(self.process) != 0) or (std::len(self.thread_handle) != 0) {
       return false
     }
     if (self.creation_flags < 0) or (self.creation_flags > 4294967295) {
@@ -265,7 +265,7 @@ class ProcessHandle {
       return false
     }
     self.process = launched[0]
-    self.thread = launched[1]
+    self.thread_handle = launched[1]
     self.pid = launched[2]
     self.tid = launched[3]
     self.stdin_writer = launched[4]
@@ -429,12 +429,12 @@ class ProcessHandle {
       }
       self.stderr_reader = []
     }
-    if std::len(self.thread) != 0 {
-      if kernel32::CloseHandle(self.thread) != true {
+    if std::len(self.thread_handle) != 0 {
+      if kernel32::CloseHandle(self.thread_handle) != true {
         return false
       }
-      windows::retire(self.thread)
-      self.thread = []
+      windows::retire(self.thread_handle)
+      self.thread_handle = []
     }
     if std::len(self.process) != 0 {
       if kernel32::CloseHandle(self.process) != true {
@@ -874,10 +874,10 @@ func anys VTime winABS._start_process(AVStr application, AVStr command_line, AVS
     return NONE
   }
   VTime process = windows::adopt_handle(winABS._read_unsigned(information, 0, 8))
-  VTime thread = windows::adopt_handle(winABS._read_unsigned(information, 8, 8))
+  VTime thread_handle = windows::adopt_handle(winABS._read_unsigned(information, 8, 8))
   AVInt pid = winABS._read_unsigned(information, 16, 4)
   AVInt tid = winABS._read_unsigned(information, 20, 4)
-  return [process, thread, pid, tid]
+  return [process, thread_handle, pid, tid]
 }
 
 # STARTUPINFOEXW on x64: STARTUPINFOW (104 bytes) followed by the attribute
@@ -1005,13 +1005,13 @@ func anys VTime winABS._start_piped_process(AVStr application, AVStr command_lin
   }
 
   VTime process = windows::adopt_handle(winABS._read_unsigned(information, 0, 8))
-  VTime thread = windows::adopt_handle(winABS._read_unsigned(information, 8, 8))
+  VTime thread_handle = windows::adopt_handle(winABS._read_unsigned(information, 8, 8))
   AVInt pid = winABS._read_unsigned(information, 16, 4)
   AVInt tid = winABS._read_unsigned(information, 20, 4)
   winABS._close_os_handle(input_pair[0])
   winABS._close_os_handle(output_pair[1])
   winABS._close_os_handle(error_pair[1])
-  return [process, thread, pid, tid, input_pair[1], output_pair[0], error_pair[0]]
+  return [process, thread_handle, pid, tid, input_pair[1], output_pair[0], error_pair[0]]
 }
 
 # Load a caller-owned HICON from an .ico file. Zero dimensions request the

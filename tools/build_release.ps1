@@ -70,11 +70,13 @@ $librarySourceOutput = Join-Path $libraryOutput "source"
 $compilerOutput = Join-Path $stage "compiler"
 $compilerSourceOutput = Join-Path $compilerOutput "std"
 $nativeRuntimeOutput = Join-Path $compilerOutput "native-runtime"
+$hostCratesOutput = Join-Path $stage "crates"
 $exampleOutput = Join-Path $stage "examples"
 $documentationOutput = Join-Path $stage "docs"
 New-Item -ItemType Directory -Path $librarySourceOutput -Force | Out-Null
 New-Item -ItemType Directory -Path $compilerSourceOutput -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $nativeRuntimeOutput "src") -Force | Out-Null
+New-Item -ItemType Directory -Path $hostCratesOutput -Force | Out-Null
 New-Item -ItemType Directory -Path $exampleOutput -Force | Out-Null
 New-Item -ItemType Directory -Path $documentationOutput -Force | Out-Null
 
@@ -150,6 +152,21 @@ foreach ($dependency in $runtimePathDependencies) {
 }
 $runtimeManifest = Join-Path $nativeRuntimeOutput "Cargo.toml"
 Add-Content -LiteralPath $runtimeManifest -Value "`n[workspace]" -Encoding ascii
+$hostRuntimeCrates = @(
+    "apl_core", "apl_crypto", "apl_ir", "apl_parser", "apl_raw_memory",
+    "apl_threads", "apl_windows", "apl_runtime"
+)
+foreach ($crate in $hostRuntimeCrates) {
+    $source = Join-Path $root "crates\$crate"
+    $destination = Join-Path $hostCratesOutput $crate
+    New-Item -ItemType Directory -Path (Join-Path $destination "src") -Force | Out-Null
+    $manifest = Get-Content -LiteralPath (Join-Path $source "Cargo.toml") -Raw
+    $manifest = $manifest.Replace("edition.workspace = true", 'edition = "2021"')
+    $manifest = $manifest.Replace("license.workspace = true", 'license = "MIT"')
+    $manifest = $manifest.Replace("version.workspace = true", "version = `"$Version`"")
+    Set-Content -LiteralPath (Join-Path $destination "Cargo.toml") -Value ($manifest + "`n[workspace]`n") -Encoding ascii
+    Copy-Item -Path (Join-Path $source "src\*") -Destination (Join-Path $destination "src") -Recurse -Force
+}
 $vendorOutput = Join-Path $nativeRuntimeOutput "vendor"
 cargo vendor --locked --offline --manifest-path $runtimeManifest $vendorOutput | Out-Null
 if ($LASTEXITCODE -ne 0) {
@@ -187,6 +204,7 @@ abs = "abs.cmd"
 self_hosted_source = "compiler/std"
 native_runtime = "compiler/native-runtime"
 native_vendor = "compiler/native-runtime/vendor"
+host_runtime = "crates/apl_runtime"
 
 [libraries]
 artifacts = "libraries"
