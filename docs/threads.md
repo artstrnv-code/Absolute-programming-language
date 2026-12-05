@@ -52,7 +52,9 @@ execute APL code concurrently. The host-independent cooperative scheduler in
 guarded admission, saved continuations, and atomic cargo moves without
 blocking on a waiting train. Its bounded native worker pool runs admitted
 trains concurrently at different stations and returns when all remaining
-trains are parked. A host event can update a free station through
+trains are parked. Worker count is capped by station count and available CPU
+capacity, so an excessive host request cannot create unbounded native threads.
+A host event can update a free station through
 `Engine::with_free_station` and resume those trains; an occupied station rejects
 that update. The compiler splits a linear train body at each top-level `go`;
 the scheduler retains its VM state between segments. `go` inside an `if` or

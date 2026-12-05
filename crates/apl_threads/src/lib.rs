@@ -631,6 +631,12 @@ impl<S: Send, T: Send> Engine<S, T> {
         if worker_count == 0 {
             return Err(ScheduleError::InvalidWorkerCount);
         }
+        let cpu_limit = thread::available_parallelism()
+            .map(|count| count.get().saturating_mul(2).max(2))
+            .unwrap_or(2);
+        let worker_count = worker_count
+            .min(self.scheduler.stations.len().max(1))
+            .min(cpu_limit);
         let shared = (
             Mutex::new(PoolState {
                 engine: std::mem::take(self),
@@ -942,6 +948,15 @@ mod tests {
         engine.with_free_station(station, |ready| *ready = true).unwrap();
         assert_eq!(engine.run_workers(2), Ok(PoolRun::Completed));
         assert_eq!(engine.scheduler().train_state(waiting), Ok(TrainState::Finished));
+    }
+
+    #[test]
+    fn excessive_worker_request_is_bounded_by_station_capacity() {
+        let mut engine = Engine::<(), ()>::new();
+        let station = engine.add_station(()).unwrap();
+        let train = engine.spawn(station, (), None, |_, _| TrainStep::Finish).unwrap();
+        assert_eq!(engine.run_workers(usize::MAX), Ok(PoolRun::Completed));
+        assert_eq!(engine.scheduler().train_state(train), Ok(TrainState::Finished));
     }
 
     #[test]
