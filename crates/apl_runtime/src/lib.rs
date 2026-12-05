@@ -58,6 +58,35 @@ pub struct RunOutput {
     pub stdout: String,
 }
 
+/// Output from completed trains is retained even if another train fails or parks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThreadRunReport {
+    pub output: RunOutput,
+    pub errors: Vec<String>,
+    pub parked: Vec<(String, String)>,
+}
+
+impl ThreadRunReport {
+    fn into_result(self) -> Result<RunOutput, RuntimeError> {
+        if let Some(error) = self.errors.into_iter().next() {
+            return Err(RuntimeError::Message(format!("train error: {error}")));
+        }
+        if !self.parked.is_empty() {
+            let waits = self.parked.into_iter()
+                .map(|(train, station)| format!("`{train}` waits for `{station}`"))
+                .collect::<Vec<_>>().join(", ");
+            return Err(RuntimeError::Message(format!("all runnable trains finished; parked: {waits}")));
+        }
+        Ok(self.output)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum IrRunReport {
+    Ordinary(RunOutput),
+    Threaded(ThreadRunReport),
+}
+
 #[derive(Debug, Default)]
 struct TimerState {
     accumulated: Duration,
@@ -550,6 +579,23 @@ impl TrainSession {
         }
         Ok(RunOutput { stdout })
     }
+
+    /// Collects successful trains only, leaving cancelled baggage available
+    /// for recovery and queued trains available for a later worker-pool run.
+    pub fn take_completed_output(&mut self) -> Result<RunOutput, RuntimeError> {
+        let mut stdout = String::new();
+        for id in self.train_order.clone() {
+            if self.engine.scheduler().train_state(id)
+                .map_err(|error| RuntimeError::Message(format!("train result error: {error:?}")))?
+                == TrainState::Finished
+            {
+                if let Some(output) = self.take_output_for(id)? {
+                    stdout.push_str(&output.stdout);
+                }
+            }
+        }
+        Ok(RunOutput { stdout })
+    }
 }
 
 fn initialize_train_baggage(
@@ -841,6 +887,15 @@ pub fn run_thread_program_with_arguments(
     arguments: &[String],
     worker_count: usize,
 ) -> Result<RunOutput, RuntimeError> {
+    run_thread_program_report_with_arguments(program, input, arguments, worker_count)?.into_result()
+}
+
+pub fn run_thread_program_report_with_arguments(
+    program: &Program,
+    input: Vec<String>,
+    arguments: &[String],
+    worker_count: usize,
+) -> Result<ThreadRunReport, RuntimeError> {
     let arguments = parse_numbered_input_arguments(arguments)
         .map_err(|message| RuntimeError::Message(format!("input argument error: {message}")))?;
     let (stations, mut plans) = compile_thread_program(program)?;
@@ -849,13 +904,12 @@ pub fn run_thread_program_with_arguments(
     for plan in plans {
         session.spawn_train_with_arguments(plan, input.clone(), arguments.clone())?;
     }
-    if session.run_workers(worker_count)? == PoolRun::Parked {
-        let waits = session.parked_trains().into_iter()
-            .map(|(train, station)| format!("`{train}` waits for `{station}`"))
-            .collect::<Vec<_>>().join(", ");
-        return Err(RuntimeError::Message(format!("all runnable trains finished; parked: {waits}")));
-    }
-    session.take_all_output()
+    let report = session.run_workers_report(worker_count)?;
+    Ok(ThreadRunReport {
+        output: session.take_completed_output()?,
+        errors: report.errors.into_iter().map(|error| format!("{error:?}")).collect(),
+        parked: session.parked_trains(),
+    })
 }
 
 fn train_guard(
@@ -2579,12 +2633,7 @@ where
 }
 
 pub fn run_ir_bytes(bytes: &[u8], input: Vec<String>) -> Result<RunOutput, RuntimeError> {
-    let source = apl_ir::decode_program(bytes)?;
-    if source.statements.iter().any(|statement| matches!(statement, Statement::ThreadDecl(_))) {
-        return run_thread_program(&source, input, 2);
-    }
-    let program = compile_program(&source)?;
-    run_compiled_program(&program, input)
+    run_ir_bytes_with_arguments(bytes, input, &[])
 }
 
 pub fn run_ir_bytes_with_arguments(
@@ -2592,12 +2641,24 @@ pub fn run_ir_bytes_with_arguments(
     input: Vec<String>,
     arguments: &[String],
 ) -> Result<RunOutput, RuntimeError> {
+    match run_ir_bytes_report_with_arguments(bytes, input, arguments)? {
+        IrRunReport::Ordinary(output) => Ok(output),
+        IrRunReport::Threaded(report) => report.into_result(),
+    }
+}
+
+pub fn run_ir_bytes_report_with_arguments(
+    bytes: &[u8],
+    input: Vec<String>,
+    arguments: &[String],
+) -> Result<IrRunReport, RuntimeError> {
     let source = apl_ir::decode_program(bytes)?;
     if source.statements.iter().any(|statement| matches!(statement, Statement::ThreadDecl(_))) {
-        return run_thread_program_with_arguments(&source, input, arguments, 2);
+        return run_thread_program_report_with_arguments(&source, input, arguments, 2)
+            .map(IrRunReport::Threaded);
     }
     let program = compile_program(&source)?;
-    run_compiled_program_with_arguments(&program, input, arguments)
+    run_compiled_program_with_arguments(&program, input, arguments).map(IrRunReport::Ordinary)
 }
 
 struct RuntimeInput {
@@ -6529,6 +6590,32 @@ mod tests {
         let source = "station depot {\n}\nthread courier {\n  AVInt cargo = 1\n  start depot\n  if true {\n    AVInt cargo = 2\n  }\n}";
         let program = apl_parser::parse_program(source).unwrap();
         assert!(matches!(compile_thread_program(&program), Err(RuntimeError::Message(message)) if message.contains("conflicts with a train or station field")));
+    }
+
+    #[test]
+    fn thread_run_report_keeps_successful_output_after_another_train_fails() {
+        let program = apl_parser::parse_program(
+            "station broken {\n}\nstation healthy {\n}\nthread crash {\n  start broken\n  fail \"broken\"\n}\nthread survivor {\n  start healthy\n  out \"ok\"\n}"
+        ).unwrap();
+        let report = run_thread_program_report_with_arguments(&program, vec![], &[], 2).unwrap();
+        assert_eq!(report.output.stdout, "ok");
+        assert_eq!(report.errors.len(), 1);
+        assert!(report.errors[0].contains("broken"));
+        assert!(report.parked.is_empty());
+        let bytes = apl_ir::encode_program(&program).unwrap();
+        assert_eq!(run_ir_bytes_report_with_arguments(&bytes, vec![], &[]).unwrap(),
+            IrRunReport::Threaded(report));
+    }
+
+    #[test]
+    fn thread_run_report_keeps_finished_output_when_another_train_parks() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links inbox\n}\nstation inbox {\n  write AVBool ready = false\n}\nthread producer {\n  start depot\n  out \"P\"\n}\nthread consumer {\n  start depot\n  go inbox when ready == true\n  out \"C\"\n}"
+        ).unwrap();
+        let report = run_thread_program_report_with_arguments(&program, vec![], &[], 2).unwrap();
+        assert_eq!(report.output.stdout, "P");
+        assert!(report.errors.is_empty());
+        assert_eq!(report.parked, vec![("consumer".to_owned(), "inbox".to_owned())]);
     }
 
     #[test]

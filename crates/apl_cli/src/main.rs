@@ -1,6 +1,6 @@
 use std::{
     env, fs,
-    io::{self, IsTerminal, Read},
+    io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::{self, ExitStatus},
     time::{SystemTime, UNIX_EPOCH},
@@ -46,8 +46,8 @@ fn main() {
                         println!("ok: threaded program");
                     } else {
                         let input = read_input();
-                        match apl_runtime::run_thread_program_with_arguments(&program, input, &input_arguments, 2) {
-                            Ok(output) => print!("{}", output.stdout),
+                        match apl_runtime::run_thread_program_report_with_arguments(&program, input, &input_arguments, 2) {
+                            Ok(report) => print_thread_report(report),
                             Err(error) => {
                                 eprintln!("thread run error: {error:?}");
                                 process::exit(1);
@@ -144,8 +144,9 @@ fn main() {
             let input_arguments = read_input_arguments(&mut args);
             let input = read_input();
 
-            match apl_runtime::run_ir_bytes_with_arguments(&bytes, input, &input_arguments) {
-                Ok(output) => print!("{}", output.stdout),
+            match apl_runtime::run_ir_bytes_report_with_arguments(&bytes, input, &input_arguments) {
+                Ok(apl_runtime::IrRunReport::Ordinary(output)) => print!("{}", output.stdout),
+                Ok(apl_runtime::IrRunReport::Threaded(report)) => print_thread_report(report),
                 Err(apl_runtime::RuntimeError::Failed(message)) => {
                     eprintln!("APL fail: {message}");
                     process::exit(1);
@@ -790,6 +791,26 @@ fn read_input_arguments(args: &mut impl Iterator<Item = String>) -> Vec<String> 
         process::exit(2);
     }
     arguments
+}
+
+fn print_thread_report(report: apl_runtime::ThreadRunReport) {
+    print!("{}", report.output.stdout);
+    io::stdout().flush().unwrap_or_else(|error| {
+        eprintln!("failed to write train output: {error}");
+        process::exit(1);
+    });
+    for error in &report.errors {
+        eprintln!("train error: {error}");
+    }
+    if !report.parked.is_empty() {
+        let waits = report.parked.iter()
+            .map(|(train, station)| format!("`{train}` waits for `{station}`"))
+            .collect::<Vec<_>>().join(", ");
+        eprintln!("parked trains: {waits}");
+    }
+    if !report.errors.is_empty() || !report.parked.is_empty() {
+        process::exit(1);
+    }
 }
 
 fn print_usage() {

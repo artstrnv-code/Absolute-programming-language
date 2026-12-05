@@ -2161,7 +2161,7 @@ fn main() {
 
 fn render_main(ir: &[u8]) -> String {
     format!(
-        r#"use std::{{env, io::{{IsTerminal, Read}}, process}};
+        r#"use std::{{env, io::{{IsTerminal, Read, Write}}, process}};
 
 fn read_input() -> Vec<String> {{
     let mut stdin = std::io::stdin();
@@ -2179,8 +2179,27 @@ fn main() {{
     let input = read_input();
     let arguments = env::args().skip(1).collect::<Vec<_>>();
 
-    match apl_runtime::run_ir_bytes_with_arguments(COMPILED_APL_IR, input, &arguments) {{
-        Ok(output) => print!("{{}}", output.stdout),
+    match apl_runtime::run_ir_bytes_report_with_arguments(COMPILED_APL_IR, input, &arguments) {{
+        Ok(apl_runtime::IrRunReport::Ordinary(output)) => print!("{{}}", output.stdout),
+        Ok(apl_runtime::IrRunReport::Threaded(report)) => {{
+            print!("{{}}", report.output.stdout);
+            if let Err(error) = std::io::stdout().flush() {{
+                eprintln!("APL output error: {{error}}");
+                process::exit(1);
+            }}
+            for error in &report.errors {{
+                eprintln!("APL train error: {{error}}");
+            }}
+            if !report.parked.is_empty() {{
+                let waits = report.parked.iter()
+                    .map(|(train, station)| format!("`{{train}}` waits for `{{station}}`"))
+                    .collect::<Vec<_>>().join(", ");
+                eprintln!("APL parked trains: {{waits}}");
+            }}
+            if !report.errors.is_empty() || !report.parked.is_empty() {{
+                process::exit(1);
+            }}
+        }}
         Err(apl_runtime::RuntimeError::Failed(message)) => {{
             eprintln!("APL fail: {{message}}");
             process::exit(1);

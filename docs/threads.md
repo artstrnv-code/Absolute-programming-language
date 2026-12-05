@@ -85,6 +85,11 @@ slots. The APL recovery surface remains open.
 guard or body failure and returns every error. The host can identify cancelled
 instances through `cancelled_train_details`, then recover their baggage once.
 The simpler `run_workers` still returns the first error after the pool drains.
+`run_thread_program_report_with_arguments` collects output from completed
+trains even when another train fails or remains parked. `apl run`, `apl run-ir`,
+and generated executables print that output before reporting failures and
+parked trains, then exit with a failure status. The compatibility
+`run_thread_program_with_arguments` API still returns an error in these cases.
 The self-hosted interpreter and native assembly compilation still reject thread bodies.
 The complete Rust VM state now satisfies `Send`, including its memory and
 Windows hosts. Studio's debug callback also satisfies this bound. The VM can
