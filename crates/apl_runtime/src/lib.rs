@@ -676,8 +676,8 @@ fn train_continuation(
     })
 }
 
-/// Validates and lowers a standalone station/thread program. Other top-level
-/// constructs require the regular compiler pipeline and are rejected here.
+/// Validates and lowers a station/thread program with an optional std::main
+/// initializer. Other top-level constructs require the regular compiler pipeline.
 pub fn compile_thread_program(program: &Program) -> Result<(Vec<StationDecl>, Vec<CompiledTrainPlan>), RuntimeError> {
     apl_core::validate_station_graph(&program.statements)
         .map_err(|error| RuntimeError::Message(format!("thread check error: {error:?}")))?;
@@ -694,6 +694,16 @@ pub fn compile_thread_program(program: &Program) -> Result<(Vec<StationDecl>, Ve
     }
     if threads.is_empty() {
         return Err(RuntimeError::Message("thread program has no threads".to_owned()));
+    }
+    if let Some(main) = functions.iter().find(|function| function.name == "std::main") {
+        let declarations = Program::new(functions.iter()
+            .map(|function| Statement::FunctionDecl((*function).clone()))
+            .collect());
+        apl_core::validate_executable_structure(&declarations)
+            .map_err(|error| RuntimeError::Message(format!("thread main check error: {error:?}")))?;
+        if main.return_contract != apl_core::FunctionContract::exact(ValueType::Int, ProtectionLevel::Av) {
+            return Err(RuntimeError::Message("thread main check error: std::main must return AVInt".to_owned()));
+        }
     }
     let thread_names = threads.iter().map(|thread| thread.name.as_str()).collect::<BTreeSet<_>>();
     for thread in &threads {
@@ -896,20 +906,49 @@ pub fn run_thread_program_report_with_arguments(
     arguments: &[String],
     worker_count: usize,
 ) -> Result<ThreadRunReport, RuntimeError> {
-    let arguments = parse_numbered_input_arguments(arguments)
+    let numbered_arguments = parse_numbered_input_arguments(arguments)
         .map_err(|message| RuntimeError::Message(format!("input argument error: {message}")))?;
     let (stations, mut plans) = compile_thread_program(program)?;
+    let initial_output = if program.statements.iter().any(|statement| matches!(statement,
+        Statement::FunctionDecl(function) if function.name == "std::main")) {
+        run_thread_main(program, input.clone(), numbered_arguments.clone())?
+    } else {
+        RunOutput { stdout: String::new() }
+    };
     let first = plans.remove(0);
-    let mut session = TrainSession::new_with_arguments(first, &stations, input.clone(), arguments.clone())?;
+    let mut session = TrainSession::new_with_arguments(first, &stations, input.clone(), numbered_arguments.clone())?;
     for plan in plans {
-        session.spawn_train_with_arguments(plan, input.clone(), arguments.clone())?;
+        session.spawn_train_with_arguments(plan, input.clone(), numbered_arguments.clone())?;
     }
     let report = session.run_workers_report(worker_count)?;
+    let completed_output = session.take_completed_output()?;
     Ok(ThreadRunReport {
-        output: session.take_completed_output()?,
+        output: RunOutput { stdout: initial_output.stdout + &completed_output.stdout },
         errors: report.errors.into_iter().map(|error| format!("{error:?}")).collect(),
         parked: session.parked_trains(),
     })
+}
+
+fn run_thread_main(
+    program: &Program,
+    input: Vec<String>,
+    arguments: NumberedInputArguments,
+) -> Result<RunOutput, RuntimeError> {
+    let declarations = Program::new(program.statements.iter().filter(|statement|
+        matches!(statement, Statement::FunctionDecl(_))).cloned().collect());
+    let compiled = compile_program(&declarations)?;
+    let main = compiled.functions.get("std::main")
+        .ok_or_else(|| RuntimeError::Message("thread main is missing".to_owned()))?;
+    let mut runtime = Runtime::new_with_arguments(input, arguments);
+    runtime.program = Some(ProgramHandle::Borrowed(&compiled));
+    let result = runtime.with_scope(|runtime| runtime.exec_active_block(main.body))?;
+    match result {
+        Flow::Return(value) if matches!(value.data, RuntimeData::Int(_))
+            && value.effective_protection() == ProtectionLevel::Av =>
+                Ok(RunOutput { stdout: runtime.stdout }),
+        Flow::Return(_) => Err(RuntimeError::Message("std::main must return a public Int".to_owned())),
+        _ => Err(RuntimeError::Message("std::main did not return an Int".to_owned())),
+    }
 }
 
 fn train_guard(
@@ -1230,12 +1269,10 @@ fn compile_train_plan_with_functions(
     validate_thread_body_declarations(thread, &reserved)
         .map_err(|error| RuntimeError::Message(format!("{error:?}")))?;
     for function in helpers {
-        if function.name == "std::main" {
-            return Err(RuntimeError::Message("thread program cannot declare std::main yet".to_owned()));
-        }
         if function.body.iter().any(|statement| train_foreign_field_in_statement(statement, "", &station_owners).is_some()) {
             return Err(RuntimeError::Message(format!("function `{}` cannot access station fields directly", function.name)));
         }
+        if function.name == "std::main" { continue; }
         if functions.insert(function.name.clone(), compiler.compile_function(function, &[])?).is_some() {
             return Err(RuntimeError::Message(format!("duplicate function `{}`", function.name)));
         }
@@ -6616,6 +6653,45 @@ mod tests {
         assert_eq!(report.output.stdout, "P");
         assert!(report.errors.is_empty());
         assert_eq!(report.parked, vec![("consumer".to_owned(), "inbox".to_owned())]);
+    }
+
+    #[test]
+    fn thread_program_runs_main_once_before_independent_trains() {
+        let program = apl_parser::parse_program(
+            "func anys VTime twice(anys VTime value) {\n  return value * 2\n}\nAVInt std::main() {\n  out twice(1)\n  return 0\n}\nstation depot {\n}\nthread first {\n  start depot\n  out twice(10)\n}\nthread second {\n  start depot\n  out twice(20)\n}"
+        ).unwrap();
+        assert_eq!(run_thread_program(&program, vec![], 2).unwrap().stdout, "22040");
+        let bytes = apl_ir::encode_program(&program).unwrap();
+        assert_eq!(run_ir_bytes(&bytes, vec![]).unwrap().stdout, "22040");
+    }
+
+    #[test]
+    fn thread_program_checks_main_shape_and_station_isolation() {
+        let no_return = apl_parser::parse_program(
+            "AVInt std::main() {\n  out 1\n}\nstation depot {\n}\nthread worker {\n  start depot\n}"
+        ).unwrap();
+        assert!(matches!(compile_thread_program(&no_return), Err(RuntimeError::Message(message))
+            if message.contains("MainMayNotReturn")));
+        let mut wrong_contract = apl_parser::parse_program(
+            "AVInt std::main() {\n  return 0\n}\nstation depot {\n}\nthread worker {\n  start depot\n}"
+        ).unwrap();
+        let Statement::FunctionDecl(main) = &mut wrong_contract.statements[0] else { unreachable!() };
+        main.return_contract = apl_core::FunctionContract::exact(ValueType::Str, ProtectionLevel::Av);
+        assert!(matches!(compile_thread_program(&wrong_contract), Err(RuntimeError::Message(message))
+            if message.contains("must return AVInt")));
+        let station_access = apl_parser::parse_program(
+            "AVInt std::main() {\n  out value\n  return 0\n}\nstation depot {\n  write AVInt value = 1\n}\nthread worker {\n  start depot\n}"
+        ).unwrap();
+        assert!(matches!(compile_thread_program(&station_access), Err(RuntimeError::Message(message))
+            if message.contains("cannot access station fields directly")));
+        for body in ["return true", "ASVInt hidden = 1\n  return hidden"] {
+            let source = format!(
+                "AVInt std::main() {{\n  {body}\n}}\nstation depot {{\n}}\nthread worker {{\n  start depot\n  out \"ran\"\n}}"
+            );
+            let program = apl_parser::parse_program(&source).unwrap();
+            assert!(matches!(run_thread_program(&program, vec![], 1), Err(RuntimeError::Message(message))
+                if message.contains("std::main must return a public Int")), "{body}");
+        }
     }
 
     #[test]

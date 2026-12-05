@@ -10,6 +10,9 @@ made of station, thread, and helper function declarations. For example:
 ```powershell
 apl run examples/threads_producer_consumer.apl
 # 42
+apl run examples/threads_main.apl
+# Starting trains
+# 42
 apl emit examples/threads_producer_consumer.apl train.aplir
 apl run-ir train.aplir
 # 42
@@ -21,8 +24,11 @@ apl compile examples/threads_spawn.apl build/threads_spawn
 input flags (`-1 value`, `-2 value`, and so on) work with both `run` and
 `run-ir` for thread programs.
 
-The standalone execution path does not yet support ordinary top-level code,
-imported libraries, or `std::main`. `go` inside `if`, `while`, `match`, and
+The standalone execution path accepts an optional `AVInt std::main()` as a
+one-time initializer. It runs before any declared train starts, and its
+output precedes train output. Main and trains receive separate copies of the
+program input; main cannot access station fields directly. Ordinary top-level
+code and imported libraries remain unsupported. `go` inside `if`, `while`, `match`, and
 `pick` now saves its active frames while parked. See
 [`threads_nested_go.apl`](../examples/threads_nested_go.apl).
 `apl build`/`compile` and Studio F7
