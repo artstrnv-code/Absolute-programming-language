@@ -1,5 +1,5 @@
 use apl_core::{
-    AssignmentOperator, BinaryOperator, Expression, FunctionDecl, InfoAssignment, Program,
+    validate_thread_body_declarations, AssignmentOperator, BinaryOperator, Expression, FunctionDecl, InfoAssignment, Program,
     ProtectionLevel, Statement, ThreadDecl, StationAccess, StationDecl, UnaryOperator, Value as AstValue, ValueType, VariableKind,
 };
 use apl_crypto::{sha1, sha256, sha3_384, sha512};
@@ -1170,6 +1170,11 @@ fn compile_train_plan_with_functions(
             train_decl_name(&field.declaration).map(|name| (name, station.name.as_str()))
         })
     }).collect();
+    let reserved = station_owners.keys().copied()
+        .chain(thread.fields.iter().filter_map(train_decl_name))
+        .collect::<std::collections::HashSet<_>>();
+    validate_thread_body_declarations(thread, &reserved)
+        .map_err(|error| RuntimeError::Message(format!("{error:?}")))?;
     for function in helpers {
         if function.name == "std::main" {
             return Err(RuntimeError::Message("thread program cannot declare std::main yet".to_owned()));
@@ -6501,6 +6506,29 @@ mod tests {
             "station depot {\n  links inbox\n}\nstation inbox {\n}\nthread courier {\n  start depot\n  if true {\n    VTime answer = 41\n    go inbox\n    out answer + 1\n  }\n}"
         ).unwrap();
         assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "42");
+    }
+
+    #[test]
+    fn train_body_cannot_redeclare_station_or_private_slots() {
+        let bodies = [
+            "AVStr x = \"hidden\"",
+            "if true {\n    VTime x = 2\n  }",
+            "while (false) (1) {\n    List x = []\n  }",
+            "pick ([1]): x {\n    out x\n  }",
+        ];
+        for body in bodies {
+            let source = format!(
+                "station depot {{\n  write AVInt x = 1\n}}\nthread courier {{\n  start depot\n  {body}\n}}"
+            );
+            let program = apl_parser::parse_program(&source).unwrap();
+            assert!(matches!(compile_thread_program(&program), Err(RuntimeError::Message(message)) if message.contains("conflicts with a train or station field")), "{body}");
+            let Statement::StationDecl(station) = &program.statements[0] else { unreachable!() };
+            let Statement::ThreadDecl(thread) = &program.statements[1] else { unreachable!() };
+            assert!(matches!(compile_train_plan(thread, &[station.clone()]), Err(RuntimeError::Message(message)) if message.contains("conflicts with a train or station field")), "{body}");
+        }
+        let source = "station depot {\n}\nthread courier {\n  AVInt cargo = 1\n  start depot\n  if true {\n    AVInt cargo = 2\n  }\n}";
+        let program = apl_parser::parse_program(source).unwrap();
+        assert!(matches!(compile_thread_program(&program), Err(RuntimeError::Message(message)) if message.contains("conflicts with a train or station field")));
     }
 
     #[test]

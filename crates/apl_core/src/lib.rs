@@ -686,6 +686,8 @@ pub fn validate_station_graph(statements: &[Statement]) -> Result<(), CheckError
                 return Err(CheckError::InvalidOperation(format!("private field `{name}` conflicts with a station field")));
             }
         }
+        let reserved = field_owners.keys().copied().chain(private_names.iter().copied()).collect();
+        validate_thread_body_declarations(thread, &reserved)?;
         let flow = validate_thread_routes(
             &thread.body,
             HashSet::from([thread.start.clone()]),
@@ -697,6 +699,53 @@ pub fn validate_station_graph(statements: &[Statement]) -> Result<(), CheckError
         }
     }
     Ok(())
+}
+
+/// Train work shares runtime slots with its private fields and the occupied station.
+/// A local declaration with either name would replace that slot instead of shadowing it.
+pub fn validate_thread_body_declarations(
+    thread: &ThreadDecl,
+    reserved: &HashSet<&str>,
+) -> Result<(), CheckError> {
+    fn walk(body: &[Statement], thread: &str, reserved: &HashSet<&str>) -> Result<(), CheckError> {
+        for statement in body {
+            let declared = match statement {
+                Statement::VariableDecl(decl) => Some(decl.name.as_str()),
+                Statement::ListDecl(decl) => Some(decl.name.as_str()),
+                Statement::DictDecl(decl) => Some(decl.name.as_str()),
+                Statement::VTimeDecl(decl) => Some(decl.name.as_str()),
+                Statement::Pick(pick) => Some(pick.item_name.as_str()),
+                _ => None,
+            };
+            if let Some(name) = declared {
+                if reserved.contains(name) {
+                    return Err(CheckError::InvalidOperation(format!(
+                        "declaration `{name}` in thread `{thread}` conflicts with a train or station field"
+                    )));
+                }
+            }
+            match statement {
+                Statement::If(branches) => {
+                    walk(&branches.body, thread, reserved)?;
+                    for branch in &branches.else_if_branches { walk(&branch.body, thread, reserved)?; }
+                    if let Some(body) = &branches.else_body { walk(body, thread, reserved)?; }
+                }
+                Statement::While(loop_body) => {
+                    walk(&loop_body.body, thread, reserved)?;
+                    if let Some(body) = &loop_body.limit_body { walk(body, thread, reserved)?; }
+                    if let Some(body) = &loop_body.else_body { walk(body, thread, reserved)?; }
+                }
+                Statement::Match(branches) => {
+                    for case in &branches.cases { walk(&case.body, thread, reserved)?; }
+                    if let Some(body) = &branches.default_body { walk(body, thread, reserved)?; }
+                }
+                Statement::Pick(pick) => walk(&pick.body, thread, reserved)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    walk(&thread.body, &thread.name, reserved)
 }
 
 #[derive(Default)]

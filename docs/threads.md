@@ -194,7 +194,9 @@ transfer out of or into the slot.
 
 Neither declaration creates a second copy of the field in a train. A station
 field cannot be addressed from the program's ordinary global scope or through
-another station.
+another station. A local declaration in a train body, including a `pick`
+item name, cannot reuse any station field name or private train field name;
+the checker rejects the program before execution.
 
 A train field is a private slot with its own declared type, initial value, and
 protection contract. Each spawned instance initializes its own set of these
