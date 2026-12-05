@@ -313,14 +313,18 @@ The current standalone runtime exposes provisional calls:
 
 ```apl
 threads::clear(cargo)          # explicitly empty a slot; [] is occupied
+threads::copy(cargo, message)  # scalar station field -> private cargo; source unchanged
 threads::take(cargo, message)  # station message -> private cargo
 go sink
 threads::put(cargo, received) # private cargo -> station received
 ```
 
-See [`threads_cargo.apl`](../examples/threads_cargo.apl) for a runnable example.
-`read`, `copy`, and `snapshot` still describe planned operations; the final
-library syntax remains open. After a take, the source slot is empty.
+See [`threads_cargo.apl`](../examples/threads_cargo.apl) and
+[`threads_copy.apl`](../examples/threads_copy.apl) for runnable examples.
+`copy` accepts a scalar source from a `read` or `write` station field and an
+empty, typed private destination. It checks type and secrecy before copying.
+Lists retain their move-only contract; `snapshot` and the final library syntax
+remain open. After a take, the source slot is empty.
 After a put, the train no longer owns the transferred value. Silent shared
 mutable aliases are forbidden.
 

@@ -249,6 +249,31 @@ impl Drop for TestProject {
     }
 }
 
+#[test]
+#[cfg(all(target_arch = "x86_64", any(target_os = "windows", target_os = "linux")))]
+fn thread_compile_uses_declared_relative_output_with_cargo_target_override() {
+    let project = TestProject::new();
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/threads_copy.apl");
+    let external_target = project.path("external_cargo_target");
+    let compiled = apl()
+        .arg("compile")
+        .arg(&source)
+        .arg("thread_package")
+        .current_dir(&project.root)
+        .env("CARGO_TARGET_DIR", &external_target)
+        .output()
+        .unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let executable = project.path("thread_package")
+        .join("target/debug")
+        .join(format!("threads_copy_compiled{}", std::env::consts::EXE_SUFFIX));
+    assert!(executable.is_file(), "{}", executable.display());
+    let output = Command::new(executable).output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "hellohello");
+}
+
 fn apl() -> Command {
     Command::new(env!("CARGO_BIN_EXE_apl"))
 }

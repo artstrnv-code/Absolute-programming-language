@@ -1314,7 +1314,7 @@ fn train_read_only_call(expression: &Expression, read_only: &BTreeSet<&str>) -> 
             let mutating_positions: &[usize] = match name.as_str() {
                 "std::add" | "std::set" | "std::pop" | "std::del"
                 | "std::keypl" | "std::reserve" | "std::lock" | "std::unlock"
-                | "threads::clear" => &[0],
+                | "threads::clear" | "threads::copy" => &[0],
                 "threads::take" | "threads::put" => &[0, 1],
                 _ => &[],
             };
@@ -3356,6 +3356,13 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 self.train_move_slot(source, destination, name == "threads.take")?;
                 Ok(RuntimeValue::none(ProtectionLevel::Av))
             }
+            "threads.copy" => {
+                let [ExpressionForm::Variable(destination), ExpressionForm::Variable(source)] = arg_forms else {
+                    return Err(RuntimeError::Message("threads::copy expects two named slots".to_owned()));
+                };
+                self.train_copy_slot(source, destination)?;
+                Ok(RuntimeValue::none(ProtectionLevel::Av))
+            }
             "windows_available" => Ok(RuntimeValue::new(
                 RuntimeData::Bool(self.windows.available()),
                 ProtectionLevel::Av,
@@ -5383,6 +5390,36 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
         Ok(())
     }
 
+    fn train_copy_slot(&mut self, source: &str, destination: &str) -> Result<(), RuntimeError> {
+        let context = self.train_context.as_ref().ok_or_else(||
+            RuntimeError::Message("threads::copy requires an admitted train".to_owned()))?;
+        if !context.station_fields.contains(source) || context.station_fields.contains(destination) {
+            return Err(RuntimeError::Message("threads::copy requires a station source and private destination".to_owned()));
+        }
+        let value = self.train_field_value(source)?;
+        if matches!(value.data, RuntimeData::None) {
+            return Err(RuntimeError::Message(format!("source slot `{source}` is empty")));
+        }
+        if !matches!(value.data, RuntimeData::Int(_) | RuntimeData::Float(_) | RuntimeData::Bool(_)
+            | RuntimeData::Str(_) | RuntimeData::Bytes(_)) {
+            return Err(RuntimeError::Message("threads::copy supports only scalar values".to_owned()));
+        }
+        let slot = self.absolute.get(destination).ok_or_else(||
+            RuntimeError::Message(format!("unknown private scalar slot `{destination}`")))?;
+        if !matches!(slot.current.data, RuntimeData::None) {
+            return Err(RuntimeError::Message(format!("destination slot `{destination}` is occupied")));
+        }
+        if !value.matches_type(slot.value_type) {
+            return Err(RuntimeError::Message(format!("destination slot `{destination}` has the wrong type")));
+        }
+        let protection = variable_kind_protection(slot.kind);
+        if value.effective_protection() > protection {
+            return Err(RuntimeError::Message(format!("refusing to downgrade protection of `{destination}`")));
+        }
+        self.train_replace_slot(destination, value.with_protection(protection));
+        Ok(())
+    }
+
     fn train_move_slot(&mut self, source: &str, destination: &str, source_is_station_expected: bool) -> Result<(), RuntimeError> {
         let context = self.train_context.as_ref().ok_or_else(||
             RuntimeError::Message("threads transfer requires an admitted train".to_owned()))?;
@@ -6216,6 +6253,23 @@ mod tests {
         let baggage = session.engine.recover_cancelled_baggage(train).unwrap().unwrap();
         let RuntimeData::List(cargo) = &baggage.runtime.lists["cargo"].data else { unreachable!() };
         assert_eq!(cargo[0].data, RuntimeData::Int(1));
+    }
+
+    #[test]
+    fn apl_train_copies_read_only_scalar_without_consuming_station_field() {
+        let program = apl_parser::parse_program(
+            "station inbox {\n  read AVStr message = \"hello\"\n}\nthread reader {\n  AVStr cargo = NONE\n  start inbox\n  threads::copy(cargo, message)\n  out cargo\n  out message\n}"
+        ).unwrap();
+        assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "hellohello");
+    }
+
+    #[test]
+    fn apl_train_copy_preserves_secrecy_contract() {
+        let program = apl_parser::parse_program(
+            "station inbox {\n  read ASVStr message = \"hidden\"\n}\nthread reader {\n  AVStr cargo = NONE\n  start inbox\n  threads::copy(cargo, message)\n}"
+        ).unwrap();
+        assert!(matches!(run_thread_program(&program, vec![], 1), Err(RuntimeError::Message(message))
+            if message.contains("refusing to downgrade protection")));
     }
 
     #[test]

@@ -957,7 +957,7 @@ fn compile_generated_package_with_profile(
     let status = command
         .arg("--manifest-path")
         .arg(&manifest_path)
-        .env("CARGO_TARGET_DIR", package_dir.join("target"))
+        .env("CARGO_TARGET_DIR", manifest_path.parent().expect("manifest has a parent").join("target"))
         .current_dir(package_dir)
         .status()
         .unwrap_or_else(|error| {
