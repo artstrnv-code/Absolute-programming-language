@@ -202,6 +202,7 @@ pub struct CompiledTrainPlan {
     pub start: String,
     fields: BlockId,
     segments: Vec<CompiledTrainSegment>,
+    resumable_body: Option<BlockId>,
     blocks: Vec<CompiledBlock>,
     code: Vec<StatementOp>,
     functions: HashMap<String, CompiledFunction>,
@@ -228,6 +229,24 @@ struct TrainExecutionContext {
 struct TrainBaggage {
     runtime: Runtime<'static, 'static>,
     segment: usize,
+    frames: Vec<TrainFrame>,
+}
+
+struct TrainFrame {
+    block: BlockFrame,
+    kind: TrainFrameKind,
+}
+
+enum TrainFrameKind {
+    Root,
+    Scoped,
+    Loop { continue_pc: usize, break_pc: usize },
+    Pick { items: Vec<RuntimeValue>, next: usize, item_name: String, body: BlockId },
+}
+
+enum TrainProgress {
+    Move(String, Option<CompiledExpression>),
+    Finish,
 }
 
 /// Owns the private state of a cancelled train until the host moves its cargo
@@ -525,7 +544,10 @@ fn initialize_train_baggage(
         return Err(RuntimeError::Message("thread fields cannot terminate execution".to_owned()));
     }
     runtime.promote_declared_lists();
-    Ok(TrainBaggage { runtime, segment: 0 })
+    let frames = plan.resumable_body.map(|body| vec![TrainFrame {
+        block: train_block_frame(&plan.blocks, body), kind: TrainFrameKind::Root,
+    }]).unwrap_or_default();
+    Ok(TrainBaggage { runtime, segment: 0, frames })
 }
 
 fn train_continuation(
@@ -537,22 +559,30 @@ fn train_continuation(
 ) -> TrainContinuation<TrainStationStorage, TrainBaggage> {
     let program = plan.shared_program();
     Box::new(move |baggage, station| {
-        let segment = &plan.segments[baggage.segment];
-        let mut step = match execute_train_segment(&mut baggage.runtime, station, segment.body) {
-            Ok(Flow::None) => {
-                if let Some((destination, guard)) = &segment.transition {
-                    baggage.segment += 1;
-                    let destination = route_ids[destination];
-                    let guard = guard.as_ref().map(|expression| {
-                        train_guard(Arc::clone(&program), expression.clone())
-                    });
-                    TrainStep::Move { destination, guard }
-                } else {
-                    TrainStep::Finish
+        let progress = if plan.resumable_body.is_some() {
+            execute_resumable_train(&mut baggage.runtime, &mut baggage.frames, station)
+        } else {
+            let segment = &plan.segments[baggage.segment];
+            execute_train_segment(&mut baggage.runtime, station, segment.body).and_then(|flow| match flow {
+                Flow::None => {
+                    if let Some((destination, guard)) = &segment.transition {
+                        baggage.segment += 1;
+                        Ok(TrainProgress::Move(destination.clone(), guard.clone()))
+                    } else {
+                        Ok(TrainProgress::Finish)
+                    }
                 }
+                Flow::Stop => Ok(TrainProgress::Finish),
+                _ => Err(RuntimeError::Message("thread body has invalid control flow".to_owned())),
+            })
+        };
+        let mut step = match progress {
+            Ok(TrainProgress::Move(destination, guard)) => {
+                let destination = route_ids[&destination];
+                let guard = guard.map(|expression| train_guard(Arc::clone(&program), expression));
+                TrainStep::Move { destination, guard }
             }
-            Ok(Flow::Stop) => TrainStep::Finish,
-            Ok(_) => TrainStep::Fail("thread body has invalid control flow".to_owned()),
+            Ok(TrainProgress::Finish) => TrainStep::Finish,
             Err(error) => TrainStep::Fail(format!("{error:?}")),
         };
         if matches!(step, TrainStep::Fail(_)) {
@@ -899,6 +929,7 @@ enum StatementOp {
         code: CompiledExpression,
     },
     Return(CompiledExpression),
+    TrainGo { destination: String, guard: Option<CompiledExpression> },
     Jump {
         target_pc: usize,
     },
@@ -1132,6 +1163,16 @@ fn compile_train_plan_with_functions(
         }
     }
     let fields = compiler.compile_block(&thread.fields, &[])?;
+    if thread.body.iter().any(|statement| !matches!(statement, Statement::Go { .. }) && train_contains_go(statement)) {
+        train_validate_resumable_body(thread, stations)?;
+        compiler.allow_train_go = true;
+        let body = compiler.compile_block(&thread.body, &[])?;
+        return Ok(CompiledTrainPlan {
+            name: thread.name.clone(), start: thread.start.clone(), fields,
+            segments: Vec::new(), resumable_body: Some(body),
+            blocks: compiler.blocks, code: compiler.code, functions,
+        });
+    }
     let mut current = thread.start.clone();
     let private_names: BTreeSet<&str> = thread.fields.iter().filter_map(train_decl_name).collect();
     let mut pending = Vec::new();
@@ -1194,10 +1235,216 @@ fn compile_train_plan_with_functions(
         start: thread.start.clone(),
         fields,
         segments,
+        resumable_body: None,
         blocks: compiler.blocks,
         code: compiler.code,
         functions,
     })
+}
+
+fn train_contains_go(statement: &Statement) -> bool {
+    match statement {
+        Statement::Go { .. } => true,
+        Statement::If(branches) => branches.body.iter().any(train_contains_go)
+            || branches.else_if_branches.iter().any(|branch| branch.body.iter().any(train_contains_go))
+            || branches.else_body.as_ref().is_some_and(|body| body.iter().any(train_contains_go)),
+        Statement::While(loop_body) => loop_body.body.iter().any(train_contains_go)
+            || loop_body.limit_body.as_ref().is_some_and(|body| body.iter().any(train_contains_go))
+            || loop_body.else_body.as_ref().is_some_and(|body| body.iter().any(train_contains_go)),
+        Statement::Match(branches) => branches.cases.iter().any(|case| case.body.iter().any(train_contains_go))
+            || branches.default_body.as_ref().is_some_and(|body| body.iter().any(train_contains_go)),
+        Statement::Pick(pick) => pick.body.iter().any(train_contains_go),
+        _ => false,
+    }
+}
+
+#[derive(Default)]
+struct TrainRouteFlow {
+    next: BTreeSet<String>,
+    breaks: BTreeSet<String>,
+    continues: BTreeSet<String>,
+}
+
+impl TrainRouteFlow {
+    fn merge(&mut self, other: Self) {
+        self.next.extend(other.next);
+        self.breaks.extend(other.breaks);
+        self.continues.extend(other.continues);
+    }
+}
+
+fn train_validate_resumable_body(thread: &ThreadDecl, stations: &[StationDecl]) -> Result<(), RuntimeError> {
+    let private = thread.fields.iter().filter_map(train_decl_name).collect::<BTreeSet<_>>();
+    let initial = BTreeSet::from([thread.start.clone()]);
+    let flow = train_route_block(&thread.body, initial, thread, stations, &private)?;
+    if !flow.breaks.is_empty() || !flow.continues.is_empty() {
+        return Err(RuntimeError::Message("break/continue outside train loop".to_owned()));
+    }
+    Ok(())
+}
+
+fn train_check_at_stations(
+    statement: &Statement,
+    current: &BTreeSet<String>,
+    stations: &[StationDecl],
+    private: &BTreeSet<&str>,
+) -> Result<(), RuntimeError> {
+    for station in current {
+        train_check_read_only(std::slice::from_ref(statement), station, stations)?;
+        train_check_slot_calls(std::slice::from_ref(statement), station, private, stations)?;
+    }
+    Ok(())
+}
+
+fn train_route_block(
+    body: &[Statement],
+    mut current: BTreeSet<String>,
+    thread: &ThreadDecl,
+    stations: &[StationDecl],
+    private: &BTreeSet<&str>,
+) -> Result<TrainRouteFlow, RuntimeError> {
+    let mut flow = TrainRouteFlow::default();
+    for statement in body {
+        if current.is_empty() { break; }
+        let next = train_route_statement(statement, current, thread, stations, private)?;
+        current = next.next;
+        flow.breaks.extend(next.breaks);
+        flow.continues.extend(next.continues);
+    }
+    flow.next = current;
+    Ok(flow)
+}
+
+fn train_route_statement(
+    statement: &Statement,
+    current: BTreeSet<String>,
+    thread: &ThreadDecl,
+    stations: &[StationDecl],
+    private: &BTreeSet<&str>,
+) -> Result<TrainRouteFlow, RuntimeError> {
+    match statement {
+        Statement::Go { destination, guard } => {
+            let destination_station = stations.iter().find(|station| station.name == *destination)
+                .ok_or_else(|| RuntimeError::Message(format!("unknown station `{destination}`")))?;
+            for from in &current {
+                let station = stations.iter().find(|station| station.name == *from)
+                    .expect("current station exists");
+                if !station.links.contains(destination) {
+                    return Err(RuntimeError::Message(format!(
+                        "thread `{}` cannot go from `{from}` to `{destination}`", thread.name
+                    )));
+                }
+            }
+            if let Some(guard) = guard {
+                if !train_guard_is_pure(guard) {
+                    return Err(RuntimeError::Message("go when guard must be a pure expression over train and destination fields".to_owned()));
+                }
+                let mut allowed = private.clone();
+                allowed.extend(destination_station.fields.iter().filter_map(|field| train_decl_name(&field.declaration)));
+                if !train_guard_names_allowed(guard, &allowed) {
+                    return Err(RuntimeError::Message(format!("go when may read only private fields and fields of destination `{destination}`")));
+                }
+                let protected = thread.fields.iter().chain(destination_station.fields.iter().map(|field| field.declaration.as_ref()))
+                    .filter_map(|declaration| match declaration {
+                        Statement::VariableDecl(decl) if decl.kind != VariableKind::Av => Some(decl.name.as_str()),
+                        _ => None,
+                    }).collect::<BTreeSet<_>>();
+                if train_guard_reads_any(guard, &protected) {
+                    return Err(RuntimeError::Message("go when cannot depend on ASV or SASV fields".to_owned()));
+                }
+            }
+            Ok(TrainRouteFlow { next: BTreeSet::from([destination.clone()]), ..Default::default() })
+        }
+        Statement::If(branches) => {
+            train_check_at_stations(&Statement::Expression(branches.condition.clone()), &current, stations, private)?;
+            let mut flow = train_route_block(&branches.body, current.clone(), thread, stations, private)?;
+            for branch in &branches.else_if_branches {
+                train_check_at_stations(&Statement::Expression(branch.condition.clone()), &current, stations, private)?;
+                flow.merge(train_route_block(&branch.body, current.clone(), thread, stations, private)?);
+            }
+            if let Some(body) = &branches.else_body {
+                flow.merge(train_route_block(body, current, thread, stations, private)?);
+            } else {
+                flow.next.extend(current);
+            }
+            Ok(flow)
+        }
+        Statement::While(loop_body) => {
+            let mut head = current.clone();
+            let mut breaks = BTreeSet::new();
+            loop {
+                train_check_at_stations(&Statement::Expression(loop_body.condition.clone()), &head, stations, private)?;
+                train_check_at_stations(&Statement::Expression(loop_body.limit.clone()), &head, stations, private)?;
+                let body_flow = train_route_block(&loop_body.body, head.clone(), thread, stations, private)?;
+                breaks.extend(body_flow.breaks);
+                let mut next_head = current.clone();
+                next_head.extend(body_flow.next);
+                next_head.extend(body_flow.continues);
+                if next_head == head { break; }
+                head = next_head;
+            }
+            let mut flow = TrainRouteFlow { next: head.clone(), ..Default::default() };
+            flow.next.extend(breaks);
+            if let Some(body) = &loop_body.limit_body {
+                flow.merge(train_route_block(body, head, thread, stations, private)?);
+            }
+            if let Some(body) = &loop_body.else_body {
+                flow.merge(train_route_block(body, current, thread, stations, private)?);
+            }
+            Ok(flow)
+        }
+        Statement::Match(branches) => {
+            train_check_at_stations(&Statement::Expression(branches.value.clone()), &current, stations, private)?;
+            let mut flow = TrainRouteFlow::default();
+            for case in &branches.cases {
+                for pattern in &case.patterns {
+                    match pattern {
+                        apl_core::MatchPattern::Value(value) =>
+                            train_check_at_stations(&Statement::Expression(value.clone()), &current, stations, private)?,
+                        apl_core::MatchPattern::InclusiveRange { start, end } => {
+                            train_check_at_stations(&Statement::Expression(start.clone()), &current, stations, private)?;
+                            train_check_at_stations(&Statement::Expression(end.clone()), &current, stations, private)?;
+                        }
+                    }
+                }
+                flow.merge(train_route_block(&case.body, current.clone(), thread, stations, private)?);
+            }
+            if let Some(body) = &branches.default_body {
+                flow.merge(train_route_block(body, current, thread, stations, private)?);
+            } else {
+                flow.next.extend(current);
+            }
+            Ok(flow)
+        }
+        Statement::Pick(pick) => {
+            train_check_at_stations(&Statement::Expression(pick.value.clone()), &current, stations, private)?;
+            let mut head = current.clone();
+            let mut breaks = BTreeSet::new();
+            loop {
+                let body_flow = train_route_block(&pick.body, head.clone(), thread, stations, private)?;
+                breaks.extend(body_flow.breaks);
+                let mut next_head = current.clone();
+                next_head.extend(body_flow.next);
+                next_head.extend(body_flow.continues);
+                if next_head == head { break; }
+                head = next_head;
+            }
+            let mut flow = TrainRouteFlow { next: head, ..Default::default() };
+            flow.next.extend(breaks);
+            Ok(flow)
+        }
+        _ => {
+            train_check_at_stations(statement, &current, stations, private)?;
+            let mut flow = TrainRouteFlow::default();
+            match statement {
+                Statement::Stop(_) | Statement::Fail(_) | Statement::ErrorReturn { .. } | Statement::Return(_) => {}
+                Statement::Break => flow.breaks = current,
+                Statement::Continue => flow.continues = current,
+                _ => flow.next = current,
+            }
+            Ok(flow)
+        }
+    }
 }
 
 fn train_check_read_only(body: &[Statement], station_name: &str, stations: &[StationDecl]) -> Result<(), RuntimeError> {
@@ -1486,11 +1733,147 @@ impl CompiledTrainPlan {
     }
 }
 
+fn train_block_frame(blocks: &[CompiledBlock], block_id: BlockId) -> BlockFrame {
+    BlockFrame {
+        block_id,
+        pc: blocks[block_id].start,
+        loop_iterations: HashMap::new(),
+        loop_limits: HashMap::new(),
+    }
+}
+
+fn execute_resumable_train(
+    runtime: &mut Runtime<'_, '_>,
+    frames: &mut Vec<TrainFrame>,
+    station: &mut TrainStationStorage,
+) -> Result<TrainProgress, RuntimeError> {
+    execute_train_at_station(runtime, station, |runtime| {
+        loop {
+            let next = {
+                let frame = frames.last_mut().ok_or_else(|| RuntimeError::Message("train lost its continuation".to_owned()))?;
+                runtime.next_statement_op(&mut frame.block)?
+            };
+            let Some((_, op)) = next else {
+                if matches!(frames.last().unwrap().kind, TrainFrameKind::Pick { .. }) {
+                    if train_advance_pick(runtime, frames.last_mut().unwrap()) { continue; }
+                }
+                let frame = frames.pop().expect("active train has a frame");
+                match frame.kind {
+                    TrainFrameKind::Root => return Ok(TrainProgress::Finish),
+                    TrainFrameKind::Scoped | TrainFrameKind::Loop { .. } => { runtime.scopes.pop(); }
+                    TrainFrameKind::Pick { .. } => {}
+                }
+                continue;
+            };
+            match op {
+                StatementOp::TrainGo { destination, guard } => return Ok(TrainProgress::Move(destination, guard)),
+                StatementOp::ExecScopedBlock(body) => {
+                    let block = runtime.program.as_ref().expect("train has program").blocks.as_slice();
+                    frames.push(TrainFrame { block: train_block_frame(block, body), kind: TrainFrameKind::Scoped });
+                    runtime.scopes.push(HashMap::new());
+                }
+                StatementOp::ExecLoopBody { body, continue_pc, break_pc } => {
+                    let block = runtime.program.as_ref().expect("train has program").blocks.as_slice();
+                    frames.push(TrainFrame {
+                        block: train_block_frame(block, body),
+                        kind: TrainFrameKind::Loop { continue_pc, break_pc },
+                    });
+                    runtime.scopes.push(HashMap::new());
+                }
+                StatementOp::Pick { value, item_name, body } => {
+                    let value = runtime.eval_expression(&value)?;
+                    let items = runtime.pick_items(value)?;
+                    if !items.is_empty() {
+                        let block = runtime.program.as_ref().expect("train has program").blocks.as_slice();
+                        frames.push(TrainFrame {
+                            block: train_block_frame(block, body),
+                            kind: TrainFrameKind::Pick { items, next: 1, item_name: item_name.clone(), body },
+                        });
+                        runtime.scopes.push(HashMap::new());
+                        let item = match &frames.last().unwrap().kind {
+                            TrainFrameKind::Pick { items, .. } => items[0].clone(),
+                            _ => unreachable!(),
+                        };
+                        runtime.declare_vtime(item_name, item);
+                    }
+                }
+                StatementOp::Match { value, cases, default_body } => {
+                    if let Some(body) = runtime.select_match_body(&value, &cases, default_body)? {
+                        let block = runtime.program.as_ref().expect("train has program").blocks.as_slice();
+                        frames.push(TrainFrame { block: train_block_frame(block, body), kind: TrainFrameKind::Scoped });
+                        runtime.scopes.push(HashMap::new());
+                    }
+                }
+                op => {
+                    let flow = runtime.exec_statement_op(&mut frames.last_mut().unwrap().block, &op)?;
+                    match flow {
+                        Flow::None => {}
+                        Flow::Stop => return Ok(TrainProgress::Finish),
+                        Flow::Return(_) => return Err(RuntimeError::Message("thread body cannot return a value".to_owned())),
+                        Flow::Break | Flow::Continue => {
+                            let is_break = matches!(flow, Flow::Break);
+                            loop {
+                                let frame = frames.pop().ok_or_else(|| RuntimeError::Message("break/continue outside loop".to_owned()))?;
+                                match frame.kind {
+                                    TrainFrameKind::Root => return Err(RuntimeError::Message("break/continue outside loop".to_owned())),
+                                    TrainFrameKind::Scoped => { runtime.scopes.pop(); }
+                                    TrainFrameKind::Loop { continue_pc, break_pc } => {
+                                        runtime.scopes.pop();
+                                        let parent = &mut frames.last_mut().expect("loop has parent").block;
+                                        if is_break {
+                                            parent.loop_iterations.remove(&continue_pc);
+                                            parent.loop_limits.remove(&continue_pc);
+                                            parent.pc = break_pc;
+                                        } else {
+                                            parent.pc = continue_pc;
+                                        }
+                                        break;
+                                    }
+                                    TrainFrameKind::Pick { .. } => {
+                                        if is_break {
+                                            runtime.scopes.pop();
+                                        } else {
+                                            frames.push(frame);
+                                            if train_advance_pick(runtime, frames.last_mut().unwrap()) { break; }
+                                            frames.pop();
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn train_advance_pick(runtime: &mut Runtime<'_, '_>, frame: &mut TrainFrame) -> bool {
+    let TrainFrameKind::Pick { items, next, item_name, body } = &mut frame.kind else { unreachable!() };
+    runtime.scopes.pop();
+    if *next >= items.len() { return false; }
+    let block = runtime.program.as_ref().expect("train has program").blocks.as_slice();
+    frame.block = train_block_frame(block, *body);
+    runtime.scopes.push(HashMap::new());
+    runtime.declare_vtime(item_name.clone(), items[*next].clone());
+    *next += 1;
+    true
+}
+
 fn execute_train_segment(
     runtime: &mut Runtime<'_, '_>,
     station: &mut TrainStationStorage,
     body: BlockId,
 ) -> Result<Flow, RuntimeError> {
+    execute_train_at_station(runtime, station, |runtime| runtime.exec_active_block(body))
+}
+
+fn execute_train_at_station<T>(
+    runtime: &mut Runtime<'_, '_>,
+    station: &mut TrainStationStorage,
+    work: impl FnOnce(&mut Runtime<'_, '_>) -> Result<T, RuntimeError>,
+) -> Result<T, RuntimeError> {
     for name in station.absolute.keys().chain(station.lists.keys()) {
         if runtime.absolute.contains_key(name) || runtime.lists.contains_key(name) {
             return Err(RuntimeError::Message(format!(
@@ -1510,7 +1893,7 @@ fn execute_train_segment(
         station_fields: absolute_names.iter().chain(list_names.iter()).cloned().collect(),
         read_only: station.read_only.clone(),
     });
-    let result = runtime.exec_active_block(body);
+    let result = work(runtime);
     runtime.train_context = None;
     for name in absolute_names {
         station.absolute.insert(name.clone(), runtime.absolute.remove(&name).expect("station field remains declared"));
@@ -1609,6 +1992,7 @@ struct StatementCompiler {
     code: Vec<StatementOp>,
     source_locations: HashMap<Vec<usize>, DebugSourceLocation>,
     compiled_locations: Vec<Option<DebugSourceLocation>>,
+    allow_train_go: bool,
 }
 
 impl StatementCompiler {
@@ -1622,6 +2006,7 @@ impl StatementCompiler {
                 .map(|location| (location.path.clone(), location))
                 .collect(),
             compiled_locations: Vec::new(),
+            allow_train_go: false,
         }
     }
 
@@ -1755,6 +2140,9 @@ impl StatementCompiler {
             Statement::FunctionDecl(_) => return Ok(Vec::new()),
             Statement::StationDecl(_) => return Err(RuntimeError::Message("station execution is not connected to the APL runtime yet".to_owned())),
             Statement::ThreadDecl(_) => return Err(RuntimeError::Message("thread execution is not connected to the APL runtime yet".to_owned())),
+            Statement::Go { destination, guard } if self.allow_train_go => StatementOp::TrainGo {
+                destination: destination.clone(), guard: guard.as_ref().map(compile_expression),
+            },
             Statement::Go { .. } => return Err(RuntimeError::Message("nested go requires stackless control-flow lowering".to_owned())),
             Statement::Assignment(assignment) => StatementOp::Assignment(CompiledAssignment {
                 name: assignment.name.clone(),
@@ -2985,6 +3373,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 })
             }
             StatementOp::Return(expression) => Ok(Flow::Return(self.eval_expression(expression)?)),
+            StatementOp::TrainGo { .. } => Err(RuntimeError::Message("go requires a resumable train".to_owned())),
             StatementOp::Jump { target_pc } => {
                 frame.pc = *target_pc;
                 Ok(Flow::None)
@@ -3093,52 +3482,8 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 cases,
                 default_body,
             } => {
-                let value = self.eval_expression(value)?;
-                if value.effective_protection() != ProtectionLevel::Av {
-                    return Err(RuntimeError::Message("secret-dependent control flow denied".to_owned()));
-                }
-                for (patterns, body) in cases {
-                    let mut matched = false;
-                    for pattern in patterns {
-                        matched = match pattern {
-                            CompiledMatchPattern::Value(pattern) => {
-                                let pattern = self.eval_expression(pattern)?;
-                                self.runtime_bool(self.eval_binary(
-                                    value.clone(),
-                                    BinaryOperator::Equal,
-                                    pattern,
-                                )?)?
-                            }
-                            CompiledMatchPattern::InclusiveRange { start, end } => {
-                                let start = self.eval_expression(start)?;
-                                let lower = self.eval_binary(
-                                    value.clone(),
-                                    BinaryOperator::GreaterEqual,
-                                    start,
-                                )?;
-                                if !self.runtime_bool(lower)? {
-                                    false
-                                } else {
-                                    let end = self.eval_expression(end)?;
-                                    let upper = self.eval_binary(
-                                        value.clone(),
-                                        BinaryOperator::LessEqual,
-                                        end,
-                                    )?;
-                                    self.runtime_bool(upper)?
-                                }
-                            }
-                        };
-                        if matched {
-                            break;
-                        }
-                    }
-                    if matched {
-                        return self.exec_scoped_block(*body);
-                    }
-                }
-                if let Some(body) = default_body {
-                    self.exec_scoped_block(*body)
+                if let Some(body) = self.select_match_body(value, cases, *default_body)? {
+                    self.exec_scoped_block(body)
                 } else {
                     Ok(Flow::None)
                 }
@@ -3146,6 +3491,41 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             StatementOp::Break => Ok(Flow::Break),
             StatementOp::Continue => Ok(Flow::Continue),
         }
+    }
+
+    fn select_match_body(
+        &mut self,
+        expression: &CompiledExpression,
+        cases: &[(Vec<CompiledMatchPattern>, BlockId)],
+        default_body: Option<BlockId>,
+    ) -> Result<Option<BlockId>, RuntimeError> {
+        let value = self.eval_expression(expression)?;
+        if value.effective_protection() != ProtectionLevel::Av {
+            return Err(RuntimeError::Message("secret-dependent control flow denied".to_owned()));
+        }
+        for (patterns, body) in cases {
+            for pattern in patterns {
+                let matched = match pattern {
+                    CompiledMatchPattern::Value(pattern) => {
+                        let pattern = self.eval_expression(pattern)?;
+                        self.runtime_bool(self.eval_binary(value.clone(), BinaryOperator::Equal, pattern)?)?
+                    }
+                    CompiledMatchPattern::InclusiveRange { start, end } => {
+                        let start = self.eval_expression(start)?;
+                        let lower = self.eval_binary(value.clone(), BinaryOperator::GreaterEqual, start)?;
+                        if !self.runtime_bool(lower)? {
+                            false
+                        } else {
+                            let end = self.eval_expression(end)?;
+                            let upper = self.eval_binary(value.clone(), BinaryOperator::LessEqual, end)?;
+                            self.runtime_bool(upper)?
+                        }
+                    }
+                };
+                if matched { return Ok(Some(*body)); }
+            }
+        }
+        Ok(default_body)
     }
 
     fn exec_assignment(&mut self, assignment: &CompiledAssignment) -> Result<(), RuntimeError> {
@@ -6053,7 +6433,79 @@ mod tests {
             "thread courier {\n  start depot\n  if true {\n    go inbox\n  }\n}"
         ).unwrap();
         let Statement::ThreadDecl(nested_thread) = &nested.statements[0] else { unreachable!() };
-        assert!(matches!(compile_train_plan(nested_thread, &stations), Err(RuntimeError::Message(message)) if message.contains("nested go")));
+        assert!(compile_train_plan(nested_thread, &stations).unwrap().resumable_body.is_some());
+    }
+
+    #[test]
+    fn nested_go_preserves_branch_scope_across_park() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links inbox\n}\nstation inbox {\n}\nthread courier {\n  start depot\n  if true {\n    VTime answer = 41\n    go inbox\n    out answer + 1\n  }\n}"
+        ).unwrap();
+        assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "42");
+    }
+
+    #[test]
+    fn nested_go_guard_parks_without_worker_and_resumes_local_scope() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links inbox\n}\nstation inbox {\n  write AVBool ready = false\n}\nthread courier {\n  start depot\n  if true {\n    VTime answer = 41\n    go inbox when ready == true\n    out answer + 1\n  }\n}"
+        ).unwrap();
+        let (stations, mut plans) = compile_thread_program(&program).unwrap();
+        let mut session = TrainSession::new(plans.remove(0), &stations, vec![]).unwrap();
+        assert_eq!(session.run_workers(1).unwrap(), PoolRun::Parked);
+        assert_eq!(session.parked_trains(), vec![("courier".to_owned(), "inbox".to_owned())]);
+        session.set_station_field("inbox", "ready", AstValue::Bool(true)).unwrap();
+        assert_eq!(session.run_workers(1).unwrap(), PoolRun::Completed);
+        assert_eq!(session.take_output().unwrap().unwrap().stdout, "42");
+    }
+
+    #[test]
+    fn nested_go_in_loop_resumes_after_each_station_change() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links inbox, depot\n}\nstation inbox {\n  links depot, inbox\n}\nthread courier {\n  AVInt passes = 0\n  start depot\n  while (passes < 2) (3) {\n    passes += 1\n    if passes == 1 {\n      go inbox\n      out \"I\"\n    } else {\n      go depot\n      out \"D\"\n    }\n  }\n  out passes\n}"
+        ).unwrap();
+        assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "ID2");
+    }
+
+    #[test]
+    fn nested_branch_move_can_continue_with_top_level_move() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links inbox\n}\nstation inbox {\n  links done\n}\nstation done {\n}\nthread courier {\n  start depot\n  if true {\n    go inbox\n  } else {\n    go inbox\n  }\n  go done\n  out \"ok\"\n}"
+        ).unwrap();
+        assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "ok");
+    }
+
+    #[test]
+    fn nested_go_cannot_read_departed_station_field() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  read AVInt source = 1\n  links inbox\n}\nstation inbox {\n}\nthread courier {\n  start depot\n  if true {\n    go inbox\n    out source\n  }\n}"
+        ).unwrap();
+        assert!(matches!(compile_thread_program(&program), Err(RuntimeError::Message(message))
+            if message.contains("unavailable outside its owning station")));
+    }
+
+    #[test]
+    fn nested_go_rejects_invalid_branch_route_before_execution() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links inbox\n}\nstation inbox {\n}\nthread courier {\n  start depot\n  if true {\n    go inbox\n    go depot\n  }\n}"
+        ).unwrap();
+        assert!(matches!(compile_thread_program(&program), Err(RuntimeError::Message(message))
+            if message.contains("cannot go from `inbox` to `depot`")));
+    }
+
+    #[test]
+    fn nested_go_in_match_resumes_selected_case_scope() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links inbox\n}\nstation inbox {\n}\nthread courier {\n  start depot\n  match 1 {\n    case 1 {\n      VTime value = 41\n      go inbox\n      out value + 1\n    }\n    case default {\n      go inbox\n      out 0\n    }\n  }\n}"
+        ).unwrap();
+        assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "42");
+    }
+
+    #[test]
+    fn nested_go_in_pick_keeps_item_and_handles_continue_break() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links depot\n}\nthread courier {\n  start depot\n  pick ([1, 2, 3]): item {\n    go depot\n    if item == 1 {\n      continue\n    }\n    out item\n    break\n  }\n  out \"X\"\n}"
+        ).unwrap();
+        assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "2X");
     }
 
     #[test]

@@ -686,17 +686,127 @@ pub fn validate_station_graph(statements: &[Statement]) -> Result<(), CheckError
                 return Err(CheckError::InvalidOperation(format!("private field `{name}` conflicts with a station field")));
             }
         }
-        let mut current = thread.start.as_str();
-        for step in &thread.body {
-            if let Statement::Go { destination, .. } = step {
-                if !station_links[current].contains(&destination) {
-                    return Err(CheckError::InvalidOperation(format!("thread `{}` cannot go from `{current}` to `{destination}`", thread.name)));
-                }
-                current = destination;
-            }
+        let flow = validate_thread_routes(
+            &thread.body,
+            HashSet::from([thread.start.clone()]),
+            &thread.name,
+            &station_links,
+        )?;
+        if !flow.breaks.is_empty() || !flow.continues.is_empty() {
+            return Err(CheckError::InvalidOperation("break/continue outside thread loop".to_owned()));
         }
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct ThreadRoutes {
+    next: HashSet<String>,
+    breaks: HashSet<String>,
+    continues: HashSet<String>,
+}
+
+impl ThreadRoutes {
+    fn merge(&mut self, other: Self) {
+        self.next.extend(other.next);
+        self.breaks.extend(other.breaks);
+        self.continues.extend(other.continues);
+    }
+}
+
+fn validate_thread_routes(
+    body: &[Statement],
+    mut current: HashSet<String>,
+    thread: &str,
+    links: &HashMap<&str, &[String]>,
+) -> Result<ThreadRoutes, CheckError> {
+    let mut flow = ThreadRoutes::default();
+    for statement in body {
+        if current.is_empty() { break; }
+        let next = match statement {
+            Statement::Go { destination, .. } => {
+                for from in &current {
+                    if !links[from.as_str()].contains(destination) {
+                        return Err(CheckError::InvalidOperation(format!(
+                            "thread `{thread}` cannot go from `{from}` to `{destination}`"
+                        )));
+                    }
+                }
+                ThreadRoutes { next: HashSet::from([destination.clone()]), ..Default::default() }
+            }
+            Statement::If(branches) => {
+                let mut routes = validate_thread_routes(&branches.body, current.clone(), thread, links)?;
+                for branch in &branches.else_if_branches {
+                    routes.merge(validate_thread_routes(&branch.body, current.clone(), thread, links)?);
+                }
+                if let Some(body) = &branches.else_body {
+                    routes.merge(validate_thread_routes(body, current.clone(), thread, links)?);
+                } else {
+                    routes.next.extend(current.clone());
+                }
+                routes
+            }
+            Statement::While(loop_body) => {
+                let mut head = current.clone();
+                let mut breaks = HashSet::new();
+                loop {
+                    let body_routes = validate_thread_routes(&loop_body.body, head.clone(), thread, links)?;
+                    breaks.extend(body_routes.breaks);
+                    let mut next_head = current.clone();
+                    next_head.extend(body_routes.next);
+                    next_head.extend(body_routes.continues);
+                    if next_head == head { break; }
+                    head = next_head;
+                }
+                let mut routes = ThreadRoutes { next: head.clone(), ..Default::default() };
+                routes.next.extend(breaks);
+                if let Some(body) = &loop_body.limit_body {
+                    routes.merge(validate_thread_routes(body, head, thread, links)?);
+                }
+                if let Some(body) = &loop_body.else_body {
+                    routes.merge(validate_thread_routes(body, current.clone(), thread, links)?);
+                }
+                routes
+            }
+            Statement::Match(branches) => {
+                let mut routes = ThreadRoutes::default();
+                for case in &branches.cases {
+                    routes.merge(validate_thread_routes(&case.body, current.clone(), thread, links)?);
+                }
+                if let Some(body) = &branches.default_body {
+                    routes.merge(validate_thread_routes(body, current.clone(), thread, links)?);
+                } else {
+                    routes.next.extend(current.clone());
+                }
+                routes
+            }
+            Statement::Pick(pick) => {
+                let mut head = current.clone();
+                let mut breaks = HashSet::new();
+                loop {
+                    let body_routes = validate_thread_routes(&pick.body, head.clone(), thread, links)?;
+                    breaks.extend(body_routes.breaks);
+                    let mut next_head = current.clone();
+                    next_head.extend(body_routes.next);
+                    next_head.extend(body_routes.continues);
+                    if next_head == head { break; }
+                    head = next_head;
+                }
+                let mut routes = ThreadRoutes { next: head, ..Default::default() };
+                routes.next.extend(breaks);
+                routes
+            }
+            Statement::Stop(_) | Statement::Fail(_) | Statement::ErrorReturn { .. } | Statement::Return(_) => ThreadRoutes::default(),
+            Statement::Break => ThreadRoutes { breaks: current.clone(), ..Default::default() },
+            Statement::Continue => ThreadRoutes { continues: current.clone(), ..Default::default() },
+            _ => ThreadRoutes { next: current.clone(), ..Default::default() },
+        };
+        current = next.next;
+        flow.breaks.extend(next.breaks);
+        flow.continues.extend(next.continues);
+    }
+    flow.next = current;
+    Ok(flow)
 }
 
 #[derive(Default)]

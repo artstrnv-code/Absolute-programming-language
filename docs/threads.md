@@ -1,7 +1,7 @@
 # Planned Threads Library
 
-Status: experimental execution. `station`, `thread`, and top-level `go` are
-parsed by both frontends. The Rust runtime now executes linear APL train bodies
+Status: experimental execution. `station`, `thread`, and `go` are
+parsed by both frontends. The Rust runtime now executes APL train bodies
 on a bounded worker pool. A false `when` parks its train without occupying a
 worker or the destination station. Another train can change that station and
 wake the parked train. `apl run`, `apl --check`, and Studio F5 accept standalone programs
@@ -22,7 +22,10 @@ input flags (`-1 value`, `-2 value`, and so on) work with both `run` and
 `run-ir` for thread programs.
 
 The standalone execution path does not yet support ordinary top-level code,
-imported libraries, `std::main`, or nested `go`. `apl build`/`compile` and Studio F7
+imported libraries, or `std::main`. `go` inside `if`, `while`, `match`, and
+`pick` now saves its active frames while parked. See
+[`threads_nested_go.apl`](../examples/threads_nested_go.apl).
+`apl build`/`compile` and Studio F7
 now compile standalone train programs into an executable that embeds APL IR
 and runs the Rust host runtime. The portable package ships the runtime source
 and vendored dependencies for offline Cargo builds. The native assembly
@@ -60,8 +63,10 @@ trains.
 A host event can update a free station through
 `Engine::with_free_station` and resume those trains; an occupied station rejects
 that update. The compiler splits a linear train body at each top-level `go`;
-the scheduler retains its VM state between segments. `go` inside an `if` or
-loop reports a lowering error until nested control flow has resumable frames.
+the scheduler retains its VM state between segments. Bodies with `go` inside
+`if`, `while`, `match`, or `pick` use saved block frames, including local `VTime`
+scopes, loop counters, and the current picked item. The route checker validates every possible branch and loop station;
+it may require explicit links for paths it cannot prove unreachable.
 The scheduler can now create a child train from a running continuation. A
 guarded child parks without keeping the parent or a worker occupied. The
 provisional APL call is `threads::spawn("worker")`; it names another declared
