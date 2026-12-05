@@ -603,12 +603,12 @@ pub fn compile_thread_program(program: &Program) -> Result<(Vec<StationDecl>, Ve
     let thread_names = threads.iter().map(|thread| thread.name.as_str()).collect::<BTreeSet<_>>();
     for thread in &threads {
         for statement in thread.fields.iter().chain(&thread.body) {
-            train_validate_spawn_statement(statement, &thread_names)?;
+            train_visit_statement(statement, &mut |expression| train_validate_spawn_expression(expression, &thread_names))?;
         }
     }
     for function in &functions {
         for statement in &function.body {
-            train_validate_spawn_statement(statement, &thread_names)?;
+            train_visit_statement(statement, &mut |expression| train_validate_spawn_expression(expression, &thread_names))?;
         }
     }
     let plans = threads.into_iter().map(|thread| compile_train_plan_with_functions(thread, &stations, &functions))
@@ -656,7 +656,10 @@ fn train_validate_spawn_expression(expression: &Expression, names: &BTreeSet<&st
     Ok(())
 }
 
-fn train_validate_spawn_statement(statement: &Statement, names: &BTreeSet<&str>) -> Result<(), RuntimeError> {
+fn train_visit_statement(
+    statement: &Statement,
+    visit: &mut impl FnMut(&Expression) -> Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
     let mut expressions: Vec<&Expression> = Vec::new();
     let mut bodies: Vec<&[Statement]> = Vec::new();
     match statement {
@@ -708,9 +711,71 @@ fn train_validate_spawn_statement(statement: &Statement, names: &BTreeSet<&str>)
         Statement::Go { guard, .. } => expressions.extend(guard.iter()),
         _ => {}
     }
-    for expression in expressions { train_validate_spawn_expression(expression, names)?; }
+    for expression in expressions { visit(expression)?; }
     for body in bodies {
-        for statement in body { train_validate_spawn_statement(statement, names)?; }
+        for statement in body { train_visit_statement(statement, visit)?; }
+    }
+    Ok(())
+}
+
+fn train_check_slot_calls(
+    body: &[Statement],
+    station_name: &str,
+    private: &BTreeSet<&str>,
+    stations: &[StationDecl],
+) -> Result<(), RuntimeError> {
+    let station = stations.iter().find(|station| station.name == station_name)
+        .ok_or_else(|| RuntimeError::Message(format!("unknown station `{station_name}`")))?;
+    let fields = station.fields.iter().filter_map(|field| train_decl_name(&field.declaration))
+        .collect::<BTreeSet<_>>();
+    for statement in body {
+        train_visit_statement(statement, &mut |expression| train_validate_slot_expression(expression, private, &fields))?;
+    }
+    Ok(())
+}
+
+fn train_validate_slot_expression(
+    expression: &Expression,
+    private: &BTreeSet<&str>,
+    station: &BTreeSet<&str>,
+) -> Result<(), RuntimeError> {
+    match expression {
+        Expression::Call { name, args } => {
+            if matches!(name.as_str(), "threads::clear" | "threads::copy" | "threads::take" | "threads::put") {
+                let expected = if name == "threads::clear" { 1 } else { 2 };
+                if args.len() != expected {
+                    return Err(RuntimeError::Message(format!("{name} expects {expected} named slot(s)")));
+                }
+                let slots = args.iter().map(|arg| match arg {
+                    Expression::Variable(name) => Ok(name.as_str()),
+                    _ => Err(RuntimeError::Message(format!("{name} expects named slots"))),
+                }).collect::<Result<Vec<_>, _>>()?;
+                if name == "threads::clear" {
+                    if !private.contains(slots[0]) && !station.contains(slots[0]) {
+                        return Err(RuntimeError::Message(format!("{name} uses unknown slot `{}`", slots[0])));
+                    }
+                } else if !private.contains(slots[0]) || !station.contains(slots[1]) {
+                    return Err(RuntimeError::Message(format!("{name} requires a private first slot and a field of the current station second")));
+                }
+            }
+            for arg in args { train_validate_slot_expression(arg, private, station)?; }
+        }
+        Expression::Grouped(inner) | Expression::Unary { expression: inner, .. } | Expression::Unpack(inner) =>
+            train_validate_slot_expression(inner, private, station)?,
+        Expression::Binary { left, right, .. } | Expression::Index { target: left, index: right } => {
+            train_validate_slot_expression(left, private, station)?;
+            train_validate_slot_expression(right, private, station)?;
+        }
+        Expression::Slice { target, start, end, step } => {
+            train_validate_slot_expression(target, private, station)?;
+            for part in [start, end, step].into_iter().flatten() {
+                train_validate_slot_expression(part, private, station)?;
+            }
+        }
+        Expression::ListLiteral(elements) => {
+            for element in elements { train_validate_slot_expression(&element.value, private, station)?; }
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -1092,6 +1157,7 @@ fn compile_train_plan_with_functions(
                 }
             }
             train_check_read_only(&pending, &current, stations)?;
+            train_check_slot_calls(&pending, &current, &private_names, stations)?;
             let body = compiler.compile_block(&pending, &[])?;
             segments.push(CompiledTrainSegment {
                 station: current,
@@ -1105,6 +1171,7 @@ fn compile_train_plan_with_functions(
         }
     }
     train_check_read_only(&pending, &current, stations)?;
+    train_check_slot_calls(&pending, &current, &private_names, stations)?;
     let body = compiler.compile_block(&pending, &[])?;
     segments.push(CompiledTrainSegment { station: current, body, transition: None });
     Ok(CompiledTrainPlan {
@@ -6270,6 +6337,15 @@ mod tests {
         ).unwrap();
         assert!(matches!(run_thread_program(&program, vec![], 1), Err(RuntimeError::Message(message))
             if message.contains("refusing to downgrade protection")));
+    }
+
+    #[test]
+    fn thread_checker_rejects_reversed_transfer_slots_inside_branch() {
+        let program = apl_parser::parse_program(
+            "station inbox {\n  write AVInt value = 1\n}\nthread reader {\n  AVInt cargo = NONE\n  start inbox\n  if true {\n    threads::copy(value, cargo)\n  }\n}"
+        ).unwrap();
+        assert!(matches!(compile_thread_program(&program), Err(RuntimeError::Message(message))
+            if message.contains("private first slot")));
     }
 
     #[test]
