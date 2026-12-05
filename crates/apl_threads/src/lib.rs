@@ -615,10 +615,16 @@ pub enum PoolRun {
     Parked,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PoolRunReport {
+    pub status: PoolRun,
+    pub errors: Vec<ScheduleError>,
+}
+
 struct PoolState<S, T> {
     engine: Engine<S, T>,
     active: usize,
-    error: Option<ScheduleError>,
+    errors: Vec<ScheduleError>,
 }
 
 impl<S: Send, T: Send> Engine<S, T> {
@@ -628,6 +634,16 @@ impl<S: Send, T: Send> Engine<S, T> {
     /// no worker. `Parked` means live trains remain but none can currently run;
     /// a later external event can call this method again after updating state.
     pub fn run_workers(&mut self, worker_count: usize) -> Result<PoolRun, ScheduleError> {
+        let report = self.run_workers_report(worker_count)?;
+        if let Some(error) = report.errors.into_iter().next() {
+            return Err(error);
+        }
+        Ok(report.status)
+    }
+
+    /// Drains runnable trains even when another train fails. All failures are
+    /// reported with their train IDs; their private baggage remains recoverable.
+    pub fn run_workers_report(&mut self, worker_count: usize) -> Result<PoolRunReport, ScheduleError> {
         if worker_count == 0 {
             return Err(ScheduleError::InvalidWorkerCount);
         }
@@ -641,7 +657,7 @@ impl<S: Send, T: Send> Engine<S, T> {
             Mutex::new(PoolState {
                 engine: std::mem::take(self),
                 active: 0,
-                error: None,
+                errors: Vec::new(),
             }),
             Condvar::new(),
         );
@@ -655,13 +671,9 @@ impl<S: Send, T: Send> Engine<S, T> {
             .into_inner()
             .expect("worker released scheduler lock");
         *self = state.engine;
-        if let Some(error) = state.error {
-            return Err(error);
-        }
-        Ok(if self.scheduler.has_live_trains() {
-            PoolRun::Parked
-        } else {
-            PoolRun::Completed
+        Ok(PoolRunReport {
+            status: if self.scheduler.has_live_trains() { PoolRun::Parked } else { PoolRun::Completed },
+            errors: state.errors,
         })
     }
 }
@@ -670,9 +682,6 @@ fn pool_worker<S: Send, T: Send>(shared: &(Mutex<PoolState<S, T>>, Condvar)) {
     loop {
         let mut state = shared.0.lock().expect("scheduler lock is available");
         let mut work = loop {
-            if state.error.is_some() {
-                return;
-            }
             match state.engine.dispatch_next() {
                 Ok(Some(work)) => {
                     state.active += 1;
@@ -680,9 +689,9 @@ fn pool_worker<S: Send, T: Send>(shared: &(Mutex<PoolState<S, T>>, Condvar)) {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    state.error.get_or_insert(error);
+                    state.errors.push(error);
                     shared.1.notify_all();
-                    return;
+                    continue;
                 }
             }
             if state.active == 0 {
@@ -704,7 +713,7 @@ fn pool_worker<S: Send, T: Send>(shared: &(Mutex<PoolState<S, T>>, Condvar)) {
         };
         state.active -= 1;
         if let Err(error) = result {
-            state.error.get_or_insert(error);
+            state.errors.push(error);
         }
         shared.1.notify_all();
     }
@@ -1156,6 +1165,53 @@ mod tests {
             engine.recover_cancelled_baggage(failed),
             Ok(Some("cargo".to_owned()))
         );
+    }
+
+    #[test]
+    fn worker_report_drains_survivors_and_retains_every_failure() {
+        let mut engine = Engine::<(), Vec<i64>>::new();
+        let station = engine.add_station(()).unwrap();
+        let first = engine.spawn(station, vec![1], None, |cargo, _| {
+            cargo.push(10);
+            TrainStep::Fail("first".to_owned())
+        }).unwrap();
+        let second = engine.spawn(station, vec![2], None, |cargo, _| {
+            cargo.push(20);
+            TrainStep::Fail("second".to_owned())
+        }).unwrap();
+        let survivor = engine.spawn(station, vec![3], None, |cargo, _| {
+            cargo.push(30);
+            TrainStep::Finish
+        }).unwrap();
+        let report = engine.run_workers_report(2).unwrap();
+        assert_eq!(report.status, PoolRun::Completed);
+        assert_eq!(report.errors, vec![
+            ScheduleError::ContinuationFailed { train: first, reason: "first".to_owned() },
+            ScheduleError::ContinuationFailed { train: second, reason: "second".to_owned() },
+        ]);
+        assert_eq!(engine.recover_cancelled_baggage(first).unwrap(), Some(vec![1, 10]));
+        assert_eq!(engine.recover_cancelled_baggage(second).unwrap(), Some(vec![2, 20]));
+        assert_eq!(engine.take_finished_baggage(survivor).unwrap(), Some(vec![3, 30]));
+    }
+
+    #[test]
+    fn failed_guard_does_not_hold_worker_or_hide_parked_train() {
+        let mut engine = Engine::<bool, ()>::new();
+        let station = engine.add_station(false).unwrap();
+        let failed = engine.spawn(station, (), Some(Box::new(|_, _| Err("bad guard".to_owned()))),
+            |_, _| TrainStep::Finish).unwrap();
+        let parked = engine.spawn(station, (), Some(Box::new(|_, ready| Ok(*ready))),
+            |_, _| TrainStep::Finish).unwrap();
+        let report = engine.run_workers_report(1).unwrap();
+        assert_eq!(report.status, PoolRun::Parked);
+        assert_eq!(report.errors, vec![ScheduleError::GuardFailed {
+            train: failed, reason: "bad guard".to_owned(),
+        }]);
+        assert_eq!(engine.scheduler().train_state(failed), Ok(TrainState::Cancelled));
+        assert_eq!(engine.scheduler().train_state(parked), Ok(TrainState::Queued(station)));
+        engine.with_free_station(station, |ready| *ready = true).unwrap();
+        assert_eq!(engine.run_workers_report(1).unwrap().status, PoolRun::Completed);
+        assert_eq!(engine.scheduler().train_state(parked), Ok(TrainState::Finished));
     }
 
     #[test]

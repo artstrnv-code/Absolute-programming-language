@@ -81,6 +81,10 @@ private baggage once. `TrainSession::recover_cancelled_baggage` keeps the
 private slots owned by the host; `deposit_recovered_slot` moves one slot into
 an empty writable field of a free station. A failed deposit preserves both
 slots. The APL recovery surface remains open.
+`TrainSession::run_workers_report` keeps scheduling unrelated trains after a
+guard or body failure and returns every error. The host can identify cancelled
+instances through `cancelled_train_details`, then recover their baggage once.
+The simpler `run_workers` still returns the first error after the pool drains.
 The self-hosted interpreter and native assembly compilation still reject thread bodies.
 The complete Rust VM state now satisfies `Send`, including its memory and
 Windows hosts. Studio's debug callback also satisfies this bound. The VM can

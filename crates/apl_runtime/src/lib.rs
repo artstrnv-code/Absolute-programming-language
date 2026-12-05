@@ -8,7 +8,7 @@ use apl_raw_memory::{
     DESCRIPTOR_MAGIC,
 };
 use apl_windows::WindowsHost;
-use apl_threads::{Continuation as TrainContinuation, Engine as TrainEngine, Guard as TrainGuard, PoolRun, TrainId, TrainState, TrainStep};
+use apl_threads::{Continuation as TrainContinuation, Engine as TrainEngine, Guard as TrainGuard, PoolRun, PoolRunReport, TrainId, TrainState, TrainStep};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fs,
@@ -361,12 +361,31 @@ impl TrainSession {
     }
 
     pub fn run_workers(&mut self, worker_count: usize) -> Result<PoolRun, RuntimeError> {
-        let result = self.engine.run_workers(worker_count);
+        let report = self.run_workers_report(worker_count)?;
+        if let Some(error) = report.errors.into_iter().next() {
+            return Err(RuntimeError::Message(format!("train error: {error:?}")));
+        }
+        Ok(report.status)
+    }
+
+    /// Keeps running unrelated trains after a failure and reports every error.
+    /// Cancelled trains retain their baggage for one-time recovery.
+    pub fn run_workers_report(&mut self, worker_count: usize) -> Result<PoolRunReport, RuntimeError> {
+        let report = self.engine.run_workers_report(worker_count);
         for (id, label) in self.engine.drain_spawned() {
             self.train_names.insert(id, label.unwrap_or_else(|| "<unnamed>".to_owned()));
             self.train_order.push(id);
         }
-        result.map_err(|error| RuntimeError::Message(format!("train error: {error:?}")))
+        report.map_err(|error| RuntimeError::Message(format!("train error: {error:?}")))
+    }
+
+    pub fn cancelled_train_details(&self) -> Vec<(TrainId, String)> {
+        self.train_order.iter().filter_map(|id| {
+            if self.engine.scheduler().train_state(*id).ok()? != TrainState::Cancelled {
+                return None;
+            }
+            self.train_names.get(id).map(|name| (*id, name.clone()))
+        }).collect()
     }
 
     pub fn station_id(&self, name: &str) -> Option<apl_threads::StationId> {
@@ -6724,6 +6743,24 @@ mod tests {
         let reader = session.spawn_train(plans.remove(0), vec![]).unwrap();
         assert_eq!(session.run_workers(1).unwrap(), PoolRun::Completed);
         assert_eq!(session.take_output_for(reader).unwrap().unwrap().stdout, "hello");
+    }
+
+    #[test]
+    fn train_session_reports_all_failures_after_survivor_finishes() {
+        let program = apl_parser::parse_program(
+            "station depot {\n}\nthread first {\n  AVInt cargo = 1\n  start depot\n  fail \"first\"\n}\nthread second {\n  AVInt cargo = 2\n  start depot\n  fail \"second\"\n}\nthread survivor {\n  start depot\n  out \"ok\"\n}"
+        ).unwrap();
+        let (stations, mut plans) = compile_thread_program(&program).unwrap();
+        let mut session = TrainSession::new(plans.remove(0), &stations, vec![]).unwrap();
+        let second = session.spawn_train(plans.remove(0), vec![]).unwrap();
+        let survivor = session.spawn_train(plans.remove(0), vec![]).unwrap();
+        let report = session.run_workers_report(2).unwrap();
+        assert_eq!(report.status, PoolRun::Completed);
+        assert_eq!(report.errors.len(), 2);
+        assert_eq!(session.cancelled_train_details().iter().map(|(_, name)| name.as_str())
+            .collect::<Vec<_>>(), vec!["first", "second"]);
+        assert_eq!(session.recover_cancelled_baggage(second).unwrap().unwrap().train_name(), "second");
+        assert_eq!(session.take_output_for(survivor).unwrap().unwrap().stdout, "ok");
     }
 
     #[test]
