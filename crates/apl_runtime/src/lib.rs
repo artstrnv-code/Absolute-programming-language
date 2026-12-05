@@ -813,13 +813,28 @@ fn train_guard(
     program: Arc<CompiledProgram>,
     expression: CompiledExpression,
 ) -> TrainGuard<TrainStationStorage, TrainBaggage> {
+    let names = expression.ops.iter().filter_map(|op| match op {
+        ExpressionOp::LoadVariable(name) | ExpressionOp::SelfCheck(name)
+        | ExpressionOp::IndexNamed(name) => Some(name.clone()),
+        _ => None,
+    }).collect::<BTreeSet<_>>();
     Box::new(move |baggage, station| {
         let mut runtime = Runtime::new(vec![]);
         runtime.program = Some(ProgramHandle::Shared(Arc::clone(&program)));
-        runtime.absolute = baggage.runtime.absolute.clone();
-        runtime.lists = baggage.runtime.lists.clone();
-        runtime.absolute.extend(station.absolute.clone());
-        runtime.lists.extend(station.lists.clone());
+        for name in &names {
+            if let Some(slot) = baggage.runtime.absolute.get(name) {
+                runtime.absolute.insert(name.clone(), slot.clone());
+            }
+            if let Some(value) = baggage.runtime.lists.get(name) {
+                runtime.lists.insert(name.clone(), value.clone());
+            }
+            if let Some(slot) = station.absolute.get(name) {
+                runtime.absolute.insert(name.clone(), slot.clone());
+            }
+            if let Some(value) = station.lists.get(name) {
+                runtime.lists.insert(name.clone(), value.clone());
+            }
+        }
         runtime.eval_bool(&expression).map_err(|error| format!("{error:?}"))
     })
 }
@@ -6092,6 +6107,14 @@ mod tests {
         assert_eq!(session.take_output().unwrap().unwrap().stdout, "3");
         assert!(matches!(run_thread_program(&program, vec![], 1), Err(RuntimeError::Message(message))
             if message.contains("`courier` waits for `inbox`")));
+    }
+
+    #[test]
+    fn train_guard_reads_only_named_fields_including_index_and_self_check() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links inbox\n}\nstation inbox {\n  read List ready = [false, true]\n}\nthread courier {\n  AVInt index = 1\n  start depot\n  go inbox when (ready[index] == true) and (index =self=)\n  out \"ok\"\n}"
+        ).unwrap();
+        assert_eq!(run_thread_program(&program, vec![], 2).unwrap().stdout, "ok");
     }
 
     #[test]

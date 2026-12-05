@@ -54,6 +54,9 @@ blocking on a waiting train. Its bounded native worker pool runs admitted
 trains concurrently at different stations and returns when all remaining
 trains are parked. Worker count is capped by station count and available CPU
 capacity, so an excessive host request cannot create unbounded native threads.
+Each `when` check loads only the private and destination fields named by its
+expression; unrelated cargo is not copied while the scheduler checks parked
+trains.
 A host event can update a free station through
 `Engine::with_free_station` and resume those trains; an occupied station rejects
 that update. The compiler splits a linear train body at each top-level `go`;
