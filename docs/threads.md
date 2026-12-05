@@ -325,16 +325,21 @@ threads::copy(cargo, message)  # scalar station field -> private cargo; source u
 threads::take(cargo, message)  # station message -> private cargo
 go sink
 threads::put(cargo, received) # private cargo -> station received
+threads::snapshot(cargo, public_field) # scalar private cargo -> station; source unchanged
 ```
 
 See [`threads_cargo.apl`](../examples/threads_cargo.apl) and
-[`threads_copy.apl`](../examples/threads_copy.apl) for runnable examples.
+[`threads_copy.apl`](../examples/threads_copy.apl), and
+[`threads_snapshot.apl`](../examples/threads_snapshot.apl) for runnable examples.
 `copy` accepts a scalar source from a `read` or `write` station field and an
 empty, typed private destination. It checks type and secrecy before copying.
 The checker requires named slots in `clear`, `copy`, `take`, and `put`, and
 verifies the private/station roles before a train starts.
-Lists retain their move-only contract; `snapshot` and the final library syntax
-remain open. After a take, the source slot is empty.
+`snapshot` accepts a scalar private source and an empty writable typed station
+field. The source remains unchanged; the published value is an independent
+immutable scalar. A failed type, secrecy, permission, or occupancy check leaves
+both slots unchanged. Lists retain their move-only contract; their deep-copy
+rules and the final library syntax remain open. After a take, the source slot is empty.
 After a put, the train no longer owns the transferred value. Silent shared
 mutable aliases are forbidden.
 

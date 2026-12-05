@@ -771,7 +771,7 @@ fn train_validate_slot_expression(
 ) -> Result<(), RuntimeError> {
     match expression {
         Expression::Call { name, args } => {
-            if matches!(name.as_str(), "threads::clear" | "threads::copy" | "threads::take" | "threads::put") {
+            if matches!(name.as_str(), "threads::clear" | "threads::copy" | "threads::take" | "threads::put" | "threads::snapshot") {
                 let expected = if name == "threads::clear" { 1 } else { 2 };
                 if args.len() != expected {
                     return Err(RuntimeError::Message(format!("{name} expects {expected} named slot(s)")));
@@ -1644,7 +1644,7 @@ fn train_read_only_call(expression: &Expression, read_only: &BTreeSet<&str>) -> 
                 "std::add" | "std::set" | "std::pop" | "std::del"
                 | "std::keypl" | "std::reserve" | "std::lock" | "std::unlock"
                 | "threads::clear" | "threads::copy" => &[0],
-                "threads::take" | "threads::put" => &[0, 1],
+                "threads::take" | "threads::put" | "threads::snapshot" => &[0, 1],
                 _ => &[],
             };
             mutating_positions.iter().filter_map(|index| args.get(*index)).find_map(|arg| {
@@ -3825,6 +3825,13 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 self.train_copy_slot(source, destination)?;
                 Ok(RuntimeValue::none(ProtectionLevel::Av))
             }
+            "threads.snapshot" => {
+                let [ExpressionForm::Variable(source), ExpressionForm::Variable(destination)] = arg_forms else {
+                    return Err(RuntimeError::Message("threads::snapshot expects two named slots".to_owned()));
+                };
+                self.train_snapshot_slot(source, destination)?;
+                Ok(RuntimeValue::none(ProtectionLevel::Av))
+            }
             "windows_available" => Ok(RuntimeValue::new(
                 RuntimeData::Bool(self.windows.available()),
                 ProtectionLevel::Av,
@@ -5882,6 +5889,39 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
         Ok(())
     }
 
+    fn train_snapshot_slot(&mut self, source: &str, destination: &str) -> Result<(), RuntimeError> {
+        let context = self.train_context.as_ref().ok_or_else(||
+            RuntimeError::Message("threads::snapshot requires an admitted train".to_owned()))?;
+        if context.station_fields.contains(source) || !context.station_fields.contains(destination) {
+            return Err(RuntimeError::Message("threads::snapshot requires a private source and station destination".to_owned()));
+        }
+        if context.read_only.contains(destination) {
+            return Err(RuntimeError::Message(format!("station field `{destination}` is read-only")));
+        }
+        let value = self.train_field_value(source)?;
+        if matches!(value.data, RuntimeData::None) {
+            return Err(RuntimeError::Message(format!("source slot `{source}` is empty")));
+        }
+        if !matches!(value.data, RuntimeData::Int(_) | RuntimeData::Float(_) | RuntimeData::Bool(_)
+            | RuntimeData::Str(_) | RuntimeData::Bytes(_) | RuntimeData::Json(_)) {
+            return Err(RuntimeError::Message("threads::snapshot supports only scalar values".to_owned()));
+        }
+        let slot = self.absolute.get(destination).ok_or_else(||
+            RuntimeError::Message(format!("unknown station scalar slot `{destination}`")))?;
+        if !matches!(slot.current.data, RuntimeData::None) {
+            return Err(RuntimeError::Message(format!("destination slot `{destination}` is occupied")));
+        }
+        if !value.matches_type(slot.value_type) {
+            return Err(RuntimeError::Message(format!("destination slot `{destination}` has the wrong type")));
+        }
+        let protection = variable_kind_protection(slot.kind);
+        if value.effective_protection() > protection {
+            return Err(RuntimeError::Message(format!("refusing to downgrade protection of `{destination}`")));
+        }
+        self.train_replace_slot(destination, value.with_protection(protection));
+        Ok(())
+    }
+
     fn train_move_slot(&mut self, source: &str, destination: &str, source_is_station_expected: bool) -> Result<(), RuntimeError> {
         let context = self.train_context.as_ref().ok_or_else(||
             RuntimeError::Message("threads transfer requires an admitted train".to_owned()))?;
@@ -6803,6 +6843,45 @@ mod tests {
             "station inbox {\n  read AVStr message = \"hello\"\n}\nthread reader {\n  AVStr cargo = NONE\n  start inbox\n  threads::copy(cargo, message)\n  out cargo\n  out message\n}"
         ).unwrap();
         assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "hellohello");
+    }
+
+    #[test]
+    fn apl_train_snapshot_publishes_scalar_without_consuming_private_slot() {
+        let program = apl_parser::parse_program(
+            "station inbox {\n  write AVStr published = NONE\n}\nthread publisher {\n  AVStr cargo = \"before\"\n  start inbox\n  threads::snapshot(cargo, published)\n  cargo = \"after\"\n  out published\n  out \"/\"\n  out cargo\n}"
+        ).unwrap();
+        assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "before/after");
+    }
+
+    #[test]
+    fn apl_train_snapshot_failure_preserves_both_slots() {
+        let program = apl_parser::parse_program(
+            "station inbox {\n  write AVInt published = 7\n}\nthread publisher {\n  AVInt cargo = 42\n  start inbox\n  threads::snapshot(cargo, published)\n}"
+        ).unwrap();
+        let (stations, mut plans) = compile_thread_program(&program).unwrap();
+        let plan = plans.remove(0);
+        let mut runtime = Runtime::new(vec![]);
+        runtime.program = Some(ProgramHandle::Shared(plan.shared_program()));
+        assert!(matches!(runtime.exec_active_block(plan.fields).unwrap(), Flow::None));
+        let mut station = TrainStationStorage::initialize(&stations[0]).unwrap();
+        assert!(matches!(execute_train_segment(&mut runtime, &mut station, plan.segments[0].body),
+            Err(RuntimeError::Message(message)) if message.contains("occupied")));
+        assert_eq!(runtime.absolute["cargo"].current.data, RuntimeData::Int(42));
+        assert_eq!(station.absolute["published"].current.data, RuntimeData::Int(7));
+    }
+
+    #[test]
+    fn apl_train_snapshot_rejects_secret_downgrade_and_read_only_field() {
+        let secret = apl_parser::parse_program(
+            "station inbox {\n  write AVInt published = NONE\n}\nthread publisher {\n  ASVInt cargo = 42\n  start inbox\n  threads::snapshot(cargo, published)\n}"
+        ).unwrap();
+        assert!(matches!(run_thread_program(&secret, vec![], 1), Err(RuntimeError::Message(message))
+            if message.contains("refusing to downgrade protection")));
+        let read_only = apl_parser::parse_program(
+            "station inbox {\n  read AVInt published = NONE\n}\nthread publisher {\n  AVInt cargo = 42\n  start inbox\n  threads::snapshot(cargo, published)\n}"
+        ).unwrap();
+        assert!(matches!(compile_thread_program(&read_only), Err(RuntimeError::Message(message))
+            if message.contains("read-only")));
     }
 
     #[test]
