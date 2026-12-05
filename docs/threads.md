@@ -225,6 +225,12 @@ private baggage. To keep data across a move, the train must make a permitted
 independent copy or explicitly take ownership. Its own baggage remains
 available to its computation and to guards across moves. Publishing baggage
 to station state requires an explicit copy or transfer.
+At departure the runtime checks nested `List` and `dict` identities in private
+slots, local `VTime` values, and saved `pick` frames. If a value still shares
+an identity owned by the station, the train fails and releases the station.
+Recovery refuses to deposit the affected slot; unrelated private cargo remains
+recoverable. A `threads::take` moves the value out of the station first, so its
+new private owner can carry it onward.
 
 ## Graph And Movement
 

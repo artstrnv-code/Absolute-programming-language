@@ -10,7 +10,7 @@ use apl_raw_memory::{
 use apl_windows::WindowsHost;
 use apl_threads::{Continuation as TrainContinuation, Engine as TrainEngine, Guard as TrainGuard, PoolRun, PoolRunReport, TrainId, TrainState, TrainStep};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fs,
     sync::{Arc, RwLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -253,6 +253,12 @@ struct TrainStationStorage {
 struct TrainExecutionContext {
     station_fields: BTreeSet<String>,
     read_only: BTreeSet<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum TrainCompositeId {
+    List(usize),
+    Dict(usize),
 }
 
 struct TrainBaggage {
@@ -518,6 +524,9 @@ impl TrainSession {
         let source_value = baggage.runtime.train_field_value(source)?;
         if matches!(source_value.data, RuntimeData::None) {
             return Err(RuntimeError::Message(format!("source slot `{source}` is empty")));
+        }
+        if train_value_has_composite_id(&source_value, &baggage.runtime.tainted_station_ids) {
+            return Err(RuntimeError::Message(format!("source slot `{source}` retains a station-owned view")));
         }
         if !train_transferable_value(&source_value) {
             return Err(RuntimeError::Message(format!("source slot `{source}` contains non-transferable identity")));
@@ -1862,7 +1871,7 @@ fn execute_resumable_train(
     frames: &mut Vec<TrainFrame>,
     station: &mut TrainStationStorage,
 ) -> Result<TrainProgress, RuntimeError> {
-    execute_train_at_station(runtime, station, |runtime| {
+    let result = execute_train_at_station(runtime, station, |runtime| {
         loop {
             let next = {
                 let frame = frames.last_mut().ok_or_else(|| RuntimeError::Message("train lost its continuation".to_owned()))?;
@@ -1961,7 +1970,9 @@ fn execute_resumable_train(
                 }
             }
         }
-    })
+    });
+    train_validate_no_station_views(runtime, station, Some(frames))?;
+    result
 }
 
 fn train_advance_pick(runtime: &mut Runtime<'_, '_>, frame: &mut TrainFrame) -> bool {
@@ -1981,7 +1992,9 @@ fn execute_train_segment(
     station: &mut TrainStationStorage,
     body: BlockId,
 ) -> Result<Flow, RuntimeError> {
-    execute_train_at_station(runtime, station, |runtime| runtime.exec_active_block(body))
+    let result = execute_train_at_station(runtime, station, |runtime| runtime.exec_active_block(body));
+    train_validate_no_station_views(runtime, station, None)?;
+    result
 }
 
 fn execute_train_at_station<T>(
@@ -2050,6 +2063,94 @@ fn train_value_unchanged(current: &RuntimeValue, previous: &RuntimeValue) -> boo
         (RuntimeData::Str(left), RuntimeData::Str(right)) => Arc::ptr_eq(left, right),
         _ => current.data == previous.data,
     }
+}
+
+fn train_collect_composite_ids(value: &RuntimeValue, ids: &mut HashSet<TrainCompositeId>) {
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match &value.data {
+            RuntimeData::List(items) => {
+                if ids.insert(TrainCompositeId::List(Arc::as_ptr(items) as usize)) {
+                    pending.extend(items.iter());
+                }
+            }
+            RuntimeData::Dict(dictionary) => {
+                if ids.insert(TrainCompositeId::Dict(Arc::as_ptr(dictionary) as usize)) {
+                    for entry in dictionary.entries.values() {
+                        pending.extend(entry.values.iter());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn train_value_has_composite_id(value: &RuntimeValue, ids: &HashSet<TrainCompositeId>) -> bool {
+    let mut pending = vec![value];
+    let mut visited = HashSet::new();
+    while let Some(value) = pending.pop() {
+        match &value.data {
+            RuntimeData::List(items) => {
+                let id = TrainCompositeId::List(Arc::as_ptr(items) as usize);
+                if ids.contains(&id) { return true; }
+                if visited.insert(id) { pending.extend(items.iter()); }
+            }
+            RuntimeData::Dict(dictionary) => {
+                let id = TrainCompositeId::Dict(Arc::as_ptr(dictionary) as usize);
+                if ids.contains(&id) { return true; }
+                if visited.insert(id) {
+                    for entry in dictionary.entries.values() {
+                        pending.extend(entry.values.iter());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn train_validate_no_station_views(
+    runtime: &mut Runtime<'_, '_>,
+    station: &TrainStationStorage,
+    frames: Option<&[TrainFrame]>,
+) -> Result<(), RuntimeError> {
+    let composite = |value: &RuntimeValue| matches!(value.data, RuntimeData::List(_) | RuntimeData::Dict(_));
+    let has_candidate = runtime.absolute.values().any(|slot| composite(&slot.current))
+        || runtime.lists.values().any(composite)
+        || runtime.scopes.iter().flat_map(|scope| scope.values()).any(composite)
+        || frames.into_iter().flat_map(|frames| frames.iter()).any(|frame| {
+            matches!(&frame.kind, TrainFrameKind::Pick { items, .. } if items.iter().any(composite))
+        });
+    if !has_candidate { return Ok(()); }
+    let mut station_ids = HashSet::new();
+    for slot in station.absolute.values() {
+        train_collect_composite_ids(&slot.current, &mut station_ids);
+    }
+    for value in station.lists.values() {
+        train_collect_composite_ids(value, &mut station_ids);
+    }
+    if station_ids.is_empty() { return Ok(()); }
+    let private_has_view = runtime.absolute.values()
+        .any(|slot| train_value_has_composite_id(&slot.current, &station_ids))
+        || runtime.lists.values().any(|value| train_value_has_composite_id(value, &station_ids));
+    let local_has_view = runtime.scopes.iter().flat_map(|scope| scope.values())
+        .any(|value| train_value_has_composite_id(value, &station_ids));
+    let frame_has_view = frames.into_iter().flat_map(|frames| frames.iter()).any(|frame| {
+        if let TrainFrameKind::Pick { items, .. } = &frame.kind {
+            items.iter().any(|value| train_value_has_composite_id(value, &station_ids))
+        } else {
+            false
+        }
+    });
+    if private_has_view || local_has_view || frame_has_view {
+        runtime.tainted_station_ids.extend(station_ids);
+        return Err(RuntimeError::Message(
+            "station-owned view cannot survive station departure; use threads::take for List ownership".to_owned()
+        ));
+    }
+    Ok(())
 }
 
 pub fn compile_program_with_locations(
@@ -2757,6 +2858,7 @@ struct Runtime<'a, 'debug> {
     windows: WindowsHost,
     train_context: Option<TrainExecutionContext>,
     train_spawns: Vec<String>,
+    tainted_station_ids: HashSet<TrainCompositeId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -3126,6 +3228,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             windows: WindowsHost::default(),
             train_context: None,
             train_spawns: Vec::new(),
+            tainted_station_ids: HashSet::new(),
         }
     }
 
@@ -6692,6 +6795,44 @@ mod tests {
             assert!(matches!(run_thread_program(&program, vec![], 1), Err(RuntimeError::Message(message))
                 if message.contains("std::main must return a public Int")), "{body}");
         }
+    }
+
+    #[test]
+    fn train_cannot_carry_station_list_view_across_go() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links finish\n  read List payload = [[42]]\n}\nstation finish {\n}\nthread courier {\n  start depot\n  if true {\n    VTime view = payload\n    go finish\n    out view[0][0]\n  }\n}"
+        ).unwrap();
+        let result = run_thread_program(&program, vec![], 1);
+        assert!(matches!(&result, Err(RuntimeError::Message(message))
+            if message.contains("station-owned view")), "{result:?}");
+    }
+
+    #[test]
+    fn cancelled_train_cannot_redeposit_station_view_but_keeps_safe_cargo() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links finish\n  read List payload = [[42]]\n}\nstation finish {\n  write List leaked = []\n  write List safe_dest = []\n}\nthread courier {\n  List cargo = []\n  List safe = [99]\n  start depot\n  std::add(cargo, payload)\n  go finish\n}"
+        ).unwrap();
+        let (stations, mut plans) = compile_thread_program(&program).unwrap();
+        let mut session = TrainSession::new(plans.remove(0), &stations, vec![]).unwrap();
+        let report = session.run_workers_report(1).unwrap();
+        assert_eq!(report.errors.len(), 1);
+        let id = session.cancelled_train_details()[0].0;
+        let mut baggage = session.recover_cancelled_baggage(id).unwrap().unwrap();
+        session.clear_station_field("finish", "leaked").unwrap();
+        session.clear_station_field("finish", "safe_dest").unwrap();
+        assert!(matches!(session.deposit_recovered_slot(&mut baggage, "cargo", "finish", "leaked"),
+            Err(RuntimeError::Message(message)) if message.contains("station-owned view")));
+        session.deposit_recovered_slot(&mut baggage, "safe", "finish", "safe_dest").unwrap();
+    }
+
+    #[test]
+    fn pick_frame_cannot_carry_nested_station_list_across_go() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links finish\n  read List payload = [[42]]\n}\nstation finish {\n  links finish\n}\nthread courier {\n  start depot\n  pick (payload): item {\n    go finish\n    out item[0]\n  }\n}"
+        ).unwrap();
+        let result = run_thread_program(&program, vec![], 1);
+        assert!(matches!(&result, Err(RuntimeError::Message(message))
+            if message.contains("station-owned view")), "{result:?}");
     }
 
     #[test]
