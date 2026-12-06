@@ -6803,6 +6803,16 @@ mod tests {
     }
 
     #[test]
+    fn thread_library_globals_are_private_to_each_train_and_main() {
+        let program = apl_parser::parse_program(
+            "AVInt lib.counter = 0\nfunc anys VTime lib.bump() {\n  lib.counter += 1\n  return lib.counter\n}\nAVInt std::main() {\n  out lib::bump()\n  return 0\n}\nstation first_station {\n}\nstation second_station {\n}\nthread first {\n  start first_station\n  out lib::bump()\n}\nthread second {\n  start second_station\n  out lib::bump()\n}"
+        ).unwrap();
+        assert_eq!(run_thread_program(&program, vec![], 2).unwrap().stdout, "111");
+        let bytes = apl_ir::encode_program(&program).unwrap();
+        assert_eq!(run_ir_bytes(&bytes, vec![]).unwrap().stdout, "111");
+    }
+
+    #[test]
     fn thread_program_checks_main_shape_and_station_isolation() {
         let no_return = apl_parser::parse_program(
             "AVInt std::main() {\n  out 1\n}\nstation depot {\n}\nthread worker {\n  start depot\n}"
