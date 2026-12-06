@@ -309,7 +309,7 @@ func anys VTime math.actg(anys VTime value) {
 func anys VTime math.modul(anys VTime num, anys VTime t){
   VTime __math_modul_num = std::int(num)
   VTime __math_modul_divisor = std::int(t)
-  if (__math_modul_num == NONE) or (__math_modul_divisor == NONE) or (__math_modul_divisor == 0) {
+  if ((__math_modul_num == NONE) or (__math_modul_divisor == NONE)) or (__math_modul_divisor == 0) {
     return NONE
   }
   return __math_modul_num % __math_modul_divisor
@@ -317,7 +317,7 @@ func anys VTime math.modul(anys VTime num, anys VTime t){
 
 func anys VTime math.S10_at_Sx(anys VTime num, AVInt target) {
   VTime __math_base_value = std::int(num)
-  if (__math_base_value == NONE) or (__math_base_value < 0) or (target < 2) or (target > 36) {
+  if (((__math_base_value == NONE) or (__math_base_value < 0)) or (target < 2)) or (target > 36) {
     return NONE
   }
   if __math_base_value == 0 {

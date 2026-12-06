@@ -2407,6 +2407,16 @@ mod windows_app {
             Err(error) => return portable_compile_error(source, error.into()),
         };
         if program.statements.iter().any(|statement| matches!(statement, apl_core::Statement::ThreadDecl(_))) {
+            let program = if let Some(path) = source_path {
+                match apl_compiler::prepare_thread_program_for_source(path, source) {
+                    Ok(program) => program,
+                    Err(error) => return format!("Thread compile error:\r\n{error:?}"),
+                }
+            } else if program.statements.iter().any(|statement| matches!(statement, apl_core::Statement::Include(_))) {
+                return "Library error:\r\nSave the APL source before using external libraries.".to_owned();
+            } else {
+                program
+            };
             return match apl_runtime::run_thread_program(&program, input, 2) {
                 Ok(output) if output.stdout.is_empty() => "Program finished with no output.".to_owned(),
                 Ok(output) => output.stdout,

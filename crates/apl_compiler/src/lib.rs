@@ -486,12 +486,20 @@ pub fn resolve_named_libraries(
     source_path: &Path,
     source: &str,
 ) -> Result<Vec<NamedLibrary>, CompileError> {
+    Ok(resolve_named_libraries_with_paths(source_path, requested_external_libraries(source)?)?
+        .into_iter().map(|(library, _)| library).collect())
+}
+
+fn resolve_named_libraries_with_paths(
+    source_path: &Path,
+    names: Vec<String>,
+) -> Result<Vec<(NamedLibrary, PathBuf)>, CompileError> {
     let executable = env::current_exe().ok();
     let library_directories = library_search_directories(source_path, executable.as_deref());
     let mut libraries = Vec::new();
     let mut visiting = Vec::new();
     let mut resolved = BTreeSet::new();
-    for name in requested_external_libraries(source)? {
+    for name in names {
         resolve_named_library(
             &name,
             &library_directories,
@@ -508,7 +516,7 @@ fn resolve_named_library(
     library_directories: &[PathBuf],
     visiting: &mut Vec<String>,
     resolved: &mut BTreeSet<String>,
-    libraries: &mut Vec<NamedLibrary>,
+    libraries: &mut Vec<(NamedLibrary, PathBuf)>,
 ) -> Result<(), CompileError> {
     if resolved.contains(name) {
         return Ok(());
@@ -555,11 +563,72 @@ fn resolve_named_library(
     }
     visiting.pop();
     resolved.insert(name.to_owned());
-    libraries.push(NamedLibrary {
-        name: name.to_owned(),
-        artifact,
-    });
+    libraries.push((NamedLibrary { name: name.to_owned(), artifact }, artifact_path));
     Ok(())
+}
+
+/// Expands APL library source into a train program before it is encoded as IR.
+/// The resulting program needs no library files at execution time.
+pub fn prepare_thread_program_for_source(
+    source_path: &Path,
+    source: &str,
+) -> Result<apl_core::Program, CompileError> {
+    let parsed = apl_parser::parse_program(source)?;
+    let names = parsed.statements.iter().filter_map(|statement| match statement {
+        apl_core::Statement::Include(name) if !name.ends_with(".dll") => Some(Ok(name.clone())),
+        apl_core::Statement::Include(name) => Some(Err(CompileError::Bootstrap(format!(
+            "thread programs do not support DLL import `{name}` yet"
+        )))),
+        _ => None,
+    }).collect::<Result<Vec<_>, _>>()?;
+    let libraries = resolve_named_libraries_with_paths(source_path, names)?;
+    let program_library_names = libraries.iter().map(|(library, _)| library.name.clone())
+        .collect::<BTreeSet<_>>();
+    let directories = library_search_directories(source_path, env::current_exe().ok().as_deref());
+    let mut statements = Vec::new();
+    for (library, artifact_path) in libraries {
+        let candidates = directories.iter().flat_map(|directory| [
+            directory.join("source").join(format!("{}.apl", library.name)),
+            directory.join(format!("{}.apl", library.name)),
+        ]).collect::<Vec<_>>();
+        let source_path = candidates.iter().find(|path| path.is_file()).ok_or_else(||
+            CompileError::Bootstrap(format!(
+                "thread import `{}` needs APL source in the library search path (artifact `{}`)",
+                library.name, artifact_path.display()
+            )))?;
+        let library_source = fs::read_to_string(source_path)?;
+        let library_program = apl_parser::parse_program(&library_source)?;
+        for statement in library_program.statements {
+            match statement {
+                apl_core::Statement::Include(name) if name.ends_with(".dll") =>
+                    return Err(CompileError::Bootstrap(format!(
+                        "thread import `{}` requires unsupported DLL `{name}`",
+                        library.name
+                    ))),
+                apl_core::Statement::Include(name) => {
+                    if !program_library_names.contains(&name) {
+                        return Err(CompileError::Bootstrap(format!(
+                            "thread import `{}` requires undeclared dependency `{name}`",
+                            library.name
+                        )));
+                    }
+                },
+                apl_core::Statement::FunctionDecl(_)
+                | apl_core::Statement::VariableDecl(_)
+                | apl_core::Statement::ListDecl(_)
+                | apl_core::Statement::DictDecl(_) => statements.push(statement),
+                other => return Err(CompileError::Bootstrap(format!(
+                    "thread import `{}` does not support library declaration `{other:?}`",
+                    library.name
+                ))),
+            }
+        }
+    }
+    statements.extend(parsed.statements.into_iter().filter(|statement|
+        !matches!(statement, apl_core::Statement::Include(_))));
+    let program = apl_core::Program::new(statements);
+    apl_runtime::compile_thread_program(&program)?;
+    Ok(program)
 }
 
 fn library_dependencies(
@@ -1305,8 +1374,7 @@ pub fn build_executable_package(
     let source = fs::read_to_string(source_path)?;
     let parsed = apl_parser::parse_program(&source)?;
     let program = if parsed.statements.iter().any(|statement| matches!(statement, apl_core::Statement::ThreadDecl(_))) {
-        apl_runtime::compile_thread_program(&parsed)?;
-        parsed
+        prepare_thread_program_for_source(source_path, &source)?
     } else {
         checked_program_with_prelude(runtime_prelude, &source)?
     };
@@ -1385,8 +1453,7 @@ pub fn emit_ir_file(
     let source = fs::read_to_string(source_path)?;
     let parsed = apl_parser::parse_program(&source)?;
     let program = if parsed.statements.iter().any(|statement| matches!(statement, apl_core::Statement::ThreadDecl(_))) {
-        apl_runtime::compile_thread_program(&parsed)?;
-        parsed
+        prepare_thread_program_for_source(source_path, &source)?
     } else {
         checked_program_with_prelude(runtime_prelude, &source)?
     };

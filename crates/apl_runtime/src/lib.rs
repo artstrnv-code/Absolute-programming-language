@@ -693,12 +693,21 @@ pub fn compile_thread_program(program: &Program) -> Result<(Vec<StationDecl>, Ve
     let mut stations = Vec::new();
     let mut threads = Vec::new();
     let mut functions = Vec::new();
+    let mut globals = Vec::new();
     for statement in &program.statements {
         match statement {
             Statement::StationDecl(station) => stations.push(station.clone()),
             Statement::ThreadDecl(thread) => threads.push(thread),
             Statement::FunctionDecl(function) => functions.push(function),
-            _ => return Err(RuntimeError::Message("standalone thread execution accepts only station, thread, and function declarations".to_owned())),
+            Statement::VariableDecl(_) | Statement::ListDecl(_) | Statement::DictDecl(_) => globals.push(statement),
+            _ => return Err(RuntimeError::Message("standalone thread execution accepts only station, thread, function, and per-train global declarations".to_owned())),
+        }
+    }
+    let mut global_names = BTreeSet::new();
+    for global in &globals {
+        let name = train_decl_name(global).expect("global declaration has a name");
+        if !global_names.insert(name) {
+            return Err(RuntimeError::Message(format!("duplicate train global `{name}`")));
         }
     }
     if threads.is_empty() {
@@ -725,7 +734,7 @@ pub fn compile_thread_program(program: &Program) -> Result<(Vec<StationDecl>, Ve
             train_visit_statement(statement, &mut |expression| train_validate_spawn_expression(expression, &thread_names))?;
         }
     }
-    let plans = threads.into_iter().map(|thread| compile_train_plan_with_functions(thread, &stations, &functions))
+    let plans = threads.into_iter().map(|thread| compile_train_plan_with_functions(thread, &stations, &functions, &globals))
         .collect::<Result<Vec<_>, _>>()?;
     Ok((stations, plans))
 }
@@ -944,12 +953,17 @@ fn run_thread_main(
     arguments: NumberedInputArguments,
 ) -> Result<RunOutput, RuntimeError> {
     let declarations = Program::new(program.statements.iter().filter(|statement|
-        matches!(statement, Statement::FunctionDecl(_))).cloned().collect());
-    let compiled = compile_program(&declarations)?;
+        matches!(statement, Statement::FunctionDecl(_) | Statement::VariableDecl(_)
+            | Statement::ListDecl(_) | Statement::DictDecl(_))).cloned().collect());
+    let compiled = compile_program_without_main_call(&declarations)?;
     let main = compiled.functions.get("std::main")
         .ok_or_else(|| RuntimeError::Message("thread main is missing".to_owned()))?;
     let mut runtime = Runtime::new_with_arguments(input, arguments);
     runtime.program = Some(ProgramHandle::Borrowed(&compiled));
+    match runtime.exec_active_block(compiled.entry)? {
+        Flow::None => {},
+        _ => return Err(RuntimeError::Message("train global initializer cannot control program flow".to_owned())),
+    }
     let result = runtime.with_scope(|runtime| runtime.exec_active_block(main.body))?;
     match result {
         Flow::Return(value) if matches!(value.data, RuntimeData::Int(_))
@@ -1202,6 +1216,14 @@ pub fn run_program_with_arguments(
 }
 
 pub fn compile_program(program: &Program) -> Result<CompiledProgram, RuntimeError> {
+    compile_program_with_main_call(program, true)
+}
+
+fn compile_program_without_main_call(program: &Program) -> Result<CompiledProgram, RuntimeError> {
+    compile_program_with_main_call(program, false)
+}
+
+fn compile_program_with_main_call(program: &Program, append_main: bool) -> Result<CompiledProgram, RuntimeError> {
     let mut compiler = StatementCompiler::new(&[]);
     let mut functions = HashMap::new();
     let mut entry_statements = Vec::new();
@@ -1226,7 +1248,7 @@ pub fn compile_program(program: &Program) -> Result<CompiledProgram, RuntimeErro
             entry_statements.push(statement.clone());
         }
     }
-    if has_main {
+    if has_main && append_main {
         entry_statements.push(Statement::Expression(Expression::Call {
             name: "std::main".to_owned(),
             args: Vec::new(),
@@ -1246,13 +1268,14 @@ pub fn compile_train_plan(
     thread: &ThreadDecl,
     stations: &[StationDecl],
 ) -> Result<CompiledTrainPlan, RuntimeError> {
-    compile_train_plan_with_functions(thread, stations, &[])
+    compile_train_plan_with_functions(thread, stations, &[], &[])
 }
 
 fn compile_train_plan_with_functions(
     thread: &ThreadDecl,
     stations: &[StationDecl],
     helpers: &[&FunctionDecl],
+    globals: &[&Statement],
 ) -> Result<CompiledTrainPlan, RuntimeError> {
     let links: HashMap<&str, &[String]> = stations
         .iter()
@@ -1273,8 +1296,16 @@ fn compile_train_plan_with_functions(
         })
     }).collect();
     let reserved = station_owners.keys().copied()
+        .chain(globals.iter().filter_map(|statement| train_decl_name(statement)))
         .chain(thread.fields.iter().filter_map(train_decl_name))
         .collect::<std::collections::HashSet<_>>();
+    for field in &thread.fields {
+        if let Some(name) = train_decl_name(field) {
+            if globals.iter().any(|global| train_decl_name(global) == Some(name)) {
+                return Err(RuntimeError::Message(format!("thread `{}` field `{name}` conflicts with a library global", thread.name)));
+            }
+        }
+    }
     validate_thread_body_declarations(thread, &reserved)
         .map_err(|error| RuntimeError::Message(format!("{error:?}")))?;
     for function in helpers {
@@ -1286,7 +1317,8 @@ fn compile_train_plan_with_functions(
             return Err(RuntimeError::Message(format!("duplicate function `{}`", function.name)));
         }
     }
-    let fields = compiler.compile_block(&thread.fields, &[])?;
+    let fields = compiler.compile_block(&globals.iter().map(|statement| (*statement).clone())
+        .chain(thread.fields.iter().cloned()).collect::<Vec<_>>(), &[])?;
     if thread.body.iter().any(|statement| !matches!(statement, Statement::Go { .. }) && train_contains_go(statement)) {
         train_validate_resumable_body(thread, stations)?;
         compiler.allow_train_go = true;
@@ -1298,7 +1330,8 @@ fn compile_train_plan_with_functions(
         });
     }
     let mut current = thread.start.clone();
-    let private_names: BTreeSet<&str> = thread.fields.iter().filter_map(train_decl_name).collect();
+    let private_names: BTreeSet<&str> = globals.iter().filter_map(|statement| train_decl_name(statement))
+        .chain(thread.fields.iter().filter_map(train_decl_name)).collect();
     let mut pending = Vec::new();
     let mut segments = Vec::new();
     for statement in &thread.body {
@@ -1810,6 +1843,7 @@ fn train_decl_name(statement: &Statement) -> Option<&str> {
     match statement {
         Statement::VariableDecl(decl) => Some(&decl.name),
         Statement::ListDecl(decl) => Some(&decl.name),
+        Statement::DictDecl(decl) => Some(&decl.name),
         _ => None,
     }
 }

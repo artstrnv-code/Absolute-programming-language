@@ -24,11 +24,19 @@ apl compile examples/threads_spawn.apl build/threads_spawn
 input flags (`-1 value`, `-2 value`, and so on) work with both `run` and
 `run-ir` for thread programs.
 
+APL library functions can be imported with `include >> name` and called with
+an explicit namespace, for example `math::sqrt(81)` in
+[`threads_math_import.apl`](../examples/threads_math_import.apl). The compiler
+loads the packaged APL source and embeds it in the train IR, so `run-ir` does
+not need the library directory. Library globals are initialized separately
+for each train and for `std::main`; they are not shared station state. DLL
+imports and the native assembly compiler are outside this experimental path.
+
 The standalone execution path accepts an optional `AVInt std::main()` as a
 one-time initializer. It runs before any declared train starts, and its
 output precedes train output. Main and trains receive separate copies of the
 program input; main cannot access station fields directly. Ordinary top-level
-code and imported libraries remain unsupported. `go` inside `if`, `while`, `match`, and
+statements remain unsupported. `go` inside `if`, `while`, `match`, and
 `pick` now saves its active frames while parked. See
 [`threads_nested_go.apl`](../examples/threads_nested_go.apl).
 `apl build`/`compile` and Studio F7

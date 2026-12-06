@@ -38,6 +38,11 @@ fn main() {
 
             if let Ok(program) = apl_parser::parse_program(&source) {
                 if program.statements.iter().any(|statement| matches!(statement, apl_core::Statement::ThreadDecl(_))) {
+                    let program = apl_compiler::prepare_thread_program_for_source(Path::new(&path), &source)
+                        .unwrap_or_else(|error| {
+                            eprintln!("thread compile error: {error:?}");
+                            process::exit(1);
+                        });
                     if command == "check" {
                         apl_runtime::compile_thread_program(&program).unwrap_or_else(|error| {
                             eprintln!("thread compile error: {error:?}");

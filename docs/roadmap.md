@@ -16,6 +16,14 @@ The security contract still needs an explicit implicit-flow rule for `if` and
 secret predicates with observable bodies or tracking a protected program
 counter and tainting effects performed under it.
 
+Future secret-branch work should also consider timing: equalize the execution
+of approved secret-dependent branches where a fixed-work implementation is
+possible. Merely padding branches to the same instruction count is insufficient
+because memory access, allocation, FFI, and scheduling can remain observable.
+Until a specific operation has a tested constant-time contract, reject
+secret-dependent control flow that can affect observable behavior. This is a
+security design task, not current APL syntax or a compiler guarantee.
+
 ## Near-Term Sequence
 
 1. Completed: public `exclude "symbol" << library` end to end,
