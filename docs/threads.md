@@ -119,7 +119,9 @@ The host scheduler also has an experimental `TrainStep::Join` transition: it
 releases the waiter's station and native worker, then requeues the waiter at
 that station when the target finishes or is cancelled. The APL syntax and
 result contract for joining a particular train remain to be designed. A
-dependency cycle between joins can still leave trains parked indefinitely.
+dependency cycle made only of `join` waits is rejected before the wait is
+committed; the host engine cancels the offending train and wakes its waiters.
+Other application-level wait cycles can still park trains.
 
 ## Model
 

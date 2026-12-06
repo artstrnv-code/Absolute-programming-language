@@ -40,6 +40,7 @@ pub enum ScheduleError {
     NotCancelled,
     NotFinished,
     JoinSelf,
+    JoinCycle { train: TrainId, target: TrainId },
 }
 
 /// A station field or a train's private cargo field. `Some(Vec::new())` is an
@@ -320,6 +321,13 @@ impl<S, T> Scheduler<S, T> {
         self.train_state(target)?;
         if train_id == target {
             return Err(ScheduleError::JoinSelf);
+        }
+        let mut dependency = target;
+        while let TrainState::WaitingFor { target: next, .. } = self.trains[dependency.0].state {
+            if next == train_id {
+                return Err(ScheduleError::JoinCycle { train: train_id, target });
+            }
+            dependency = next;
         }
         self.stations[station_id.0].occupant = None;
         if matches!(self.trains[target.0].state, TrainState::Finished | TrainState::Cancelled) {
@@ -1069,6 +1077,49 @@ mod tests {
         assert_eq!(scheduler.join(train, TrainId(999)), Err(ScheduleError::UnknownTrain));
         assert_eq!(scheduler.train_state(train), Ok(TrainState::Admitted(station)));
         assert_eq!(scheduler.with_admitted(train, |_, _| 42), Ok(42));
+    }
+
+    #[test]
+    fn join_cycle_is_rejected_without_releasing_station() {
+        let mut scheduler = Scheduler::<(), ()>::new();
+        let first_station = scheduler.add_station(()).unwrap();
+        let second_station = scheduler.add_station(()).unwrap();
+        let first = scheduler.spawn(first_station, (), None).unwrap();
+        let second = scheduler.spawn(second_station, (), None).unwrap();
+        assert_eq!(scheduler.admit_next().unwrap(), Some((first, first_station)));
+        scheduler.join(first, second).unwrap();
+        assert_eq!(scheduler.admit_next().unwrap(), Some((second, second_station)));
+        assert_eq!(scheduler.join(second, first),
+            Err(ScheduleError::JoinCycle { train: second, target: first }));
+        assert_eq!(scheduler.train_state(second), Ok(TrainState::Admitted(second_station)));
+        scheduler.finish(second).unwrap();
+        assert_eq!(scheduler.train_state(first), Ok(TrainState::Queued(first_station)));
+    }
+
+    #[test]
+    fn cyclic_join_cancels_offender_and_wakes_existing_waiter() {
+        let mut engine = Engine::<(), ()>::new();
+        let first_station = engine.add_station(()).unwrap();
+        let second_station = engine.add_station(()).unwrap();
+        let second_id = Arc::new(Mutex::new(None));
+        let first_target = Arc::clone(&second_id);
+        let mut first_resumed = false;
+        let first = engine.spawn(first_station, (), None, move |_, _| {
+            if first_resumed {
+                TrainStep::Finish
+            } else {
+                first_resumed = true;
+                TrainStep::Join { target: first_target.lock().unwrap().unwrap() }
+            }
+        }).unwrap();
+        let second = engine.spawn(second_station, (), None,
+            move |_, _| TrainStep::Join { target: first }).unwrap();
+        *second_id.lock().unwrap() = Some(second);
+        let report = engine.run_workers_report(1).unwrap();
+        assert_eq!(report.status, PoolRun::Completed);
+        assert_eq!(report.errors, vec![ScheduleError::JoinCycle { train: second, target: first }]);
+        assert_eq!(engine.scheduler().train_state(second), Ok(TrainState::Cancelled));
+        assert_eq!(engine.scheduler().train_state(first), Ok(TrainState::Finished));
     }
 
     #[test]
