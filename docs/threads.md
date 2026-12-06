@@ -122,6 +122,8 @@ result contract for joining a particular train remain to be designed. A
 dependency cycle made only of `join` waits is rejected before the wait is
 committed; the host engine cancels the offending train and wakes its waiters.
 Other application-level wait cycles can still park trains.
+The host `TrainSession::parked_train_details` includes both station admission
+and join waits; `join_waits` reports the waiter and target IDs separately.
 
 ## Model
 

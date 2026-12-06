@@ -427,8 +427,8 @@ impl TrainSession {
         self.station_ids.get(name).copied()
     }
 
-    /// Reports queued trains. After `PoolRun::Parked`, every reported train is
-    /// waiting without occupying a worker or station.
+    /// Reports trains waiting for station admission or another train. After
+    /// `PoolRun::Parked`, none occupies a worker or station.
     pub fn parked_trains(&self) -> Vec<(String, String)> {
         let mut parked = self.parked_train_details().into_iter()
             .map(|(_, name, station)| (name, station)).collect::<Vec<_>>();
@@ -440,12 +440,24 @@ impl TrainSession {
     /// thread remain distinguishable to the host.
     pub fn parked_train_details(&self) -> Vec<(TrainId, String, String)> {
         self.train_order.iter().filter_map(|id| {
-            let TrainState::Queued(station_id) = self.engine.scheduler().train_state(*id).ok()? else {
-                return None;
+            let station_id = match self.engine.scheduler().train_state(*id).ok()? {
+                TrainState::Queued(station) | TrainState::WaitingFor { station, .. } => station,
+                _ => return None,
             };
             let station = self.station_ids.iter().find(|(_, candidate)| **candidate == station_id)?.0;
             let name = self.train_names.get(id)?;
             Some((*id, name.clone(), station.clone()))
+        }).collect()
+    }
+
+    /// Stable waiter and target IDs for trains parked on a join. This lets a
+    /// host debugger distinguish a join wait from station admission.
+    pub fn join_waits(&self) -> Vec<(TrainId, TrainId)> {
+        self.train_order.iter().filter_map(|id| {
+            let TrainState::WaitingFor { target, .. } = self.engine.scheduler().train_state(*id).ok()? else {
+                return None;
+            };
+            Some((*id, target))
         }).collect()
     }
 
@@ -6811,6 +6823,7 @@ mod tests {
         let bytes = apl_ir::encode_program(&program).unwrap();
         assert_eq!(run_ir_bytes(&bytes, vec![]).unwrap().stdout, "111");
     }
+
 
     #[test]
     fn thread_program_checks_main_shape_and_station_isolation() {
