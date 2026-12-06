@@ -1068,6 +1068,27 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_join_waiter_does_not_cancel_target_or_requeue_waiter() {
+        let mut engine = Engine::<bool, ()>::new();
+        let waiting_station = engine.add_station(false).unwrap();
+        let target_station = engine.add_station(false).unwrap();
+        let target = engine.spawn(target_station, (), Some(Box::new(|_, ready| Ok(*ready))),
+            |_, _| TrainStep::Finish).unwrap();
+        let waiter = engine.spawn(waiting_station, (), None,
+            move |_, _| TrainStep::Join { target }).unwrap();
+        assert_eq!(engine.run_workers(1), Ok(PoolRun::Parked));
+        assert_eq!(engine.scheduler().train_state(waiter),
+            Ok(TrainState::WaitingFor { target, station: waiting_station }));
+        engine.cancel(waiter).unwrap();
+        assert_eq!(engine.scheduler().train_state(waiter), Ok(TrainState::Cancelled));
+        assert_eq!(engine.scheduler().train_state(target), Ok(TrainState::Queued(target_station)));
+        engine.with_free_station(target_station, |ready| *ready = true).unwrap();
+        assert_eq!(engine.run_workers(1), Ok(PoolRun::Completed));
+        assert_eq!(engine.scheduler().train_state(target), Ok(TrainState::Finished));
+        assert_eq!(engine.scheduler().train_state(waiter), Ok(TrainState::Cancelled));
+    }
+
+    #[test]
     fn invalid_join_keeps_station_and_train_admitted() {
         let mut scheduler = Scheduler::<(), ()>::new();
         let station = scheduler.add_station(()).unwrap();
