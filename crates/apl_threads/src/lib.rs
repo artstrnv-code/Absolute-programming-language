@@ -89,13 +89,14 @@ impl<V> Slot<V> {
     }
 }
 
-/// The only inputs to an admission guard are the requesting train's baggage
-/// and the destination station's state. APL's checker will also have to reject
-/// secret-dependent guards before constructing one of these callbacks.
+/// A guard must depend only on the requesting train's baggage and the
+/// destination station's state. False results are cached until that station
+/// changes; closures observing external mutable state violate this contract.
 pub type Guard<S, T> = Box<dyn Fn(&T, &S) -> Result<bool, String> + Send + Sync>;
 
 struct Station<S> {
     state: Option<S>,
+    generation: u64,
     outgoing: Vec<StationId>,
     occupant: Option<TrainId>,
     queue: VecDeque<TrainId>,
@@ -105,6 +106,7 @@ struct Train<S, T> {
     baggage: Option<T>,
     state: TrainState,
     guard: Option<Guard<S, T>>,
+    false_guard_generation: Option<u64>,
 }
 
 /// Owns a fixed graph and its virtual trains. `admit_next` never waits: an
@@ -139,6 +141,7 @@ impl<S, T> Scheduler<S, T> {
         let id = StationId(self.stations.len());
         self.stations.push(Station {
             state: Some(state),
+            generation: 0,
             outgoing: Vec::new(),
             occupant: None,
             queue: VecDeque::new(),
@@ -176,6 +179,7 @@ impl<S, T> Scheduler<S, T> {
             baggage: Some(baggage),
             state: TrainState::Queued(start),
             guard,
+            false_guard_generation: None,
         });
         self.stations[start.0].queue.push_back(id);
         Ok(id)
@@ -197,6 +201,10 @@ impl<S, T> Scheduler<S, T> {
             let mut failure = None;
             for (position, train_id) in station.queue.iter().copied().enumerate() {
                 let train = &self.trains[train_id.0];
+                if train.guard.is_some()
+                    && train.false_guard_generation == Some(station.generation) {
+                    continue;
+                }
                 let outcome = train.guard.as_ref().map_or(Ok(Ok(true)), |guard| {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         guard(
@@ -210,7 +218,9 @@ impl<S, T> Scheduler<S, T> {
                         candidate = Some(position);
                         break;
                     }
-                    Ok(Ok(false)) => {}
+                    Ok(Ok(false)) => {
+                        self.trains[train_id.0].false_guard_generation = Some(station.generation);
+                    }
                     Ok(Err(reason)) => {
                         failure = Some(ScheduleError::GuardFailed {
                             train: train_id,
@@ -243,6 +253,7 @@ impl<S, T> Scheduler<S, T> {
             self.stations[station_id.0].occupant = Some(train_id);
             self.trains[train_id.0].state = TrainState::Admitted(station_id);
             self.trains[train_id.0].guard = None;
+            self.trains[train_id.0].false_guard_generation = None;
             self.next_station = (station_id.0 + 1) % count;
             return Ok(Some((train_id, station_id)));
         }
@@ -279,7 +290,9 @@ impl<S, T> Scheduler<S, T> {
         if station.occupant.is_some() {
             return Err(ScheduleError::StationOccupied);
         }
-        Ok(update(station.state.as_mut().expect("free station has state")))
+        let result = update(station.state.as_mut().expect("free station has state"));
+        station.generation = station.generation.wrapping_add(1);
+        Ok(result)
     }
 
     /// Releases the current station before queuing at the next one. A failed
@@ -299,9 +312,11 @@ impl<S, T> Scheduler<S, T> {
             });
         }
         self.stations[from.0].occupant = None;
+        self.stations[from.0].generation = self.stations[from.0].generation.wrapping_add(1);
         let train = &mut self.trains[train_id.0];
         train.state = TrainState::Queued(destination);
         train.guard = guard;
+        train.false_guard_generation = None;
         self.stations[destination.0].queue.push_back(train_id);
         Ok(())
     }
@@ -309,6 +324,7 @@ impl<S, T> Scheduler<S, T> {
     pub fn finish(&mut self, train_id: TrainId) -> Result<(), ScheduleError> {
         let station_id = self.admitted_station(train_id)?;
         self.stations[station_id.0].occupant = None;
+        self.stations[station_id.0].generation = self.stations[station_id.0].generation.wrapping_add(1);
         self.trains[train_id.0].state = TrainState::Finished;
         self.wake_joiners(train_id);
         Ok(())
@@ -330,6 +346,7 @@ impl<S, T> Scheduler<S, T> {
             dependency = next;
         }
         self.stations[station_id.0].occupant = None;
+        self.stations[station_id.0].generation = self.stations[station_id.0].generation.wrapping_add(1);
         if matches!(self.trains[target.0].state, TrainState::Finished | TrainState::Cancelled) {
             self.trains[train_id.0].state = TrainState::Queued(station_id);
             self.stations[station_id.0].queue.push_back(train_id);
@@ -355,7 +372,10 @@ impl<S, T> Scheduler<S, T> {
     pub fn cancel(&mut self, train_id: TrainId) -> Result<(), ScheduleError> {
         let state = self.train_state(train_id)?;
         match state {
-            TrainState::Admitted(station_id) => self.stations[station_id.0].occupant = None,
+            TrainState::Admitted(station_id) => {
+                self.stations[station_id.0].occupant = None;
+                self.stations[station_id.0].generation = self.stations[station_id.0].generation.wrapping_add(1);
+            }
             TrainState::Queued(station_id) => self.stations[station_id.0]
                 .queue
                 .retain(|candidate| *candidate != train_id),
@@ -363,6 +383,7 @@ impl<S, T> Scheduler<S, T> {
             TrainState::Finished | TrainState::Cancelled => return Ok(()),
         }
         self.trains[train_id.0].guard = None;
+        self.trains[train_id.0].false_guard_generation = None;
         self.trains[train_id.0].state = TrainState::Cancelled;
         self.wake_joiners(train_id);
         Ok(())
@@ -1005,6 +1026,28 @@ mod tests {
         engine.with_free_station(station, |ready| *ready = true).unwrap();
         assert_eq!(engine.run_workers(2), Ok(PoolRun::Completed));
         assert_eq!(engine.scheduler().train_state(waiting), Ok(TrainState::Finished));
+    }
+
+    #[test]
+    fn false_guard_is_rechecked_only_after_destination_changes() {
+        let mut engine = Engine::<bool, ()>::new();
+        let inbox = engine.add_station(false).unwrap();
+        let unrelated = engine.add_station(false).unwrap();
+        let checks = Arc::new(AtomicUsize::new(0));
+        let guard_checks = Arc::clone(&checks);
+        let waiting = engine.spawn(inbox, (), Some(Box::new(move |_, ready| {
+            guard_checks.fetch_add(1, Ordering::SeqCst);
+            Ok(*ready)
+        })), |_, _| TrainStep::Finish).unwrap();
+        for _ in 0..12 {
+            engine.spawn(unrelated, (), None, |_, _| TrainStep::Finish).unwrap();
+        }
+        assert_eq!(engine.run_workers(1), Ok(PoolRun::Parked));
+        assert_eq!(checks.load(Ordering::SeqCst), 1);
+        assert_eq!(engine.scheduler().train_state(waiting), Ok(TrainState::Queued(inbox)));
+        engine.with_free_station(inbox, |ready| *ready = true).unwrap();
+        assert_eq!(engine.run_workers(1), Ok(PoolRun::Completed));
+        assert_eq!(checks.load(Ordering::SeqCst), 2);
     }
 
     #[test]

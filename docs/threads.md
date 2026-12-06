@@ -296,6 +296,10 @@ station. A false guard leaves the train parked without occupying a worker or
 the station, allowing another train to enter and produce the required state.
 After station state changes, the scheduler rechecks parked guards before the
 next admission decision; it does not spin on a false guard.
+It caches a false result until that destination station changes. Unrelated
+trains can finish without repeatedly evaluating the parked guard. A host guard
+must depend only on its train baggage and destination station state; an
+external mutable value captured by the callback is outside this contract.
 If evaluating a guard fails, the scheduler removes only that train from the
 queue and reports the error. A failed train body follows the same isolation
 rule. The host can take cancelled baggage once through
