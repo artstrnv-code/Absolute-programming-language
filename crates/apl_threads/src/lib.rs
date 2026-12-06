@@ -19,6 +19,7 @@ pub struct TrainId(usize);
 pub enum TrainState {
     Queued(StationId),
     Admitted(StationId),
+    WaitingFor { target: TrainId, station: StationId },
     Finished,
     Cancelled,
 }
@@ -38,6 +39,7 @@ pub enum ScheduleError {
     ContinuationFailed { train: TrainId, reason: String },
     NotCancelled,
     NotFinished,
+    JoinSelf,
 }
 
 /// A station field or a train's private cargo field. `Some(Vec::new())` is an
@@ -307,7 +309,38 @@ impl<S, T> Scheduler<S, T> {
         let station_id = self.admitted_station(train_id)?;
         self.stations[station_id.0].occupant = None;
         self.trains[train_id.0].state = TrainState::Finished;
+        self.wake_joiners(train_id);
         Ok(())
+    }
+
+    /// Releases the station while this train waits for another to terminate.
+    /// Neither the station nor a native worker is held by the waiter.
+    pub fn join(&mut self, train_id: TrainId, target: TrainId) -> Result<(), ScheduleError> {
+        let station_id = self.admitted_station(train_id)?;
+        self.train_state(target)?;
+        if train_id == target {
+            return Err(ScheduleError::JoinSelf);
+        }
+        self.stations[station_id.0].occupant = None;
+        if matches!(self.trains[target.0].state, TrainState::Finished | TrainState::Cancelled) {
+            self.trains[train_id.0].state = TrainState::Queued(station_id);
+            self.stations[station_id.0].queue.push_back(train_id);
+        } else {
+            self.trains[train_id.0].state = TrainState::WaitingFor { target, station: station_id };
+        }
+        Ok(())
+    }
+
+    fn wake_joiners(&mut self, target: TrainId) {
+        for index in 0..self.trains.len() {
+            let TrainState::WaitingFor { target: awaited, station } = self.trains[index].state else {
+                continue;
+            };
+            if awaited == target {
+                self.trains[index].state = TrainState::Queued(station);
+                self.stations[station.0].queue.push_back(TrainId(index));
+            }
+        }
     }
 
     /// Cancellation releases an occupied station or removes a parked train.
@@ -318,10 +351,12 @@ impl<S, T> Scheduler<S, T> {
             TrainState::Queued(station_id) => self.stations[station_id.0]
                 .queue
                 .retain(|candidate| *candidate != train_id),
+            TrainState::WaitingFor { .. } => {},
             TrainState::Finished | TrainState::Cancelled => return Ok(()),
         }
         self.trains[train_id.0].guard = None;
         self.trains[train_id.0].state = TrainState::Cancelled;
+        self.wake_joiners(train_id);
         Ok(())
     }
 
@@ -354,7 +389,8 @@ impl<S, T> Scheduler<S, T> {
     pub fn has_live_trains(&self) -> bool {
         self.trains
             .iter()
-            .any(|train| matches!(train.state, TrainState::Queued(_) | TrainState::Admitted(_)))
+            .any(|train| matches!(train.state, TrainState::Queued(_) | TrainState::Admitted(_)
+                | TrainState::WaitingFor { .. }))
     }
 
     fn admitted_station(&self, train_id: TrainId) -> Result<StationId, ScheduleError> {
@@ -415,6 +451,9 @@ pub enum TrainStep<S, T> {
         continuation: Continuation<S, T>,
         then: Box<TrainStep<S, T>>,
     },
+    /// Park until another train finishes or is cancelled, then requeue at the
+    /// current station. The continuation can inspect the target's final state.
+    Join { target: TrainId },
     Finish,
     Fail(String),
 }
@@ -585,6 +624,7 @@ impl<S, T> Engine<S, T> {
                     self.spawned.push((child, label));
                     step = *then;
                 }
+                TrainStep::Join { target } => return self.scheduler.join(train_id, target),
                 TrainStep::Finish => return self.scheduler.finish(train_id),
                 TrainStep::Fail(reason) => {
                     self.scheduler.cancel(train_id)?;
@@ -957,6 +997,102 @@ mod tests {
         engine.with_free_station(station, |ready| *ready = true).unwrap();
         assert_eq!(engine.run_workers(2), Ok(PoolRun::Completed));
         assert_eq!(engine.scheduler().train_state(waiting), Ok(TrainState::Finished));
+    }
+
+    #[test]
+    fn join_parks_without_holding_worker_or_station() {
+        let mut engine = Engine::<(), ()>::new();
+        let waiting_station = engine.add_station(()).unwrap();
+        let target_station = engine.add_station(()).unwrap();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let target_order = Arc::clone(&order);
+        let target = engine.spawn(target_station, (), None, move |_, _| {
+            target_order.lock().unwrap().push("target");
+            TrainStep::Finish
+        }).unwrap();
+        let waiter_order = Arc::clone(&order);
+        let mut joined = false;
+        let waiter = engine.spawn(waiting_station, (), None, move |_, _| {
+            if !joined {
+                joined = true;
+                TrainStep::Join { target }
+            } else {
+                waiter_order.lock().unwrap().push("waiter");
+                TrainStep::Finish
+            }
+        }).unwrap();
+        let other_order = Arc::clone(&order);
+        engine.spawn(waiting_station, (), None, move |_, _| {
+            other_order.lock().unwrap().push("other");
+            TrainStep::Finish
+        }).unwrap();
+        assert_eq!(engine.run_workers(1), Ok(PoolRun::Completed));
+        assert_eq!(engine.scheduler().train_state(waiter), Ok(TrainState::Finished));
+        let order = order.lock().unwrap();
+        assert_eq!(order.len(), 3);
+        assert!(order.iter().position(|event| *event == "other")
+            < order.iter().position(|event| *event == "waiter"));
+        assert!(order.iter().position(|event| *event == "target")
+            < order.iter().position(|event| *event == "waiter"));
+    }
+
+    #[test]
+    fn cancelling_join_target_wakes_waiter() {
+        let mut engine = Engine::<(), ()>::new();
+        let station = engine.add_station(()).unwrap();
+        let target = engine.spawn(station, (), Some(Box::new(|_, _| Ok(false))),
+            |_, _| TrainStep::Finish).unwrap();
+        let mut joined = false;
+        let waiter = engine.spawn(station, (), None, move |_, _| {
+            if !joined {
+                joined = true;
+                TrainStep::Join { target }
+            } else {
+                TrainStep::Finish
+            }
+        }).unwrap();
+        assert_eq!(engine.run_workers(1), Ok(PoolRun::Parked));
+        assert_eq!(engine.scheduler().train_state(waiter),
+            Ok(TrainState::WaitingFor { target, station }));
+        engine.cancel(target).unwrap();
+        assert_eq!(engine.run_workers(1), Ok(PoolRun::Completed));
+        assert_eq!(engine.scheduler().train_state(waiter), Ok(TrainState::Finished));
+    }
+
+    #[test]
+    fn invalid_join_keeps_station_and_train_admitted() {
+        let mut scheduler = Scheduler::<(), ()>::new();
+        let station = scheduler.add_station(()).unwrap();
+        let train = scheduler.spawn(station, (), None).unwrap();
+        assert_eq!(scheduler.admit_next().unwrap(), Some((train, station)));
+        assert_eq!(scheduler.join(train, train), Err(ScheduleError::JoinSelf));
+        assert_eq!(scheduler.join(train, TrainId(999)), Err(ScheduleError::UnknownTrain));
+        assert_eq!(scheduler.train_state(train), Ok(TrainState::Admitted(station)));
+        assert_eq!(scheduler.with_admitted(train, |_, _| 42), Ok(42));
+    }
+
+    #[test]
+    fn failed_join_target_wakes_waiter_in_same_worker_run() {
+        let mut engine = Engine::<(), ()>::new();
+        let waiting_station = engine.add_station(()).unwrap();
+        let target_station = engine.add_station(()).unwrap();
+        let target = engine.spawn(target_station, (), None,
+            |_, _| TrainStep::Fail("bad work".to_owned())).unwrap();
+        let mut joined = false;
+        let waiter = engine.spawn(waiting_station, (), None, move |_, _| {
+            if !joined {
+                joined = true;
+                TrainStep::Join { target }
+            } else {
+                TrainStep::Finish
+            }
+        }).unwrap();
+        let report = engine.run_workers_report(1).unwrap();
+        assert_eq!(report.status, PoolRun::Completed);
+        assert_eq!(report.errors, vec![ScheduleError::ContinuationFailed {
+            train: target, reason: "bad work".to_owned(),
+        }]);
+        assert_eq!(engine.scheduler().train_state(waiter), Ok(TrainState::Finished));
     }
 
     #[test]

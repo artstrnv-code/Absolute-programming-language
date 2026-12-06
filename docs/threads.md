@@ -115,6 +115,11 @@ The worker, parking, and wakeup primitives now work on Windows without a
 complete Windows or Linux library. The provisional `threads::take`, `put`,
 `clear`, and `spawn` calls expose part of the interface; packaging them as a
 normal `threads` library and finalizing the syntax remain future work.
+The host scheduler also has an experimental `TrainStep::Join` transition: it
+releases the waiter's station and native worker, then requeues the waiter at
+that station when the target finishes or is cancelled. The APL syntax and
+result contract for joining a particular train remain to be designed. A
+dependency cycle between joins can still leave trains parked indefinitely.
 
 ## Model
 
