@@ -18,6 +18,11 @@ apl run-ir train.aplir
 # 42
 apl compile examples/threads_spawn.apl build/threads_spawn
 # build/threads_spawn/target/debug/threads_spawn_compiled.exe
+abs run examples/threads_main.apl
+# Starting trains
+# 42
+abs build examples/threads_main.apl as exe
+# dist/threads_main.exe
 ```
 
 `emit` stores a portable thread program that `run-ir` can execute. Numbered
@@ -31,6 +36,9 @@ loads the packaged APL source and embeds it in the train IR, so `run-ir` does
 not need the library directory. Library globals are initialized separately
 for each train and for `std::main`; they are not shared station state. DLL
 imports and the native assembly compiler are outside this experimental path.
+For executable projects, ABS selects the IR host runtime backend automatically
+when it sees a `thread` declaration. This produces a standalone EXE through
+Cargo; the train body is still executed by the Rust runtime in that EXE.
 
 The standalone execution path accepts an optional `AVInt std::main()` as a
 one-time initializer. It runs before any declared train starts, and its

@@ -30,7 +30,10 @@ intermediate files go to `build/`. Both directories are ignored by Git.
 `abs build main.apl as exe` explicitly selects the executable format. The
 executable is compiled with Cargo's release profile. `abs run` uses the debug
 profile for quicker repeated runs and leaves the optimized `dist/` executable
-intact. The CLI also exposes
+intact. ABS now selects the APL host runtime backend for a source containing
+`thread` declarations; that backend embeds the train IR in the executable.
+Other sources continue through the native compiler. The CLI exposes
+`apl compile-auto` and `apl compile-auto-release` for the same selection, and
 `apl compile-native-release <file> [output-directory]`; its executable is under
 `target/release/` in the generated package.
 

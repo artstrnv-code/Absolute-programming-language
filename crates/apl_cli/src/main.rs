@@ -497,7 +497,8 @@ fn main() {
                 Err(error) => exit_compile_error("emit-assembly-native", error),
             }
         }
-        "build-native" | "compile-native" | "compile-native-release" => {
+        "build-native" | "compile-native" | "compile-native-release"
+        | "compile-auto" | "compile-auto-release" => {
             let Some(path) = args.next() else {
                 eprintln!("missing source path");
                 process::exit(2);
@@ -513,11 +514,33 @@ fn main() {
                     .to_owned(),
             };
 
-            if (command == "compile-native" || command == "compile-native-release")
+            if (command == "compile-native" || command == "compile-native-release"
+                || command == "compile-auto" || command == "compile-auto-release")
                 && target != apl_compiler::host_native_target().unwrap_or("")
             {
                 eprintln!("{command} target `{target}` does not match this host");
                 process::exit(2);
+            }
+
+            if command == "compile-auto" || command == "compile-auto-release" {
+                let source = fs::read_to_string(&path).unwrap_or_else(|error| {
+                    eprintln!("failed to read `{path}`: {error}");
+                    process::exit(1);
+                });
+                let program = apl_parser::parse_program(&source)
+                    .unwrap_or_else(|error| exit_compile_error("compile-auto", error.into()));
+                if program.statements.iter().any(|statement|
+                    matches!(statement, apl_core::Statement::ThreadDecl(_))) {
+                    let output = apl_compiler::build_executable_package(
+                        Path::new(&path), &output_dir, apl_compiler::STANDARD_PRELUDE,
+                    ).unwrap_or_else(|error| exit_compile_error("compile-auto", error));
+                    println!("thread program: host runtime backend");
+                    compile_generated_package_with_profile(
+                        &output.package_name, &output.package_dir, &output.manifest_path,
+                        command == "compile-auto-release",
+                    );
+                    return;
+                }
             }
 
             match apl_compiler::build_native_executable_package(
@@ -528,7 +551,7 @@ fn main() {
                 Ok(output) => finish_native_build(
                     output,
                     command != "build-native",
-                    command == "compile-native-release",
+                    command == "compile-native-release" || command == "compile-auto-release",
                 ),
                 Err(error) => exit_compile_error("build-native", error),
             }
@@ -820,7 +843,7 @@ fn print_thread_report(report: apl_runtime::ThreadRunReport) {
 
 fn print_usage() {
     eprintln!(
-        "usage: apl --check <file>\n       apl build-lib <source.apl> [output.aplmod]\n       apl <check|run|emit|run-ir|emit-module|emit-standard-module|emit-bootstrap-compiler|extend-module|emit-linked|emit-linked-module|emit-linked-bootstrap|emit-linked-native-bootstrap|run-linked|inspect-linked|emit-native-ir|inspect-native-ir|emit-assembly|emit-assembly-native|build-native|compile-native|compile-native-release|build-native-linked|compile-native-linked|build-native-bootstrap|compile-native-bootstrap|build-native-toolchain|compile-native-toolchain|build-native-selfhost|compile-native-selfhost|build|compile|build-linked|compile-linked|build-host|compile-host> <file> [-- -1 value -2 value ...]"
+        "usage: apl --check <file>\n       apl build-lib <source.apl> [output.aplmod]\n       apl <check|run|emit|run-ir|emit-module|emit-standard-module|emit-bootstrap-compiler|extend-module|emit-linked|emit-linked-module|emit-linked-bootstrap|emit-linked-native-bootstrap|run-linked|inspect-linked|emit-native-ir|inspect-native-ir|emit-assembly|emit-assembly-native|build-native|compile-native|compile-native-release|compile-auto|compile-auto-release|build-native-linked|compile-native-linked|build-native-bootstrap|compile-native-bootstrap|build-native-toolchain|compile-native-toolchain|build-native-selfhost|compile-native-selfhost|build|compile|build-linked|compile-linked|build-host|compile-host> <file> [-- -1 value -2 value ...]"
     );
 }
 

@@ -230,17 +230,34 @@ func AVInt abs.build(AVStr compiler, AVStr path, AVStr kind, AVBool release) {
       return 1
     }
   }
-  VTime compile_command = " compile-native "
+  VTime compile_command = " compile-auto "
   VTime profile = "debug"
   if release {
-    compile_command = " compile-native-release "
+    compile_command = " compile-auto-release "
     profile = "release"
+  }
+  VTime native_built = std::join([work, "/target/", profile, "/", abs.stem(path), "_compiled_native.exe"], "")
+  VTime host_built = std::join([work, "/target/", profile, "/", abs.stem(path), "_compiled.exe"], "")
+  if fs::exists(native_built) {
+    if fs::remove(native_built) != true {
+      out "ABS: could not clear old native executable\n"
+      return 1
+    }
+  }
+  if fs::exists(host_built) {
+    if fs::remove(host_built) != true {
+      out "ABS: could not clear old thread executable\n"
+      return 1
+    }
   }
   AVInt native_status = abs.invoke(std::join([abs.quote(compiler), compile_command, abs.quote(path), " ", abs.quote(work)], ""))
   if native_status != 0 {
     return native_status
   }
-  VTime built = std::join([work, "/target/", profile, "/", abs.stem(path), "_compiled_native.exe"], "")
+  VTime built = native_built
+  if fs::exists(host_built) {
+    built = host_built
+  }
   VTime exe_target = std::join(["dist/", name, ".exe"], "")
   if release != true {
     exe_target = std::join(["build/", name, "-run.exe"], "")
