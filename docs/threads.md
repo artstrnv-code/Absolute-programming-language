@@ -98,6 +98,13 @@ gets fresh private fields and the program's original input values. See
 [`threads_spawn.apl`](../examples/threads_spawn.apl).
 `apl --check` rejects an unknown literal thread name; computed names are
 resolved when the train executes. A secret name is rejected at runtime.
+`threads::spawn("worker")` returns a public positive ID for the particular
+instance it creates. `threads::join(id)` is a standalone statement in a train
+body. It releases the caller's station and worker, then resumes the caller at
+that station after the target finishes or is cancelled. An unknown ID fails
+the caller; a secret ID is rejected. The join does not consume the target or
+transfer its baggage. See [`threads_join.apl`](../examples/threads_join.apl).
+In that example, `child` runs once from its declaration and once from `spawn`.
 The host can cancel a parked train between worker-pool runs and recover its
 private baggage once. `TrainSession::recover_cancelled_baggage` keeps the
 private slots owned by the host; `deposit_recovered_slot` moves one slot into
@@ -123,10 +130,11 @@ The worker, parking, and wakeup primitives now work on Windows without a
 complete Windows or Linux library. The provisional `threads::take`, `put`,
 `clear`, and `spawn` calls expose part of the interface; packaging them as a
 normal `threads` library and finalizing the syntax remain future work.
-The host scheduler also has an experimental `TrainStep::Join` transition: it
-releases the waiter's station and native worker, then requeues the waiter at
-that station when the target finishes or is cancelled. The APL syntax and
-result contract for joining a particular train remain to be designed. A
+The host scheduler also has a `TrainStep::Join` transition: it releases the
+waiter's station and native worker, then requeues the waiter at that station
+when the target finishes or is cancelled. The APL form currently waits for a
+terminal state without returning a result; train failures are reported by the
+run as a whole. A
 dependency cycle made only of `join` waits is rejected before the wait is
 committed; the host engine cancels the offending train and wakes its waiters.
 Other application-level wait cycles can still park trains.
@@ -423,8 +431,8 @@ policy, remains to be specified.
 
 ## Unsettled Interface Decisions
 
-The final forms for spawning, station work, `copy`/`take`/`put`/`snapshot`, and joining a
-train are still open. The recovery route for owned cargo after a failed train
+The final forms for station work, `copy`/`take`/`put`/`snapshot`, and reporting
+the result of a joined train are still open. The recovery route for owned cargo after a failed train
 remains open as described above. Arbitration and starvation policy between
 unrelated incoming edges also remains to be specified. The exact list handoff
 representation and any future class/pointer transfer contract remain

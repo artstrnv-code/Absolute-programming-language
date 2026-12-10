@@ -5,7 +5,7 @@
 //! owns scheduling state; parsing, value protection, and continuation lowering
 //! belong to the compiler and runtime layers.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Condvar, Mutex};
 use std::thread;
 
@@ -41,6 +41,8 @@ pub enum ScheduleError {
     NotFinished,
     JoinSelf,
     JoinCycle { train: TrainId, target: TrainId },
+    UnknownTrainHandle(i64),
+    DuplicateTrainHandle(i64),
 }
 
 /// A station field or a train's private cargo field. `Some(Vec::new())` is an
@@ -477,12 +479,15 @@ pub enum TrainStep<S, T> {
         baggage: T,
         guard: Option<Guard<S, T>>,
         label: Option<String>,
+        handle: Option<i64>,
         continuation: Continuation<S, T>,
         then: Box<TrainStep<S, T>>,
     },
     /// Park until another train finishes or is cancelled, then requeue at the
     /// current station. The continuation can inspect the target's final state.
     Join { target: TrainId },
+    /// A public APL handle assigned when `threads::spawn` was evaluated.
+    JoinHandle { target: i64 },
     Finish,
     Fail(String),
 }
@@ -510,6 +515,7 @@ pub struct Engine<S, T> {
     scheduler: Scheduler<S, T>,
     continuations: Vec<Option<Continuation<S, T>>>,
     spawned: Vec<(TrainId, Option<String>)>,
+    handles: HashMap<i64, TrainId>,
 }
 
 impl<S, T> Default for Engine<S, T> {
@@ -524,6 +530,7 @@ impl<S, T> Engine<S, T> {
             scheduler: Scheduler::new(),
             continuations: Vec::new(),
             spawned: Vec::new(),
+            handles: HashMap::new(),
         }
     }
 
@@ -646,14 +653,27 @@ impl<S, T> Engine<S, T> {
                 TrainStep::Move { destination, guard } => {
                     return self.scheduler.move_to(train_id, destination, guard);
                 }
-                TrainStep::Spawn { start, baggage, guard, label, continuation, then } => {
+                TrainStep::Spawn { start, baggage, guard, label, handle, continuation, then } => {
+                    if let Some(handle) = handle {
+                        if self.handles.contains_key(&handle) {
+                            return Err(ScheduleError::DuplicateTrainHandle(handle));
+                        }
+                    }
                     let child = self.scheduler.spawn(start, baggage, guard)?;
                     debug_assert_eq!(child.0, self.continuations.len());
                     self.continuations.push(Some(continuation));
                     self.spawned.push((child, label));
+                    if let Some(handle) = handle {
+                        self.handles.insert(handle, child);
+                    }
                     step = *then;
                 }
                 TrainStep::Join { target } => return self.scheduler.join(train_id, target),
+                TrainStep::JoinHandle { target } => {
+                    let child = *self.handles.get(&target)
+                        .ok_or(ScheduleError::UnknownTrainHandle(target))?;
+                    return self.scheduler.join(train_id, child);
+                }
                 TrainStep::Finish => return self.scheduler.finish(train_id),
                 TrainStep::Fail(reason) => {
                     self.scheduler.cancel(train_id)?;
@@ -1257,6 +1277,7 @@ mod tests {
                 baggage: (),
                 guard: Some(Box::new(|_, ready| Ok(*ready))),
                 label: None,
+                handle: None,
                 continuation: Box::new(move |_, _| {
                     completed.fetch_add(1, Ordering::SeqCst);
                     TrainStep::Finish
@@ -1268,6 +1289,24 @@ mod tests {
         engine.with_free_station(station, |ready| *ready = true).unwrap();
         assert_eq!(engine.run_workers(2), Ok(PoolRun::Completed));
         assert_eq!(completed.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn duplicate_public_handle_does_not_replace_first_child() {
+        let mut engine = Engine::<(), ()>::new();
+        let station = engine.add_station(()).unwrap();
+        engine.spawn(station, (), None, move |_, _| TrainStep::Spawn {
+            start: station, baggage: (), guard: None, label: None, handle: Some(7),
+            continuation: Box::new(|_, _| TrainStep::Finish),
+            then: Box::new(TrainStep::Spawn {
+                start: station, baggage: (), guard: None, label: None, handle: Some(7),
+                continuation: Box::new(|_, _| TrainStep::Finish),
+                then: Box::new(TrainStep::Finish),
+            }),
+        }).unwrap();
+        let report = engine.run_workers_report(1).unwrap();
+        assert_eq!(report.errors, vec![ScheduleError::DuplicateTrainHandle(7)]);
+        assert_eq!(engine.drain_spawned().len(), 1);
     }
 
     #[test]

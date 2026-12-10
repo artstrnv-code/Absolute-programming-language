@@ -12,7 +12,7 @@ use apl_threads::{Continuation as TrainContinuation, Engine as TrainEngine, Guar
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fs,
-    sync::{Arc, RwLock},
+    sync::{atomic::{AtomicI64, Ordering}, Arc, RwLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -281,8 +281,11 @@ enum TrainFrameKind {
 
 enum TrainProgress {
     Move(String, Option<CompiledExpression>),
+    Join(i64),
     Finish,
 }
+
+static NEXT_TRAIN_HANDLE: AtomicI64 = AtomicI64::new(1);
 
 /// Owns the private state of a cancelled train until the host moves its cargo
 /// to a free station or drops the recovery object.
@@ -668,6 +671,7 @@ fn train_continuation(
                 let guard = guard.map(|expression| train_guard(Arc::clone(&program), expression));
                 TrainStep::Move { destination, guard }
             }
+            Ok(TrainProgress::Join(target)) => TrainStep::JoinHandle { target },
             Ok(TrainProgress::Finish) => TrainStep::Finish,
             Err(error) => TrainStep::Fail(format!("{error:?}")),
         };
@@ -675,7 +679,7 @@ fn train_continuation(
             baggage.runtime.train_spawns.clear();
             return step;
         }
-        for name in std::mem::take(&mut baggage.runtime.train_spawns).into_iter().rev() {
+        for (name, handle) in std::mem::take(&mut baggage.runtime.train_spawns).into_iter().rev() {
             let child_plan = match plans.read().expect("train plan registry is available").get(&name).cloned() {
                 Some(plan) => plan,
                 None => return TrainStep::Fail(format!("unknown thread `{name}`")),
@@ -689,7 +693,7 @@ fn train_continuation(
                 child_plan, Arc::clone(&route_ids), Arc::clone(&plans), input.clone(), arguments.clone(),
             );
             step = TrainStep::Spawn {
-                start, baggage: child_baggage, guard: None, label: Some(name), continuation,
+                start, baggage: child_baggage, guard: None, label: Some(name), handle: Some(handle), continuation,
                 then: Box::new(step),
             };
         }
@@ -851,6 +855,83 @@ fn train_visit_statement(
         for statement in body { train_visit_statement(statement, visit)?; }
     }
     Ok(())
+}
+
+fn train_join_calls_in_expression(expression: &Expression) -> usize {
+    match expression {
+        Expression::Call { name, args } => {
+            usize::from(name == "threads::join")
+                + args.iter().map(train_join_calls_in_expression).sum::<usize>()
+        }
+        Expression::Grouped(inner) | Expression::Unary { expression: inner, .. }
+        | Expression::Unpack(inner) => train_join_calls_in_expression(inner),
+        Expression::Binary { left, right, .. } | Expression::Index { target: left, index: right } =>
+            train_join_calls_in_expression(left) + train_join_calls_in_expression(right),
+        Expression::Slice { target, start, end, step } => {
+            train_join_calls_in_expression(target)
+                + [start, end, step].into_iter().flatten()
+                    .map(|part| train_join_calls_in_expression(part)).sum::<usize>()
+        }
+        Expression::ListLiteral(elements) => elements.iter()
+            .map(|element| train_join_calls_in_expression(&element.value)).sum(),
+        Expression::Literal(_) | Expression::None | Expression::Input | Expression::SecretInput
+        | Expression::Variable(_) | Expression::SelfCheck(_) => 0,
+    }
+}
+
+fn train_valid_join_statements(body: &[Statement]) -> Result<usize, RuntimeError> {
+    let mut count = 0;
+    for statement in body {
+        if let Statement::Expression(Expression::Call { name, args }) = statement {
+            if name == "threads::join" {
+                if args.len() != 1 {
+                    return Err(RuntimeError::Message("threads::join expects one train ID".to_owned()));
+                }
+                count += 1;
+                continue;
+            }
+        }
+        let mut nested = Vec::new();
+        match statement {
+            Statement::If(branches) => {
+                nested.push(branches.body.as_slice());
+                nested.extend(branches.else_if_branches.iter().map(|branch| branch.body.as_slice()));
+                nested.extend(branches.else_body.as_deref());
+            }
+            Statement::While(loop_body) => {
+                nested.push(loop_body.body.as_slice());
+                nested.extend(loop_body.limit_body.as_deref());
+                nested.extend(loop_body.else_body.as_deref());
+            }
+            Statement::Match(branches) => {
+                nested.extend(branches.cases.iter().map(|case| case.body.as_slice()));
+                nested.extend(branches.default_body.as_deref());
+            }
+            Statement::Pick(pick) => nested.push(pick.body.as_slice()),
+            _ => {}
+        }
+        for statements in nested {
+            count += train_valid_join_statements(statements)?;
+        }
+    }
+    Ok(count)
+}
+
+fn train_validate_join_usage(body: &[Statement], allow: bool) -> Result<bool, RuntimeError> {
+    let mut total = 0;
+    for statement in body {
+        train_visit_statement(statement, &mut |expression| {
+            total += train_join_calls_in_expression(expression);
+            Ok(())
+        })?;
+    }
+    let valid = if allow { train_valid_join_statements(body)? } else { 0 };
+    if total != valid {
+        return Err(RuntimeError::Message(
+            "threads::join must be a standalone statement in a train body".to_owned(),
+        ));
+    }
+    Ok(valid != 0)
 }
 
 fn train_check_slot_calls(
@@ -1320,7 +1401,13 @@ fn compile_train_plan_with_functions(
     }
     validate_thread_body_declarations(thread, &reserved)
         .map_err(|error| RuntimeError::Message(format!("{error:?}")))?;
+    for global in globals {
+        train_validate_join_usage(std::slice::from_ref(*global), false)?;
+    }
+    train_validate_join_usage(&thread.fields, false)?;
+    let has_join = train_validate_join_usage(&thread.body, true)?;
     for function in helpers {
+        train_validate_join_usage(&function.body, false)?;
         if function.body.iter().any(|statement| train_foreign_field_in_statement(statement, "", &station_owners).is_some()) {
             return Err(RuntimeError::Message(format!("function `{}` cannot access station fields directly", function.name)));
         }
@@ -1331,7 +1418,7 @@ fn compile_train_plan_with_functions(
     }
     let fields = compiler.compile_block(&globals.iter().map(|statement| (*statement).clone())
         .chain(thread.fields.iter().cloned()).collect::<Vec<_>>(), &[])?;
-    if thread.body.iter().any(|statement| !matches!(statement, Statement::Go { .. }) && train_contains_go(statement)) {
+    if has_join || thread.body.iter().any(|statement| !matches!(statement, Statement::Go { .. }) && train_contains_go(statement)) {
         train_validate_resumable_body(thread, stations)?;
         compiler.allow_train_go = true;
         let body = compiler.compile_block(&thread.body, &[])?;
@@ -1977,7 +2064,11 @@ fn execute_resumable_train(
                 op => {
                     let flow = runtime.exec_statement_op(&mut frames.last_mut().unwrap().block, &op)?;
                     match flow {
-                        Flow::None => {}
+                        Flow::None => {
+                            if let Some(target) = runtime.train_join.take() {
+                                return Ok(TrainProgress::Join(target));
+                            }
+                        }
                         Flow::Stop => return Ok(TrainProgress::Finish),
                         Flow::Return(_) => return Err(RuntimeError::Message("thread body cannot return a value".to_owned())),
                         Flow::Break | Flow::Continue => {
@@ -2903,7 +2994,8 @@ struct Runtime<'a, 'debug> {
     raw_memory: RawMemoryTable,
     windows: WindowsHost,
     train_context: Option<TrainExecutionContext>,
-    train_spawns: Vec<String>,
+    train_spawns: Vec<(String, i64)>,
+    train_join: Option<i64>,
     tainted_station_ids: HashSet<TrainCompositeId>,
 }
 
@@ -3274,6 +3366,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             windows: WindowsHost::default(),
             train_context: None,
             train_spawns: Vec::new(),
+            train_join: None,
             tainted_station_ids: HashSet::new(),
         }
     }
@@ -4067,7 +4160,30 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 if target.effective_protection() != ProtectionLevel::Av {
                     return Err(RuntimeError::Message("threads::spawn name must be public".to_owned()));
                 }
-                self.train_spawns.push(runtime_str(target, "threads::spawn name")?);
+                let name = runtime_str(target, "threads::spawn name")?;
+                let handle = NEXT_TRAIN_HANDLE.fetch_update(
+                    Ordering::Relaxed, Ordering::Relaxed, |next| next.checked_add(1),
+                ).map_err(|_| RuntimeError::Message("train ID space exhausted".to_owned()))?;
+                self.train_spawns.push((name, handle));
+                Ok(RuntimeValue::new(RuntimeData::Int(handle), ProtectionLevel::Av))
+            }
+            "threads.join" => {
+                if self.train_context.is_none() {
+                    return Err(RuntimeError::Message("threads::join requires an admitted train".to_owned()));
+                }
+                let [target] = args.as_slice() else {
+                    return Err(RuntimeError::Message("threads::join expects one train ID".to_owned()));
+                };
+                if target.effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("threads::join ID must be public".to_owned()));
+                }
+                let target = runtime_int(target, "threads::join ID")?;
+                if target < 1 {
+                    return Err(RuntimeError::Message("threads::join ID must be positive".to_owned()));
+                }
+                if self.train_join.replace(target).is_some() {
+                    return Err(RuntimeError::Message("only one threads::join may suspend at a time".to_owned()));
+                }
                 Ok(RuntimeValue::none(ProtectionLevel::Av))
             }
             "threads.clear" => {
@@ -7065,6 +7181,67 @@ mod tests {
         assert_eq!(run_thread_program_with_arguments(&program, vec![], &arguments, 2).unwrap().stdout, "P77");
         let bytes = apl_ir::encode_program(&program).unwrap();
         assert_eq!(run_ir_bytes_with_arguments(&bytes, vec![], &arguments).unwrap().stdout, "P77");
+    }
+
+    #[test]
+    fn apl_join_by_spawned_id_releases_station_on_one_worker() {
+        let program = apl_parser::parse_program(
+            "station depot {\n}\nthread parent {\n  AVInt child_id = 0\n  start depot\n  child_id = threads::spawn(\"child\")\n  threads::join(child_id)\n  out \"P\"\n}\nthread child {\n  start depot\n  out \"C\"\n}"
+        ).unwrap();
+        assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "PCC");
+    }
+
+    #[test]
+    fn apl_join_requires_a_standalone_train_statement() {
+        let program = apl_parser::parse_program(
+            "station depot {\n}\nthread parent {\n  AVInt child_id = 0\n  start depot\n  child_id = threads::spawn(\"child\")\n  out threads::join(child_id)\n}\nthread child {\n  start depot\n}"
+        ).unwrap();
+        assert!(matches!(compile_thread_program(&program), Err(RuntimeError::Message(message))
+            if message.contains("threads::join must be a standalone statement")));
+    }
+
+    #[test]
+    fn apl_join_preserves_nested_loop_frame() {
+        let program = apl_parser::parse_program(
+            "station depot {\n}\nthread parent {\n  AVInt child_id = 0\n  AVInt count = 0\n  start depot\n  child_id = threads::spawn(\"child\")\n  while (count < 1) (-1) {\n    threads::join(child_id)\n    count += 1\n  }\n  out count\n}\nthread child {\n  start depot\n  out \"C\"\n}"
+        ).unwrap();
+        assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "1CC");
+    }
+
+    #[test]
+    fn apl_join_rejects_unknown_train_id() {
+        let program = apl_parser::parse_program(
+            "station depot {\n}\nthread parent {\n  start depot\n  threads::join(999999)\n}"
+        ).unwrap();
+        let report = run_thread_program_report_with_arguments(&program, vec![], &[], 1).unwrap();
+        assert!(report.errors.iter().any(|message| message.contains("UnknownTrainHandle(999999)")));
+    }
+
+    #[test]
+    fn apl_join_wakes_after_child_failure() {
+        let program = apl_parser::parse_program(
+            "station depot {\n}\nthread parent {\n  AVInt child_id = 0\n  start depot\n  child_id = threads::spawn(\"child\")\n  threads::join(child_id)\n  out \"P\"\n}\nthread child {\n  start depot\n  fail \"bad child\"\n}"
+        ).unwrap();
+        let report = run_thread_program_report_with_arguments(&program, vec![], &[], 1).unwrap();
+        assert_eq!(report.output.stdout, "P");
+        assert_eq!(report.errors.len(), 2);
+        assert!(report.parked.is_empty());
+    }
+
+    #[test]
+    fn apl_join_and_guard_both_park_until_station_event() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links inbox\n}\nstation inbox {\n  write AVBool ready = false\n}\nthread parent {\n  AVInt child_id = 0\n  start depot\n  child_id = threads::spawn(\"child\")\n  threads::join(child_id)\n  out \"P\"\n}\nthread child {\n  start depot\n  go inbox when ready == true\n  out \"C\"\n}"
+        ).unwrap();
+        let (stations, mut plans) = compile_thread_program(&program).unwrap();
+        let mut session = TrainSession::new(plans.remove(0), &stations, vec![]).unwrap();
+        session.spawn_train(plans.remove(0), vec![]).unwrap();
+        assert_eq!(session.run_workers(1).unwrap(), PoolRun::Parked);
+        assert_eq!(session.join_waits().len(), 1);
+        assert_eq!(session.parked_train_details().len(), 3);
+        session.set_station_field("inbox", "ready", AstValue::Bool(true)).unwrap();
+        assert_eq!(session.run_workers(1).unwrap(), PoolRun::Completed);
+        assert_eq!(session.take_output().unwrap().unwrap().stdout, "P");
     }
 
     #[test]
