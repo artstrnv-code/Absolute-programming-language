@@ -2429,6 +2429,20 @@ fn sanitize_package_name(raw: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn linked_compiler_accepts_namespace_call_inside_slice() {
+        let source = "AVInt std::main() {\n  List values = [1, 2, 3]\n  out std::len(values[1:std::len(values)])\n  return 0\n}";
+        let artifact = compile_linked_artifact(source).unwrap();
+        assert_eq!(run_linked_artifact(&artifact, vec![]).unwrap().stdout, "2");
+    }
+
+    #[test]
+    fn linked_compiler_accepts_compound_vtime_parameter() {
+        let source = "func anys VTime bump(anys VTime pos) {\n  pos += 1\n  pos++\n  return pos\n}\nAVInt std::main() {\n  out bump(5)\n  return 0\n}";
+        let artifact = compile_linked_artifact(source).unwrap();
+        assert_eq!(run_linked_artifact(&artifact, vec![]).unwrap().stdout, "7");
+    }
+
     fn minimal_icon() -> Vec<u8> {
         let mut bytes = vec![
             0, 0, 1, 0, 1, 0, 1, 1, 0, 0, 1, 0, 32, 0, 48, 0, 0, 0, 22, 0, 0, 0,

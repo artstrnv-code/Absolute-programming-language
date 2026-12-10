@@ -3993,7 +3993,11 @@ func anys VTime checker.validate_statement(anys VTime node, anys VTime names, an
 
       add(params, param)
       VTime parameter_contract = get(parameter_contracts, parameter_index)
-      local_names = checker.add_name_with_protection(local_names, param, "Absolute", checker.contract_decl_type(parameter_contract), checker.contract_protection(parameter_contract))
+      VTime param_role = "Absolute"
+      if checker.contract_decl_type(parameter_contract) == "VTime" {
+        param_role = "VTime"
+      }
+      local_names = checker.add_name_with_protection(local_names, param, param_role, checker.contract_decl_type(parameter_contract), checker.contract_protection(parameter_contract))
       if checker.contract_protection(parameter_contract) == "anys" {
         local_names = checker.update_name_protection(local_names, param, "AV")
       }

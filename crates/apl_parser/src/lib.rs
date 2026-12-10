@@ -1419,7 +1419,12 @@ impl Parser<'_> {
             Some(Token::Ident(mut name)) => {
                 if self.namespace_width_at(self.cursor).is_some() {
                     let in_index_expression = self.inside_index_expression(self.cursor - 1);
-                    if !in_index_expression {
+                    let ambiguous_slice_start = in_index_expression
+                        && matches!(self.tokens.get(self.cursor.wrapping_sub(2)),
+                            Some(Token::Symbol(Symbol::LeftBracket)))
+                        && !self.qualified_name_end(self.cursor - 1).is_some_and(|end|
+                            matches!(self.tokens.get(end), Some(Token::Symbol(Symbol::LeftParen))));
+                    if !ambiguous_slice_start {
                         while self.eat_namespace() {
                             name.push_str("::");
                             name.push_str(&self.expect_name_segment()?);
@@ -3287,6 +3292,21 @@ AVInt std::main() {
                             && **step == Expression::Variable("step".to_owned())
                 )
         ));
+    }
+
+    #[test]
+    fn namespace_calls_and_values_work_in_slice_components() {
+        let program = parse_program(
+            "VTime first = values[1:std::len(values)]\nVTime second = values[:math::pi]\nVTime third = values[(math::pi)]\nVTime step = values[start::stride]"
+        ).unwrap();
+        assert!(matches!(&program.statements[0], Statement::VTimeDecl(decl)
+            if matches!(&decl.initial_value, Expression::Slice { end: Some(end), .. }
+                if matches!(end.as_ref(), Expression::Call { name, .. } if name == "std::len"))));
+        assert!(matches!(&program.statements[1], Statement::VTimeDecl(decl)
+            if matches!(&decl.initial_value, Expression::Slice { end: Some(end), .. }
+                if end.as_ref() == &Expression::Variable("math.pi".to_owned()))));
+        assert!(matches!(&program.statements[3], Statement::VTimeDecl(decl)
+            if matches!(&decl.initial_value, Expression::Slice { end: None, step: Some(_), .. })));
     }
 
     #[test]

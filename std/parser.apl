@@ -736,7 +736,7 @@ func anys VTime parser.parse_expr_primary(anys VTime tokens, anys VTime index) {
     }
 
     if name_end > index + 1 {
-      if parser.inside_index_expression(tokens, index) != true {
+      if (parser.inside_index_expression(tokens, index) != true) or (parser.is_symbol_token(get(tokens, index - 1), "[") != true) {
         return [[parser.EXPR_VAR, join(split(get(qualified, 0), "::"), ".")], name_end]
       }
     }
