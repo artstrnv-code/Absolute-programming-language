@@ -540,6 +540,13 @@ impl TrainSession {
             .map_err(|error| RuntimeError::Message(format!("train cancel error: {error:?}")))
     }
 
+    /// Cancels the exact instance identified by APL `threads::spawn`.
+    pub fn cancel_train_handle(&mut self, handle: i64) -> Result<(), RuntimeError> {
+        let train_id = self.train_id_for_handle(handle)
+            .ok_or_else(|| RuntimeError::Message(format!("unknown train ID `{handle}`")))?;
+        self.cancel_train(train_id)
+    }
+
     /// Recovery consumes a cancelled train's private state exactly once.
     pub fn recover_cancelled_baggage(&mut self, train_id: TrainId) -> Result<Option<RecoveredTrainBaggage>, RuntimeError> {
         let baggage = self.engine.recover_cancelled_baggage(train_id)
@@ -548,6 +555,13 @@ impl TrainSession {
             name: self.train_names.get(&train_id).cloned().unwrap_or_else(|| "<unnamed>".to_owned()),
             runtime: baggage.runtime,
         }))
+    }
+
+    /// Recovers the private state of a cancelled APL-spawned train once.
+    pub fn recover_cancelled_baggage_handle(&mut self, handle: i64) -> Result<Option<RecoveredTrainBaggage>, RuntimeError> {
+        let train_id = self.train_id_for_handle(handle)
+            .ok_or_else(|| RuntimeError::Message(format!("unknown train ID `{handle}`")))?;
+        self.recover_cancelled_baggage(train_id)
     }
 
     /// Transfers one recovered private slot to an empty writable field of a
@@ -7373,6 +7387,31 @@ mod tests {
         session.set_station_field("inbox", "ready", AstValue::Bool(true)).unwrap();
         assert_eq!(session.run_workers(2).unwrap(), PoolRun::Completed);
         assert_eq!(session.take_all_output().unwrap().stdout, "okok");
+    }
+
+    #[test]
+    fn host_cancels_spawned_train_by_public_id_without_stopping_another_instance() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  links inbox\n}\nstation inbox {\n  write AVBool ready = false\n}\nthread launcher {\n  start depot\n  out threads::spawn(\"consumer\")\n}\nthread consumer {\n  AVInt cargo = 42\n  start depot\n  go inbox when ready == true\n  out \"ok\"\n}"
+        ).unwrap();
+        let (stations, mut plans) = compile_thread_program(&program).unwrap();
+        let mut session = TrainSession::new(plans.remove(0), &stations, vec![]).unwrap();
+        session.spawn_train(plans.remove(0), vec![]).unwrap();
+        assert_eq!(session.run_workers(1).unwrap(), PoolRun::Parked);
+        let handle: i64 = session.take_output().unwrap().unwrap().stdout.parse().unwrap();
+        let spawned_id = session.train_id_for_handle(handle).unwrap();
+        assert_eq!(session.parked_train_details().len(), 2);
+
+        session.cancel_train_handle(handle).unwrap();
+        assert_eq!(session.cancelled_train_details(), vec![(spawned_id, "consumer".to_owned())]);
+        let baggage = session.recover_cancelled_baggage_handle(handle).unwrap().unwrap();
+        assert_eq!(baggage.train_name(), "consumer");
+        assert!(session.recover_cancelled_baggage_handle(handle).unwrap().is_none());
+        assert!(matches!(session.cancel_train_handle(0), Err(RuntimeError::Message(message))
+            if message.contains("unknown train ID `0`")));
+        session.set_station_field("inbox", "ready", AstValue::Bool(true)).unwrap();
+        assert_eq!(session.run_workers(1).unwrap(), PoolRun::Completed);
+        assert_eq!(session.take_completed_output().unwrap().stdout, "ok");
     }
 
     #[test]

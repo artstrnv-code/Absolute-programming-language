@@ -109,8 +109,12 @@ that station after the target finishes or is cancelled. An unknown ID fails
 the caller; a secret ID is rejected. The join does not consume the target or
 transfer its baggage. See [`threads_join.apl`](../examples/threads_join.apl).
 In that example, `child` runs once from its declaration and once from `spawn`.
-The host can resolve that public ID to a session-local `TrainId` with
-`TrainSession::train_id_for_handle` before cancellation or recovery.
+The host can pass that public ID directly to
+`TrainSession::cancel_train_handle` and
+`TrainSession::recover_cancelled_baggage_handle`. Both select the exact
+spawned instance, even when several instances share one thread declaration.
+`TrainSession::train_id_for_handle` remains available when the host needs the
+internal `TrainId` for diagnostics.
 [`threads_pipeline.apl`](../examples/threads_pipeline.apl) combines a guarded
 station, move-only List cargo, and `join`; it runs on one worker and compiles
 to an executable through `compile-auto`.
