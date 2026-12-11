@@ -64,6 +64,7 @@ pub struct ThreadRunReport {
     pub output: RunOutput,
     pub errors: Vec<String>,
     pub parked: Vec<(String, String)>,
+    pub waits: Vec<String>,
 }
 
 impl ThreadRunReport {
@@ -72,9 +73,7 @@ impl ThreadRunReport {
             return Err(RuntimeError::Message(format!("train error: {error}")));
         }
         if !self.parked.is_empty() {
-            let waits = self.parked.into_iter()
-                .map(|(train, station)| format!("`{train}` waits for `{station}`"))
-                .collect::<Vec<_>>().join(", ");
+            let waits = self.waits.join(", ");
             return Err(RuntimeError::Message(format!("all runnable trains finished; parked: {waits}")));
         }
         Ok(self.output)
@@ -467,6 +466,26 @@ impl TrainSession {
                 return None;
             };
             Some((*id, target))
+        }).collect()
+    }
+
+    /// Descriptions for CLI and other diagnostics; join waits name their
+    /// target rather than presenting the current station as the wait reason.
+    pub fn parked_wait_descriptions(&self) -> Vec<String> {
+        self.train_order.iter().filter_map(|id| {
+            let name = self.train_names.get(id)?;
+            match self.engine.scheduler().train_state(*id).ok()? {
+                TrainState::Queued(station_id) => {
+                    let station = self.station_ids.iter()
+                        .find(|(_, candidate)| **candidate == station_id)?.0;
+                    Some(format!("`{name}` waits for `{station}`"))
+                }
+                TrainState::WaitingFor { target, .. } => {
+                    let target_name = self.train_names.get(&target)?;
+                    Some(format!("`{name}` waits for train `{target_name}` ({target:?})"))
+                }
+                _ => None,
+            }
         }).collect()
     }
 
@@ -1043,6 +1062,7 @@ pub fn run_thread_program_report_with_arguments(
         output: RunOutput { stdout: initial_output.stdout + &completed_output.stdout },
         errors: report.errors.into_iter().map(|error| format!("{error:?}")).collect(),
         parked: session.parked_trains(),
+        waits: session.parked_wait_descriptions(),
     })
 }
 
@@ -7239,6 +7259,9 @@ mod tests {
         let program = apl_parser::parse_program(
             "station depot {\n  links inbox\n}\nstation inbox {\n  write AVBool ready = false\n}\nthread parent {\n  AVInt child_id = 0\n  start depot\n  child_id = threads::spawn(\"child\")\n  threads::join(child_id)\n  out \"P\"\n}\nthread child {\n  start depot\n  go inbox when ready == true\n  out \"C\"\n}"
         ).unwrap();
+        let report = run_thread_program_report_with_arguments(&program, vec![], &[], 1).unwrap();
+        assert!(report.waits.iter().any(|wait| wait.contains("waits for train `child`")));
+        assert!(report.waits.iter().any(|wait| wait.contains("waits for `inbox`")));
         let (stations, mut plans) = compile_thread_program(&program).unwrap();
         let mut session = TrainSession::new(plans.remove(0), &stations, vec![]).unwrap();
         session.spawn_train(plans.remove(0), vec![]).unwrap();

@@ -144,6 +144,8 @@ committed; the host engine cancels the offending train and wakes its waiters.
 Other application-level wait cycles can still park trains.
 The host `TrainSession::parked_train_details` includes both station admission
 and join waits; `join_waits` reports the waiter and target IDs separately.
+CLI reports now name the target train for a join wait, so a parked join is
+distinguishable from waiting to enter a station.
 
 ## Model
 

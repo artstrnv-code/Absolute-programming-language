@@ -831,10 +831,7 @@ fn print_thread_report(report: apl_runtime::ThreadRunReport) {
         eprintln!("train error: {error}");
     }
     if !report.parked.is_empty() {
-        let waits = report.parked.iter()
-            .map(|(train, station)| format!("`{train}` waits for `{station}`"))
-            .collect::<Vec<_>>().join(", ");
-        eprintln!("parked trains: {waits}");
+        eprintln!("parked trains: {}", report.waits.join(", "));
     }
     if !report.errors.is_empty() || !report.parked.is_empty() {
         process::exit(1);
