@@ -426,6 +426,12 @@ impl TrainSession {
         }).collect()
     }
 
+    /// Resolves an ID returned by APL `threads::spawn` within this session.
+    /// The resulting TrainId can be used with host cancellation and recovery.
+    pub fn train_id_for_handle(&self, handle: i64) -> Option<TrainId> {
+        self.engine.train_id_for_handle(handle)
+    }
+
     pub fn station_id(&self, name: &str) -> Option<apl_threads::StationId> {
         self.station_ids.get(name).copied()
     }

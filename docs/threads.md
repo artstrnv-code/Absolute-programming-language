@@ -105,6 +105,8 @@ that station after the target finishes or is cancelled. An unknown ID fails
 the caller; a secret ID is rejected. The join does not consume the target or
 transfer its baggage. See [`threads_join.apl`](../examples/threads_join.apl).
 In that example, `child` runs once from its declaration and once from `spawn`.
+The host can resolve that public ID to a session-local `TrainId` with
+`TrainSession::train_id_for_handle` before cancellation or recovery.
 The host can cancel a parked train between worker-pool runs and recover its
 private baggage once. `TrainSession::recover_cancelled_baggage` keeps the
 private slots owned by the host; `deposit_recovered_slot` moves one slot into

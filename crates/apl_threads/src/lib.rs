@@ -538,6 +538,12 @@ impl<S, T> Engine<S, T> {
         std::mem::take(&mut self.spawned)
     }
 
+    /// Resolves the public ID returned by APL `threads::spawn` to this
+    /// scheduler's internal train ID. Handles from other sessions are absent.
+    pub fn train_id_for_handle(&self, handle: i64) -> Option<TrainId> {
+        self.handles.get(&handle).copied()
+    }
+
     pub fn scheduler(&self) -> &Scheduler<S, T> {
         &self.scheduler
     }
@@ -1306,7 +1312,10 @@ mod tests {
         }).unwrap();
         let report = engine.run_workers_report(1).unwrap();
         assert_eq!(report.errors, vec![ScheduleError::DuplicateTrainHandle(7)]);
-        assert_eq!(engine.drain_spawned().len(), 1);
+        let spawned = engine.drain_spawned();
+        assert_eq!(spawned.len(), 1);
+        assert_eq!(engine.train_id_for_handle(7), Some(spawned[0].0));
+        assert_eq!(engine.train_id_for_handle(8), None);
     }
 
     #[test]
