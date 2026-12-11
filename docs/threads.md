@@ -82,6 +82,8 @@ capacity, so an excessive host request cannot create unbounded native threads.
 Each `when` check loads only the private and destination fields named by its
 expression; unrelated cargo is not copied while the scheduler checks parked
 trains.
+When every queued guard at a station is false, the scheduler skips that
+station until its state changes or a new train joins the queue.
 A host event can update a free station through
 `Engine::with_free_station` and resume those trains; an occupied station rejects
 that update. The compiler splits a linear train body at each top-level `go`;

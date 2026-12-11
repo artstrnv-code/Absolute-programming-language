@@ -99,6 +99,7 @@ pub type Guard<S, T> = Box<dyn Fn(&T, &S) -> Result<bool, String> + Send + Sync>
 struct Station<S> {
     state: Option<S>,
     generation: u64,
+    blocked_generation: Option<u64>,
     outgoing: Vec<StationId>,
     occupant: Option<TrainId>,
     queue: VecDeque<TrainId>,
@@ -144,6 +145,7 @@ impl<S, T> Scheduler<S, T> {
         self.stations.push(Station {
             state: Some(state),
             generation: 0,
+            blocked_generation: None,
             outgoing: Vec::new(),
             occupant: None,
             queue: VecDeque::new(),
@@ -184,6 +186,7 @@ impl<S, T> Scheduler<S, T> {
             false_guard_generation: None,
         });
         self.stations[start.0].queue.push_back(id);
+        self.stations[start.0].blocked_generation = None;
         Ok(id)
     }
 
@@ -197,6 +200,9 @@ impl<S, T> Scheduler<S, T> {
             let station_id = StationId((self.next_station + offset) % count);
             let station = &self.stations[station_id.0];
             if station.occupant.is_some() {
+                continue;
+            }
+            if station.blocked_generation == Some(station.generation) {
                 continue;
             }
             let mut candidate = None;
@@ -246,6 +252,7 @@ impl<S, T> Scheduler<S, T> {
                 return Err(error);
             }
             let Some(position) = candidate else {
+                self.stations[station_id.0].blocked_generation = Some(station.generation);
                 continue;
             };
             let train_id = self.stations[station_id.0]
@@ -320,6 +327,7 @@ impl<S, T> Scheduler<S, T> {
         train.guard = guard;
         train.false_guard_generation = None;
         self.stations[destination.0].queue.push_back(train_id);
+        self.stations[destination.0].blocked_generation = None;
         Ok(())
     }
 
@@ -352,6 +360,7 @@ impl<S, T> Scheduler<S, T> {
         if matches!(self.trains[target.0].state, TrainState::Finished | TrainState::Cancelled) {
             self.trains[train_id.0].state = TrainState::Queued(station_id);
             self.stations[station_id.0].queue.push_back(train_id);
+            self.stations[station_id.0].blocked_generation = None;
         } else {
             self.trains[train_id.0].state = TrainState::WaitingFor { target, station: station_id };
         }
@@ -366,6 +375,7 @@ impl<S, T> Scheduler<S, T> {
             if awaited == target {
                 self.trains[index].state = TrainState::Queued(station);
                 self.stations[station.0].queue.push_back(TrainId(index));
+                self.stations[station.0].blocked_generation = None;
             }
         }
     }
@@ -877,6 +887,20 @@ mod tests {
             .with_admitted(arriving, |_, ready| *ready = true)
             .unwrap();
         scheduler.finish(arriving).unwrap();
+        assert_eq!(scheduler.admit_next(), Ok(Some((waiting, station))));
+    }
+
+    #[test]
+    fn new_arrival_reopens_a_station_with_cached_false_guards() {
+        let mut scheduler = Scheduler::<bool, ()>::new();
+        let station = scheduler.add_station(false).unwrap();
+        let waiting = scheduler.spawn(station, (), Some(Box::new(|_, ready| Ok(*ready)))).unwrap();
+        assert_eq!(scheduler.admit_next(), Ok(None));
+        assert_eq!(scheduler.admit_next(), Ok(None));
+        let producer = scheduler.spawn(station, (), None).unwrap();
+        assert_eq!(scheduler.admit_next(), Ok(Some((producer, station))));
+        scheduler.with_admitted(producer, |_, ready| *ready = true).unwrap();
+        scheduler.finish(producer).unwrap();
         assert_eq!(scheduler.admit_next(), Ok(Some((waiting, station))));
     }
 
