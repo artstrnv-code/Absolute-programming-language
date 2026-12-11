@@ -109,6 +109,9 @@ transfer its baggage. See [`threads_join.apl`](../examples/threads_join.apl).
 In that example, `child` runs once from its declaration and once from `spawn`.
 The host can resolve that public ID to a session-local `TrainId` with
 `TrainSession::train_id_for_handle` before cancellation or recovery.
+[`threads_pipeline.apl`](../examples/threads_pipeline.apl) combines a guarded
+station, move-only List cargo, and `join`; it runs on one worker and compiles
+to an executable through `compile-auto`.
 The host can cancel a parked train between worker-pool runs and recover its
 private baggage once. `TrainSession::recover_cancelled_baggage` keeps the
 private slots owned by the host; `deposit_recovered_slot` moves one slot into

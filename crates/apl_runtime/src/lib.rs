@@ -7274,6 +7274,13 @@ mod tests {
     }
 
     #[test]
+    fn apl_pipeline_moves_list_ownership_with_guard_and_join() {
+        let source = include_str!("../../../examples/threads_pipeline.apl");
+        let program = apl_parser::parse_program(source).unwrap();
+        assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "joined\nB\nA\n");
+    }
+
+    #[test]
     fn apl_train_rejects_unknown_spawn_target() {
         let program = apl_parser::parse_program(
             "station depot {\n}\nthread parent {\n  start depot\n  threads::spawn(\"missing\")\n}"
