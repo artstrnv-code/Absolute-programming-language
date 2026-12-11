@@ -477,6 +477,15 @@ impl Parser<'_> {
             }));
         }
 
+        if matches!(self.tokens.get(self.cursor), Some(Token::Ident(_)))
+            && matches!(self.tokens.get(self.cursor + 1), Some(Token::Symbol(Symbol::ColonAssign)))
+        {
+            let name = self.expect_ident()?;
+            self.expect_symbol(Symbol::ColonAssign)?;
+            let initial_value = self.parse_expression()?;
+            return Ok(Statement::InferredDecl { name, initial_value });
+        }
+
         if self.looks_like_info_assignment() {
             return self.parse_info_assignment().map(Statement::InfoAssignment);
         }
@@ -1406,7 +1415,15 @@ impl Parser<'_> {
                 Ok(Expression::Literal(Value::Bool(false)))
             }
             Some(Token::Keyword(value)) if value == "NONE" => Ok(Expression::None),
-            Some(Token::Keyword(value)) if value == "input" => Ok(Expression::Input),
+            Some(Token::Keyword(value)) if value == "input" => {
+                if let Some(Token::Ident(name)) = self.peek() {
+                    let name = name.clone();
+                    self.next();
+                    Ok(Expression::NamedInput(name))
+                } else {
+                    Ok(Expression::Input)
+                }
+            }
             Some(Token::Keyword(value)) if value == "secret" => {
                 self.expect_keyword("input")?;
                 Ok(Expression::SecretInput)
@@ -1933,6 +1950,7 @@ enum Symbol {
     Caret,
     At,
     Assign,
+    ColonAssign,
     AddAssign,
     SubAssign,
     MulAssign,
@@ -1974,6 +1992,7 @@ impl Symbol {
             Self::Caret => "^",
             Self::At => "@",
             Self::Assign => "=",
+            Self::ColonAssign => ":=",
             Self::AddAssign => "+=",
             Self::SubAssign => "-=",
             Self::MulAssign => "*=",
@@ -2263,6 +2282,7 @@ fn read_number(source: &str, start: usize) -> Result<(Token, usize), ParseError>
 fn read_symbol(source: &str, cursor: usize) -> Result<(Symbol, usize), ParseError> {
     let rest = &source[cursor..];
     let pairs = [
+        (":=", Symbol::ColonAssign),
         ("=>", Symbol::ReserveArrow),
         ("=self=", Symbol::SelfCheck),
         ("+=", Symbol::AddAssign),

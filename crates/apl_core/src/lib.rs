@@ -22,6 +22,7 @@ pub enum Statement {
     UsingNamespace(String),
     NoConflicts(Vec<String>),
     VariableDecl(VariableDecl),
+    InferredDecl { name: String, initial_value: Expression },
     ListDecl(ListDecl),
     DictDecl(DictDecl),
     SetDictElement {
@@ -340,6 +341,7 @@ pub enum Expression {
     ListLiteral(Vec<ListElement>),
     None,
     Input,
+    NamedInput(String),
     SecretInput,
     Unpack(Box<Expression>),
     Variable(String),
@@ -711,6 +713,7 @@ pub fn validate_thread_body_declarations(
         for statement in body {
             let declared = match statement {
                 Statement::VariableDecl(decl) => Some(decl.name.as_str()),
+                Statement::InferredDecl { name, .. } => Some(name.as_str()),
                 Statement::ListDecl(decl) => Some(decl.name.as_str()),
                 Statement::DictDecl(decl) => Some(decl.name.as_str()),
                 Statement::VTimeDecl(decl) => Some(decl.name.as_str()),
@@ -1059,6 +1062,7 @@ impl Checker {
             !matches!(
                 statement,
                 Statement::VariableDecl(_)
+                    | Statement::InferredDecl { .. }
                     | Statement::ListDecl(_)
                     | Statement::DictDecl(_)
                     | Statement::VTimeDecl(_)
@@ -1119,6 +1123,30 @@ impl Checker {
             | Statement::UsingNamespace(_)
             | Statement::NoConflicts(_) => Err(CheckError::CompositionDirectiveNotTopLevel),
             Statement::VariableDecl(decl) => self.check_variable_decl(decl),
+            Statement::InferredDecl { name, initial_value } => {
+                validate_variable_name(name)?;
+                if self.name_exists(name) || self.functions.contains_key(name) {
+                    return Err(CheckError::DuplicateVariable(name.clone()));
+                }
+                let actual = self.check_expression(initial_value)?;
+                if actual.protection != ProtectionLevel::Av {
+                    return Err(CheckError::SecretExpressionDenied(name.clone()));
+                }
+                let DynamicType::Value(value_type) = actual.value_type else {
+                    return Err(CheckError::InvalidOperation(format!(
+                        "cannot infer a static type for `{name}`; use an explicit declaration"
+                    )));
+                };
+                let symbol = if value_type == ValueType::List {
+                    Symbol::List { protection: ProtectionLevel::Av }
+                } else if value_type == ValueType::Dict {
+                    Symbol::Dict { protection: ProtectionLevel::Av }
+                } else {
+                    Symbol::Absolute { kind: VariableKind::Av, value_type }
+                };
+                self.symbols.insert(name.clone(), symbol);
+                Ok(())
+            },
             Statement::ListDecl(decl) => self.check_list_decl(decl),
             Statement::DictDecl(decl) => self.check_dict_decl(decl),
             Statement::SetDictElement { dict_name, key, value } => {
@@ -1780,6 +1808,10 @@ impl Checker {
                 protection: ProtectionLevel::Av,
             }),
             Expression::Input => Ok(ExpressionInfo {
+                value_type: DynamicType::Input,
+                protection: ProtectionLevel::Av,
+            }),
+            Expression::NamedInput(_) => Ok(ExpressionInfo {
                 value_type: DynamicType::Input,
                 protection: ProtectionLevel::Av,
             }),
@@ -3262,6 +3294,9 @@ fn validate_standard_call_prefixes(
             Statement::VariableDecl(decl) => {
                 validate_expression_prefixes(&decl.initial_value, std_open)?
             }
+            Statement::InferredDecl { initial_value, .. } => {
+                validate_expression_prefixes(initial_value, std_open)?
+            }
             Statement::ListDecl(decl) => {
                 for element in &decl.elements {
                     validate_expression_prefixes(&element.value, std_open)?;
@@ -3423,6 +3458,7 @@ fn validate_expression_prefixes(expression: &Expression, std_open: bool) -> Resu
         Expression::Literal(_)
         | Expression::None
         | Expression::Input
+        | Expression::NamedInput(_)
         | Expression::SecretInput
         | Expression::Variable(_)
         | Expression::SelfCheck(_) => {}

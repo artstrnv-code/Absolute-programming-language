@@ -868,13 +868,18 @@ pub fn run_linked_artifact_report_with_arguments(
             "input argument error: {message}"
         )))
     })?;
-    let mut bridge_input = Vec::with_capacity(input.len() + arguments.iter().count() * 2 + 3);
+    let argument_count = arguments.iter().count() + arguments.iter_named().count();
+    let mut bridge_input = Vec::with_capacity(input.len() + argument_count * 2 + 3);
     bridge_input.push(artifact.to_owned());
     bridge_input.push(input.len().to_string());
     bridge_input.extend(input);
-    bridge_input.push(arguments.iter().count().to_string());
+    bridge_input.push(argument_count.to_string());
     for (index, value) in arguments.iter() {
         bridge_input.push(index.to_string());
+        bridge_input.push(value.to_owned());
+    }
+    for (name, value) in arguments.iter_named() {
+        bridge_input.push(name.to_owned());
         bridge_input.push(value.to_owned());
     }
     let output = run_bootstrap_bridge(LINKED_RUN_BRIDGE, bridge_input)?;
@@ -2000,7 +2005,11 @@ VTime aplhost.argument_count = int(input)
 VTime aplhost.argument_index = 0
 
 while (aplhost.argument_index < aplhost.argument_count) (-1) {
-  VTime aplhost.slot = int(input)
+  VTime aplhost.slot_text = input
+  VTime aplhost.slot = int(aplhost.slot_text)
+  if aplhost.slot == NONE {
+    aplhost.slot = aplhost.slot_text
+  }
   VTime aplhost.value = input
   add(aplhost.input_arguments, [aplhost.slot, aplhost.value])
   aplhost.argument_index += 1

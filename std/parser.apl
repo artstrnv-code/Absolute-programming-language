@@ -4,6 +4,7 @@
 # parser layer.
 
 AVStr parser.NODE_DECL = "Decl"
+AVStr parser.NODE_INFER_DECL = "InferDecl"
 AVStr parser.NODE_LIST_DECL = "ListDecl"
 AVStr parser.NODE_VTIME_DECL = "VTimeDecl"
 AVStr parser.NODE_INFO_ASSIGN = "InfoAssign"
@@ -48,6 +49,7 @@ AVStr parser.EXPR_BOOL = "Bool"
 AVStr parser.EXPR_NONE = "None"
 AVStr parser.EXPR_VAR = "Var"
 AVStr parser.EXPR_INPUT = "Input"
+AVStr parser.EXPR_NAMED_INPUT = "NamedInput"
 AVStr parser.EXPR_SECRET_INPUT = "SecretInput"
 AVStr parser.EXPR_UNARY = "Unary"
 AVStr parser.EXPR_BINARY = "Binary"
@@ -702,6 +704,9 @@ func anys VTime parser.parse_expr_primary(anys VTime tokens, anys VTime index) {
   }
 
   if (kind == lexer.TOKEN_KW) and (value == "input") {
+    if lexer.token_kind(next_token) == lexer.TOKEN_IDENT {
+      return [[parser.EXPR_NAMED_INPUT, lexer.token_value(next_token)], index + 2]
+    }
     return [[parser.EXPR_INPUT, NONE], index + 1]
   }
 
@@ -2104,6 +2109,11 @@ func anys VTime parser.parse_statement(anys VTime tokens, anys VTime index) {
 
     VTime parsed_value = parser.parse_expression(tokens, index + 3)
     return [parser.node_at([parser.NODE_DECL, value, lexer.token_value(name_token), get(parsed_value, 0)], index), get(parsed_value, 1)]
+  }
+
+  if (kind == lexer.TOKEN_IDENT) and (parser.is_symbol_token(get(tokens, index + 1), ":=")) {
+    VTime parsed_value = parser.parse_expression(tokens, index + 2)
+    return [parser.node_at([parser.NODE_INFER_DECL, value, get(parsed_value, 0)], index), get(parsed_value, 1)]
   }
 
   if parser.is_keyword_token(token, "out") {

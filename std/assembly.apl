@@ -269,6 +269,10 @@ func anys VTime assembly.emit_instruction(anys VTime instruction, anys VTime ind
     return assembly.emit_checked(state, target, "apl_rt_input", [], epilogue)
   }
 
+  if opcode == abi.OP_NAMED_INPUT {
+    return assembly.emit_checked(state, target, "apl_rt_named_input", [assembly.arg_pointer(assembly.pool_label(get(instruction, 1)))], epilogue)
+  }
+
   if opcode == abi.OP_SECRET_INPUT {
     return assembly.emit_checked(state, target, "apl_rt_secret_input", [], epilogue)
   }

@@ -4,6 +4,7 @@
 
 AVStr checker.STATUS_OK = "OK"
 AVStr checker.STATUS_FAIL = "FAIL"
+List checker.INFERRED_DECL_TYPES = []
 List checker.STANDARD_EXPORTS = ["pick", "add", "set", "get", "pop", "int", "float", "bool", "str", "bytes", "json", "split", "join", "len", "contains", "ord", "char", "pow", "timer_start", "timer_stop", "timer_elapsed", "now_utc", "sha1", "sha256", "sha512", "sha3_384", "windows_available", "windows_load_library", "windows_get_procedure", "windows_call", "windows_close_library", "windows_last_error", "windows_utf16", "windows_message_box", "windows_create_window", "windows_show_window", "windows_destroy_window", "windows_run_message_loop", "windows_pump_messages", "windows_next_event", "windows_create_control", "windows_set_window_text", "windows_window_text", "windows_move_window", "windows_selection", "windows_set_selection", "windows_replace_selection", "windows_line_count", "windows_set_text_color", "windows_find_text", "windows_set_background_color", "windows_set_text_bold", "windows_can_undo", "windows_undo", "windows_can_redo", "windows_clear_history", "windows_event_mask", "windows_set_event_mask", "windows_first_visible_line", "windows_scroll_lines", "windows_focus", "windows_set_text_font", "windows_run_process", "windows_open_file_dialog", "windows_save_file_dialog", "windows_create_menu", "windows_append_menu_item", "windows_append_submenu", "windows_append_menu_separator", "windows_set_menu", "windows_set_menu_item_enabled", "windows_set_menu_item_checked", "windows_destroy_menu", "windows_wait_event", "windows_load_icon", "windows_set_window_icon", "windows_destroy_icon", "windows_set_deferred_close", "windows_create_accelerators", "windows_set_accelerators", "windows_destroy_accelerators", "windows_start_process", "windows_poll_process", "windows_wait_process", "windows_terminate_process", "windows_load_resource_icon", "windows_create_callback", "windows_next_callback", "windows_destroy_callback", "windows_set_timer", "windows_kill_timer", "windows_enable_window", "windows_invalidate_window", "windows_client_size", "windows_set_minimum_size", "del"]
 
 add(checker.STANDARD_EXPORTS, "dict_new")
@@ -597,6 +598,10 @@ func anys VTime checker.raise_list_alias_protection(anys VTime names, anys VTime
 func anys VTime checker.declared_name(anys VTime node) {
   VTime kind = parser.node_kind(node)
 
+  if kind == parser.NODE_INFER_DECL {
+    return get(node, 1)
+  }
+
   if kind == parser.NODE_DECL {
     return get(node, 2)
   }
@@ -624,11 +629,22 @@ func anys VTime checker.is_dict_declaration(anys VTime node) {
   return (parser.expr_kind(init) == parser.EXPR_CALL) and (get(init, 1) == "std::dict_new")
 }
 
-func anys VTime checker.declared_role(anys VTime node) {
+func anys VTime checker.declared_role(anys VTime node, anys VTime names) {
   if checker.is_dict_declaration(node) {
     return "Dict"
   }
   VTime kind = parser.node_kind(node)
+
+  if kind == parser.NODE_INFER_DECL {
+    VTime inferred = checker.expr_type(get(node, 2), names)
+    if inferred == "List" {
+      return "List"
+    }
+    if inferred == "Dict" {
+      return "Dict"
+    }
+    return "Absolute"
+  }
 
   if kind == parser.NODE_DECL {
     return "Absolute"
@@ -649,11 +665,15 @@ func anys VTime checker.declared_role(anys VTime node) {
   return NONE
 }
 
-func anys VTime checker.declared_type(anys VTime node) {
+func anys VTime checker.declared_type(anys VTime node, anys VTime names) {
   if checker.is_dict_declaration(node) {
     return "Dict"
   }
   VTime kind = parser.node_kind(node)
+
+  if kind == parser.NODE_INFER_DECL {
+    return join(["AV", checker.expr_type(get(node, 2), names)], "")
+  }
 
   if kind == parser.NODE_DECL {
     return get(node, 1)
@@ -679,6 +699,10 @@ func anys VTime checker.declared_protection(anys VTime node, anys VTime names) {
     return "AV"
   }
   VTime kind = parser.node_kind(node)
+
+  if kind == parser.NODE_INFER_DECL {
+    return "AV"
+  }
 
   if kind == parser.NODE_DECL {
     return checker.decl_protection(get(node, 1))
@@ -806,7 +830,11 @@ func anys VTime checker.validate_decl_name(anys VTime node, anys VTime names, an
     return checker.fail(names, join(["duplicate name `", name, "`"], ""))
   }
 
-  names = checker.add_name_with_protection(names, name, checker.declared_role(node), checker.declared_type(node), checker.declared_protection(node, names))
+  VTime declared_type = checker.declared_type(node, names)
+  if kind == parser.NODE_INFER_DECL {
+    add(checker.INFERRED_DECL_TYPES, [parser.node_source_index(node), name, declared_type])
+  }
+  names = checker.add_name_with_protection(names, name, checker.declared_role(node, names), declared_type, checker.declared_protection(node, names))
   return checker.ok(names)
 }
 
@@ -1596,6 +1624,10 @@ func anys VTime checker.expr_type(anys VTime expression, anys VTime names) {
     return "Input"
   }
 
+  if kind == parser.EXPR_NAMED_INPUT {
+    return "Input"
+  }
+
   if kind == parser.EXPR_SECRET_INPUT {
     return "SecretInput"
   }
@@ -2013,7 +2045,7 @@ func anys VTime checker.validate_decl_protection(anys VTime node, anys VTime nam
   }
 
   if target == "SASV" {
-    if kind == parser.EXPR_INPUT {
+    if (kind == parser.EXPR_INPUT) or (kind == parser.EXPR_NAMED_INPUT) {
       return checker.fail(names, join(["secret expression denied `", name, "`"], ""))
     }
 
@@ -3796,6 +3828,20 @@ func anys VTime checker.validate_statement(anys VTime node, anys VTime names, an
     }
   }
 
+  if kind == parser.NODE_INFER_DECL {
+    VTime init_state = checker.validate_expr(get(node, 2), names)
+    if get(init_state, 0) != checker.STATUS_OK {
+      return init_state
+    }
+    VTime inferred = checker.expr_type(get(node, 2), names)
+    if checker.type_is_dynamic(inferred) {
+      return checker.fail_at_node(names, join(["cannot infer a static type for `", get(node, 1), "`; use an explicit declaration"], ""), node)
+    }
+    if checker.expr_protection(get(node, 2), names) != "AV" {
+      return checker.fail_at_node(names, join(["secret expression denied `", get(node, 1), "`"], ""), node)
+    }
+  }
+
   if kind == parser.NODE_LIST_DECL {
     VTime list_state = checker.validate_expr(get(node, 2), names)
 
@@ -4589,6 +4635,25 @@ func anys VTime checker.rewrite_optional_expr(anys VTime expression, anys VTime 
 func anys VTime checker.rewrite_node(anys VTime node, anys VTime names) {
   VTime kind = parser.node_kind(node)
 
+  if kind == parser.NODE_INFER_DECL {
+    VTime source_index = parser.node_source_index(node)
+    VTime name = get(node, 1)
+    VTime declared_type = NONE
+    pick(checker.INFERRED_DECL_TYPES): entry {
+      if (get(entry, 0) == source_index) and (get(entry, 1) == name) {
+        declared_type = get(entry, 2)
+      }
+    }
+    VTime expression = checker.rewrite_expr(get(node, 2), names)
+    if declared_type == "AVList" {
+      return [parser.NODE_LIST_DECL, name, expression]
+    }
+    if declared_type == "AVDict" {
+      return [parser.NODE_VTIME_DECL, name, expression]
+    }
+    return [parser.NODE_DECL, declared_type, name, expression]
+  }
+
   if kind == parser.NODE_DECL {
     return [kind, get(node, 1), get(node, 2), checker.rewrite_expr(get(node, 3), names)]
   }
@@ -4726,7 +4791,7 @@ func anys VTime checker.validate_executable_shape(anys VTime statements) {
           return checker.fail_at_node([], "std::main may finish without returning AVInt", statement)
         }
       }
-    } else if ((((kind != parser.NODE_DECL) and (kind != parser.NODE_LIST_DECL)) and (kind != parser.NODE_VTIME_DECL)) and (kind != parser.NODE_STATION)) and (kind != parser.NODE_THREAD) {
+    } else if (((((kind != parser.NODE_DECL) and (kind != parser.NODE_INFER_DECL)) and (kind != parser.NODE_LIST_DECL)) and (kind != parser.NODE_VTIME_DECL)) and (kind != parser.NODE_STATION)) and (kind != parser.NODE_THREAD) {
       return checker.fail_at_node([], "executable statement must be inside std::main", statement)
     }
   }
@@ -4828,6 +4893,9 @@ func anys VTime checker.validate_station_graph(anys VTime statements) {
 }
 
 func anys VTime checker.validate_report_with_library_symbols_mode(anys VTime statements, anys VTime symbols, anys VTime libraries, anys VTime strict_executable) {
+  while len(checker.INFERRED_DECL_TYPES) > 0 (-1) {
+    pop(checker.INFERRED_DECL_TYPES)
+  }
   VTime dll_report = dlllower.lower(statements)
   if get(dll_report, 0) != true {
     return checker.failure_report(checker.fail_at_node([], get(dll_report, 1), get(dll_report, 2)))

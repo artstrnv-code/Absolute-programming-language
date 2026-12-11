@@ -155,6 +155,24 @@ func anys VTime vm.env_read_input(anys VTime env) {
   return [value, next_env, from_argument, slot]
 }
 
+func anys VTime vm.env_read_named_input(anys VTime env, anys VTime name) {
+  VTime value = NONE
+  VTime found = false
+  VTime remaining = []
+
+  pick(vm.env_input_arguments(env)): input_argument {
+    if (found == false) and (get(input_argument, 0) == name) {
+      value = get(input_argument, 1)
+      found = true
+    } else {
+      add(remaining, input_argument)
+    }
+  }
+
+  VTime next_env = [vm.env_bindings(env), vm.env_inputs(env), vm.env_input_index(env), vm.env_scope_depth(env), vm.env_stdin_index(env), remaining]
+  return [value, next_env]
+}
+
 func anys VTime vm.env_put(anys VTime env, anys VTime name, anys VTime value) {
   VTime binding = vm.env_binding(env, name)
   VTime depth = vm.env_scope_depth(env)
@@ -661,6 +679,11 @@ func anys VTime vm.eval_expr(anys VTime expression, anys VTime env, anys VTime o
 
   if opcode == ir.EXPR_INPUT {
     VTime input_state = vm.env_read_input(env)
+    return vm.expr_ok(get(input_state, 0), get(input_state, 1), output, "AV")
+  }
+
+  if opcode == ir.EXPR_NAMED_INPUT {
+    VTime input_state = vm.env_read_named_input(env, get(expression, 2))
     return vm.expr_ok(get(input_state, 0), get(input_state, 1), output, "AV")
   }
 

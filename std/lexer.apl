@@ -23,7 +23,7 @@ List lexer.KEYWORDS = ["include", "exclude", "using", "namespace", "nc", "if", "
 
 List lexer.DIGITS = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
 List lexer.SINGLE_SYMBOLS = ["(", ")", "{", "}", "[", "]", ",", ":", "+", "-", "*", "/", "%", "=", "!", ">", "<", "@", "^", "$"]
-List lexer.DOUBLE_SYMBOLS = ["=>", "==", "!=", ">=", "<=", ">>", "<<", "+=", "-=", "*=", "/=", "%=", "**", "++", "--", ".."]
+List lexer.DOUBLE_SYMBOLS = ["=>", ":=", "==", "!=", ">=", "<=", ">>", "<<", "+=", "-=", "*=", "/=", "%=", "**", "++", "--", ".."]
 
 func anys VTime lexer.is_space(anys VTime value) {
   if value == " " {

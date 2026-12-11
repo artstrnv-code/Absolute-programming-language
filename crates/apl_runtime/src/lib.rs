@@ -128,6 +128,7 @@ impl TimerState {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NumberedInputArguments {
     values: BTreeMap<usize, String>,
+    named_values: BTreeMap<String, String>,
 }
 
 impl NumberedInputArguments {
@@ -136,36 +137,47 @@ impl NumberedInputArguments {
             .iter()
             .map(|(index, value)| (*index, value.as_str()))
     }
+
+    pub fn iter_named(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.named_values.iter().map(|(name, value)| (name.as_str(), value.as_str()))
+    }
 }
 
 pub fn parse_numbered_input_arguments(
     arguments: &[String],
 ) -> Result<NumberedInputArguments, String> {
     let mut values = BTreeMap::new();
+    let mut named_values = BTreeMap::new();
     let mut cursor = 0;
 
     while cursor < arguments.len() {
         let flag = &arguments[cursor];
-        let Some(index) = flag
-            .strip_prefix('-')
-            .filter(|value| !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit()))
-            .and_then(|value| value.parse::<usize>().ok())
-            .filter(|index| *index > 0)
-        else {
+        let Some(name) = flag.strip_prefix('-') else {
             return Err(format!(
-                "expected a numbered input flag such as `-1`, got `{flag}`"
+                "expected an input flag such as `-1` or `-name`, got `{flag}`"
             ));
         };
         let Some(value) = arguments.get(cursor + 1) else {
-            return Err(format!("input flag `-{index}` requires a value"));
+            return Err(format!("input flag `{flag}` requires a value"));
         };
-        if values.insert(index, value.clone()).is_some() {
-            return Err(format!("duplicate input flag `-{index}`"));
+        if name.chars().all(|ch| ch.is_ascii_digit()) {
+            let index = name.parse::<usize>().ok().filter(|index| *index > 0)
+                .ok_or_else(|| format!("invalid numbered input flag `{flag}`"))?;
+            if values.insert(index, value.clone()).is_some() {
+                return Err(format!("duplicate input flag `-{index}`"));
+            }
+        } else if name.chars().next().is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+            && name.chars().all(|ch| ch == '_' || ch.is_ascii_alphanumeric()) {
+            if named_values.insert(name.to_owned(), value.clone()).is_some() {
+                return Err(format!("duplicate input flag `-{name}`"));
+            }
+        } else {
+            return Err(format!("invalid input flag `{flag}`"));
         }
         cursor += 2;
     }
 
-    Ok(NumberedInputArguments { values })
+    Ok(NumberedInputArguments { values, named_values })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -828,7 +840,7 @@ fn train_validate_spawn_expression(expression: &Expression, names: &BTreeSet<&st
         Expression::ListLiteral(elements) => {
             for element in elements { train_validate_spawn_expression(&element.value, names)?; }
         }
-        Expression::Literal(_) | Expression::None | Expression::Input | Expression::SecretInput
+        Expression::Literal(_) | Expression::None | Expression::Input | Expression::NamedInput(_) | Expression::SecretInput
         | Expression::Variable(_) | Expression::SelfCheck(_) => {}
     }
     Ok(())
@@ -913,7 +925,7 @@ fn train_join_calls_in_expression(expression: &Expression) -> usize {
         }
         Expression::ListLiteral(elements) => elements.iter()
             .map(|element| train_join_calls_in_expression(&element.value)).sum(),
-        Expression::Literal(_) | Expression::None | Expression::Input | Expression::SecretInput
+        Expression::Literal(_) | Expression::None | Expression::Input | Expression::NamedInput(_) | Expression::SecretInput
         | Expression::Variable(_) | Expression::SelfCheck(_) => 0,
     }
 }
@@ -1172,6 +1184,7 @@ type BlockId = usize;
 #[derive(Debug, Clone, PartialEq)]
 enum StatementOp {
     VariableDecl(CompiledVariableDecl),
+    InferredDecl { name: String, initial_value: CompiledExpression },
     ListDecl(CompiledListDecl),
     DictDecl(CompiledDictDecl),
     SetDictElement { dict_name: String, key: CompiledExpression, value: CompiledExpression },
@@ -1308,6 +1321,7 @@ enum ExpressionOp {
     PushLiteral(AstValue),
     PushNone,
     ReadInput,
+    ReadNamedInput(String),
     ReadSecretInput,
     LoadVariable(String),
     Call {
@@ -1840,7 +1854,7 @@ fn train_foreign_field_in_expression(expression: &Expression, current: &str, own
         Expression::Call { args, .. } => args.iter().find_map(|arg| train_foreign_field_in_expression(arg, current, owners)),
         Expression::ListLiteral(elements) => elements.iter()
             .find_map(|element| train_foreign_field_in_expression(&element.value, current, owners)),
-        Expression::Literal(_) | Expression::None | Expression::Input | Expression::SecretInput => None,
+        Expression::Literal(_) | Expression::None | Expression::Input | Expression::NamedInput(_) | Expression::SecretInput => None,
     }
 }
 
@@ -2050,7 +2064,7 @@ fn train_guard_names_allowed(expression: &Expression, allowed: &BTreeSet<&str>) 
                 && [start, end, step].into_iter().flatten().all(|part| train_guard_names_allowed(part, allowed))
         }
         Expression::ListLiteral(elements) => elements.iter().all(|element| train_guard_names_allowed(&element.value, allowed)),
-        Expression::Input | Expression::SecretInput | Expression::Call { .. } | Expression::Unpack(_) => false,
+        Expression::Input | Expression::NamedInput(_) | Expression::SecretInput | Expression::Call { .. } | Expression::Unpack(_) => false,
     }
 }
 
@@ -2065,7 +2079,7 @@ fn train_guard_is_pure(expression: &Expression) -> bool {
                 && [start, end, step].into_iter().flatten().all(|part| train_guard_is_pure(part))
         }
         Expression::ListLiteral(elements) => elements.iter().all(|element| train_guard_is_pure(&element.value)),
-        Expression::Input | Expression::SecretInput | Expression::Call { .. } | Expression::Unpack(_) => false,
+        Expression::Input | Expression::NamedInput(_) | Expression::SecretInput | Expression::Call { .. } | Expression::Unpack(_) => false,
     }
 }
 
@@ -2562,6 +2576,9 @@ impl StatementCompiler {
                 name: decl.name.clone(),
                 initial_value: compile_expression(&decl.initial_value),
             }),
+            Statement::InferredDecl { name, initial_value } => StatementOp::InferredDecl {
+                name: name.clone(), initial_value: compile_expression(initial_value),
+            },
             Statement::ListDecl(decl) => StatementOp::ListDecl(CompiledListDecl {
                 name: decl.name.clone(),
                 elements: decl.elements.iter().map(compile_list_element).collect(),
@@ -2868,6 +2885,7 @@ fn compile_expression_ops(expression: &Expression, ops: &mut Vec<ExpressionOp>) 
         }
         Expression::None => ops.push(ExpressionOp::PushNone),
         Expression::Input => ops.push(ExpressionOp::ReadInput),
+        Expression::NamedInput(name) => ops.push(ExpressionOp::ReadNamedInput(name.clone())),
         Expression::SecretInput => ops.push(ExpressionOp::ReadSecretInput),
         Expression::Variable(name) => ops.push(ExpressionOp::LoadVariable(name.clone())),
         Expression::Call { name, args } => {
@@ -2945,6 +2963,7 @@ fn runtime_call_name(name: &str) -> String {
 fn expression_form(expression: &Expression) -> ExpressionForm {
     match expression {
         Expression::Input => ExpressionForm::Input,
+        Expression::NamedInput(_) => ExpressionForm::Input,
         Expression::SecretInput => ExpressionForm::SecretInput,
         Expression::Variable(name) => ExpressionForm::Variable(name.clone()),
         Expression::Grouped(inner) | Expression::Unpack(inner) => expression_form(inner),
@@ -3030,6 +3049,7 @@ pub fn run_ir_bytes_report_with_arguments(
 struct RuntimeInput {
     stdin: VecDeque<String>,
     arguments: BTreeMap<usize, String>,
+    named_arguments: BTreeMap<String, String>,
     next_slot: usize,
 }
 
@@ -3038,8 +3058,13 @@ impl RuntimeInput {
         Self {
             stdin: stdin.into(),
             arguments: arguments.values,
+            named_arguments: arguments.named_values,
             next_slot: 1,
         }
+    }
+
+    fn read_named(&mut self, name: &str) -> Option<String> {
+        self.named_arguments.remove(name)
     }
 
     fn read(&mut self) -> Result<(Option<String>, bool, usize), RuntimeError> {
@@ -3668,6 +3693,31 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 );
                 Ok(Flow::None)
             }
+            StatementOp::InferredDecl { name, initial_value } => {
+                let value = self.eval_expression(initial_value)?;
+                if value.effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message(format!("secret expression cannot initialize `{name}` with `:=`")));
+                }
+                let value_type = match &value.data {
+                    RuntimeData::Int(_) => ValueType::Int,
+                    RuntimeData::Float(_) => ValueType::Float,
+                    RuntimeData::Bool(_) => ValueType::Bool,
+                    RuntimeData::Str(_) => ValueType::Str,
+                    RuntimeData::Bytes(_) => ValueType::Bytes,
+                    RuntimeData::Json(_) => ValueType::Json,
+                    RuntimeData::List(_) => ValueType::List,
+                    RuntimeData::Dict(_) => ValueType::Dict,
+                    RuntimeData::None | RuntimeData::FromEnd(_) => return Err(RuntimeError::Message(format!("cannot infer a static type for `{name}`"))),
+                };
+                if matches!(value_type, ValueType::List | ValueType::Dict) {
+                    self.declare_vtime(name.clone(), value);
+                } else {
+                    self.absolute.insert(name.clone(), AbsoluteSlot {
+                        kind: VariableKind::Av, value_type, initial: value.clone(), current: value,
+                    });
+                }
+                Ok(Flow::None)
+            }
             StatementOp::ListDecl(decl) => {
                 let values = decl
                     .elements
@@ -4021,6 +4071,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 }
                 ExpressionOp::PushNone => stack.push(RuntimeValue::none(ProtectionLevel::Av)),
                 ExpressionOp::ReadInput => stack.push(self.read_input(ProtectionLevel::Av)?),
+                ExpressionOp::ReadNamedInput(name) => stack.push(self.read_named_input(name)),
                 ExpressionOp::ReadSecretInput => stack.push(self.read_input(ProtectionLevel::Asv)?),
                 ExpressionOp::LoadVariable(name) => stack.push(self.lookup(name)?),
                 ExpressionOp::Call {
@@ -6535,6 +6586,12 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             .unwrap_or_else(|| RuntimeValue::none(protection))
             .with_protection(protection))
     }
+
+    fn read_named_input(&mut self, name: &str) -> RuntimeValue {
+        self.input.read_named(name)
+            .map(RuntimeValue::str)
+            .unwrap_or_else(|| RuntimeValue::none(ProtectionLevel::Av))
+    }
 }
 
 fn pop_stack_value(stack: &mut Vec<RuntimeValue>) -> Result<RuntimeValue, RuntimeError> {
@@ -7524,6 +7581,30 @@ mod tests {
         let bytes = apl_ir::encode_program(&program).unwrap();
         let arguments = ["-1".to_owned(), "42".to_owned()];
         assert_eq!(run_thread_program_with_arguments(&program, vec![], &arguments, 1).unwrap().stdout, "42");
+        assert_eq!(run_ir_bytes_with_arguments(&bytes, vec![], &arguments).unwrap().stdout, "42");
+    }
+
+    #[test]
+    fn named_input_coexists_with_numbered_input_and_survives_ir_roundtrip() {
+        let program = apl_parser::parse_program(
+            "AVInt std::main() {\n  AVInt value = input sell\n  AVStr other = input\n  out value\n  out \"|\"\n  out other\n  return 0\n}"
+        ).unwrap();
+        let arguments = ["-1".to_owned(), "stdin".to_owned(), "-sell".to_owned(), "1234".to_owned()];
+        assert_eq!(run_program_with_arguments(&program, vec![], &arguments).unwrap().stdout, "1234|stdin");
+        let bytes = apl_ir::encode_program(&program).unwrap();
+        assert_eq!(run_ir_bytes_with_arguments(&bytes, vec![], &arguments).unwrap().stdout, "1234|stdin");
+        assert!(parse_numbered_input_arguments(&["-sell".to_owned(), "1".to_owned(), "-sell".to_owned(), "2".to_owned()])
+            .unwrap_err().contains("duplicate input flag `-sell`"));
+    }
+
+    #[test]
+    fn thread_program_ir_reads_named_input_flag() {
+        let program = apl_parser::parse_program(
+            "station depot {\n}\nthread worker {\n  AVInt value = input sell\n  start depot\n  out value\n}"
+        ).unwrap();
+        let arguments = ["-sell".to_owned(), "42".to_owned()];
+        assert_eq!(run_thread_program_with_arguments(&program, vec![], &arguments, 1).unwrap().stdout, "42");
+        let bytes = apl_ir::encode_program(&program).unwrap();
         assert_eq!(run_ir_bytes_with_arguments(&bytes, vec![], &arguments).unwrap().stdout, "42");
     }
 

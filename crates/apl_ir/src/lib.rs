@@ -125,6 +125,11 @@ impl Writer {
                 self.u8(0);
                 self.variable_decl(decl)
             }
+            Statement::InferredDecl { name, initial_value } => {
+                self.u8(32);
+                self.string(name)?;
+                self.expression(initial_value)
+            }
             Statement::ListDecl(decl) => {
                 self.u8(1);
                 self.string(&decl.name)?;
@@ -367,6 +372,10 @@ impl Writer {
             Expression::Input => {
                 self.u8(3);
                 Ok(())
+            }
+            Expression::NamedInput(name) => {
+                self.u8(14);
+                self.string(name)
             }
             Expression::SecretInput => {
                 self.u8(4);
@@ -665,6 +674,10 @@ impl<'a> Reader<'a> {
     fn statement(&mut self) -> Result<Statement, IrError> {
         match self.u8()? {
             0 => Ok(Statement::VariableDecl(self.variable_decl()?)),
+            32 => Ok(Statement::InferredDecl {
+                name: self.string()?,
+                initial_value: self.expression()?,
+            }),
             1 => Ok(Statement::ListDecl(ListDecl {
                 name: self.string()?,
                 elements: self.list_elements()?,
@@ -933,6 +946,7 @@ impl<'a> Reader<'a> {
             1 => Ok(Expression::ListLiteral(self.list_elements()?)),
             2 => Ok(Expression::None),
             3 => Ok(Expression::Input),
+            14 => Ok(Expression::NamedInput(self.string()?)),
             4 => Ok(Expression::SecretInput),
             5 => Ok(Expression::Variable(self.string()?)),
             6 => {

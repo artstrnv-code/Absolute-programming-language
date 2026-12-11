@@ -611,16 +611,28 @@ enum Termination {
 struct RuntimeInput {
     stdin: VecDeque<String>,
     arguments: BTreeMap<usize, String>,
+    named_arguments: BTreeMap<String, String>,
     next_slot: usize,
 }
 
+#[derive(Default)]
+struct InputArguments {
+    numbered: BTreeMap<usize, String>,
+    named: BTreeMap<String, String>,
+}
+
 impl RuntimeInput {
-    fn new(stdin: Vec<String>, arguments: BTreeMap<usize, String>) -> Self {
+    fn new(stdin: Vec<String>, arguments: InputArguments) -> Self {
         Self {
             stdin: stdin.into(),
-            arguments,
+            arguments: arguments.numbered,
+            named_arguments: arguments.named,
             next_slot: 1,
         }
+    }
+
+    fn read_named(&mut self, name: &str) -> Option<String> {
+        self.named_arguments.remove(name)
     }
 
     fn read(&mut self) -> Result<(Option<String>, bool, usize), String> {
@@ -636,27 +648,33 @@ impl RuntimeInput {
     }
 }
 
-fn parse_numbered_input_arguments(arguments: &[String]) -> Result<BTreeMap<usize, String>, String> {
-    let mut values = BTreeMap::new();
+fn parse_numbered_input_arguments(arguments: &[String]) -> Result<InputArguments, String> {
+    let mut values = InputArguments::default();
     let mut cursor = 0;
 
     while cursor < arguments.len() {
         let flag = &arguments[cursor];
-        let Some(index) = flag
-            .strip_prefix('-')
-            .filter(|value| !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit()))
-            .and_then(|value| value.parse::<usize>().ok())
-            .filter(|index| *index > 0)
-        else {
+        let Some(name) = flag.strip_prefix('-') else {
             return Err(format!(
-                "expected a numbered input flag such as `-1`, got `{flag}`"
+                "expected an input flag such as `-1` or `-name`, got `{flag}`"
             ));
         };
         let Some(value) = arguments.get(cursor + 1) else {
-            return Err(format!("input flag `-{index}` requires a value"));
+            return Err(format!("input flag `{flag}` requires a value"));
         };
-        if values.insert(index, value.clone()).is_some() {
-            return Err(format!("duplicate input flag `-{index}`"));
+        if name.chars().all(|ch| ch.is_ascii_digit()) {
+            let index = name.parse::<usize>().ok().filter(|index| *index > 0)
+                .ok_or_else(|| format!("invalid numbered input flag `{flag}`"))?;
+            if values.numbered.insert(index, value.clone()).is_some() {
+                return Err(format!("duplicate input flag `-{index}`"));
+            }
+        } else if name.chars().next().is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+            && name.chars().all(|ch| ch == '_' || ch.is_ascii_alphanumeric()) {
+            if values.named.insert(name.to_owned(), value.clone()).is_some() {
+                return Err(format!("duplicate input flag `-{name}`"));
+            }
+        } else {
+            return Err(format!("invalid input flag `{flag}`"));
         }
         cursor += 2;
     }
@@ -687,10 +705,10 @@ pub struct NativeContext {
 
 impl NativeContext {
     pub fn new(input: Vec<String>) -> Self {
-        Self::new_with_arguments(input, BTreeMap::new())
+        Self::new_with_arguments(input, InputArguments::default())
     }
 
-    fn new_with_arguments(input: Vec<String>, arguments: BTreeMap<usize, String>) -> Self {
+    fn new_with_arguments(input: Vec<String>, arguments: InputArguments) -> Self {
         Self {
             stack: Vec::new(),
             absolute: HashMap::new(),
@@ -1324,6 +1342,19 @@ fn write_pending_stdout(context: &mut NativeContext, writer: &mut impl Write) ->
 #[no_mangle]
 pub unsafe extern "C" fn apl_rt_input(context: *mut NativeContext) -> i32 {
     operation(context, |context| read_input(context, Protection::Av))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_named_input(context: *mut NativeContext, name: *const AbiRecord) -> i32 {
+    operation(context, |context| {
+        let name = record_name(name)?;
+        let mut value = context.input.read_named(&name)
+            .map(Value::str)
+            .unwrap_or_else(|| Value::none(Protection::Av));
+        value.direct_input = true;
+        context.stack.push(value);
+        Ok(())
+    })
 }
 
 #[no_mangle]

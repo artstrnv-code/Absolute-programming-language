@@ -8,6 +8,7 @@ AVStr native.HEADER = "APLLOW1:"
 AVStr native.OP_CONST = "CONST"
 AVStr native.OP_NONE = "NONE"
 AVStr native.OP_INPUT = "INPUT"
+AVStr native.OP_NAMED_INPUT = "NAMED_INPUT"
 AVStr native.OP_SECRET_INPUT = "SECRET_INPUT"
 AVStr native.OP_LOAD = "LOAD"
 AVStr native.OP_UNARY = "UNARY"
@@ -100,6 +101,10 @@ func anys VTime native.lower_expr(anys VTime expression, anys VTime state) {
 
   if opcode == ir.EXPR_INPUT {
     return native.emit(state, [native.OP_INPUT])
+  }
+
+  if opcode == ir.EXPR_NAMED_INPUT {
+    return native.emit(state, [native.OP_NAMED_INPUT, get(expression, 2)])
   }
 
   if opcode == ir.EXPR_SECRET_INPUT {
@@ -497,7 +502,7 @@ func anys VTime native.instruction_is_valid(anys VTime instruction, anys VTime f
     return len(instruction) == 1
   }
 
-  VTime named = [native.OP_LOAD, native.OP_SELF, native.OP_SECRETUP, native.OP_DECLARE_LIST, native.OP_DECLARE_VTIME]
+  VTime named = [native.OP_NAMED_INPUT, native.OP_LOAD, native.OP_SELF, native.OP_SECRETUP, native.OP_DECLARE_LIST, native.OP_DECLARE_VTIME]
 
   if checker.value_exists(named, opcode) {
     return (len(instruction) == 2) and (verifier.is_str(get(instruction, 1)))
@@ -665,7 +670,7 @@ func anys VTime native.stack_requirement(anys VTime instruction) {
 
 func anys VTime native.stack_production(anys VTime instruction) {
   VTime opcode = native.opcode(instruction)
-  VTime producers = [native.OP_CONST, native.OP_NONE, native.OP_INPUT, native.OP_SECRET_INPUT, native.OP_LOAD, native.OP_SELF, native.OP_UNARY, native.OP_BINARY, native.OP_CALL_BUILTIN, native.OP_CALL_SLOT, native.OP_LIST, native.OP_INDEX, native.OP_SLICE, native.OP_TAG]
+  VTime producers = [native.OP_CONST, native.OP_NONE, native.OP_INPUT, native.OP_NAMED_INPUT, native.OP_SECRET_INPUT, native.OP_LOAD, native.OP_SELF, native.OP_UNARY, native.OP_BINARY, native.OP_CALL_BUILTIN, native.OP_CALL_SLOT, native.OP_LIST, native.OP_INDEX, native.OP_SLICE, native.OP_TAG]
 
   if checker.value_exists(producers, opcode) {
     return 1

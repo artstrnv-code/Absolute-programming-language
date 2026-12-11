@@ -207,6 +207,12 @@ func anys VTime artifact.wrap_expr(anys VTime expression) {
     return artifact.node_list(items)
   }
 
+  if opcode == ir.EXPR_NAMED_INPUT {
+    add(items, artifact.node_str(get(expression, 1)))
+    add(items, artifact.node_str(get(expression, 2)))
+    return artifact.node_list(items)
+  }
+
   if opcode == ir.EXPR_SECRET_INPUT {
     add(items, artifact.node_str(get(expression, 1)))
     add(items, artifact.node_none())

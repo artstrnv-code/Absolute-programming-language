@@ -438,6 +438,18 @@ func anys VTime verifier.expr_is_valid(anys VTime expression, anys VTime functio
     return get(expression, 2) == NONE
   }
 
+  if opcode == ir.EXPR_NAMED_INPUT {
+    if len(expression) != 3 {
+      return false
+    }
+
+    if get(expression, 1) != parser.EXPR_NAMED_INPUT {
+      return false
+    }
+
+    return verifier.is_str(get(expression, 2))
+  }
+
   if opcode == ir.EXPR_SECRET_INPUT {
     if len(expression) != 3 {
       return false

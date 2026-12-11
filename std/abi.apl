@@ -90,6 +90,7 @@ AVInt abi.OP_PICK_ENTER = 34
 AVInt abi.OP_PICK_NEXT = 35
 AVInt abi.OP_PICK_EXIT = 36
 AVInt abi.OP_ERR_RETURN = 37
+AVInt abi.OP_NAMED_INPUT = 38
 
 List abi.OPCODE_NAMES = [
   "CONST", "NONE", "INPUT", "SECRET_INPUT", "LOAD", "UNARY", "BINARY",
@@ -99,6 +100,7 @@ List abi.OPCODE_NAMES = [
   "JUMP_IF_FALSE", "SCOPE_ENTER", "SCOPE_EXIT", "UNWIND_JUMP", "LOOP_ENTER",
   "LOOP_CHECK", "LOOP_EXIT", "PICK_ENTER", "PICK_NEXT", "PICK_EXIT", "ERR_RETURN"
 ]
+add(abi.OPCODE_NAMES, "NAMED_INPUT")
 
 func anys VTime abi.index_of(anys VTime values, anys VTime value) {
   VTime index = 0
@@ -236,14 +238,16 @@ func anys VTime abi.lower_instruction(anys VTime instruction, anys VTime state) 
     return abi.emit(state, [abi.OP_SECRET_INPUT])
   }
 
-  VTime named_opcodes = [native.OP_LOAD, native.OP_SELF, native.OP_DECLARE_LIST, native.OP_DECLARE_VTIME, native.OP_SECRETUP]
+  VTime named_opcodes = [native.OP_NAMED_INPUT, native.OP_LOAD, native.OP_SELF, native.OP_DECLARE_LIST, native.OP_DECLARE_VTIME, native.OP_SECRETUP]
 
   if checker.value_exists(named_opcodes, opcode) {
     VTime interned = abi.intern_name(state, get(instruction, 1))
     state = get(interned, 0)
     VTime lowered_opcode = abi.OP_LOAD
 
-    if opcode == native.OP_SELF {
+    if opcode == native.OP_NAMED_INPUT {
+      lowered_opcode = abi.OP_NAMED_INPUT
+    } else if opcode == native.OP_SELF {
       lowered_opcode = abi.OP_SELF
     } else if opcode == native.OP_DECLARE_LIST {
       lowered_opcode = abi.OP_DECLARE_LIST
@@ -550,7 +554,7 @@ func anys VTime abi.instruction_is_valid(anys VTime instruction, anys VTime pool
     return len(instruction) == 1
   }
 
-  VTime named = [abi.OP_LOAD, abi.OP_SELF, abi.OP_DECLARE_LIST, abi.OP_DECLARE_VTIME, abi.OP_SECRETUP]
+  VTime named = [abi.OP_NAMED_INPUT, abi.OP_LOAD, abi.OP_SELF, abi.OP_DECLARE_LIST, abi.OP_DECLARE_VTIME, abi.OP_SECRETUP]
 
   if checker.value_exists(named, opcode) {
     return (len(instruction) == 2) and (abi.name_ref_is_valid(pool, get(instruction, 1)))
@@ -727,7 +731,7 @@ func anys VTime abi.stack_requirement(anys VTime instruction) {
 
 func anys VTime abi.stack_production(anys VTime instruction) {
   VTime opcode = get(instruction, 0)
-  VTime producers = [abi.OP_CONST, abi.OP_NONE, abi.OP_INPUT, abi.OP_SECRET_INPUT, abi.OP_LOAD, abi.OP_SELF, abi.OP_UNARY, abi.OP_BINARY, abi.OP_CALL_BUILTIN, abi.OP_CALL_SLOT, abi.OP_LIST, abi.OP_INDEX, abi.OP_SLICE, abi.OP_TAG]
+  VTime producers = [abi.OP_CONST, abi.OP_NONE, abi.OP_INPUT, abi.OP_NAMED_INPUT, abi.OP_SECRET_INPUT, abi.OP_LOAD, abi.OP_SELF, abi.OP_UNARY, abi.OP_BINARY, abi.OP_CALL_BUILTIN, abi.OP_CALL_SLOT, abi.OP_LIST, abi.OP_INDEX, abi.OP_SLICE, abi.OP_TAG]
 
   if checker.value_exists(producers, opcode) {
     return 1

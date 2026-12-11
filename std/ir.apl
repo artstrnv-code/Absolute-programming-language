@@ -27,6 +27,7 @@ AVStr ir.EXPR_LITERAL = "LITERAL"
 AVStr ir.EXPR_LOAD = "LOAD"
 AVStr ir.EXPR_NONE = "NONE"
 AVStr ir.EXPR_INPUT = "INPUT"
+AVStr ir.EXPR_NAMED_INPUT = "NAMED_INPUT"
 AVStr ir.EXPR_SECRET_INPUT = "SECRET_INPUT"
 AVStr ir.EXPR_UNARY = "UNARY"
 AVStr ir.EXPR_BINARY = "BINARY"
@@ -82,6 +83,10 @@ func anys VTime ir.compile_expr(anys VTime expression) {
 
   if kind == parser.EXPR_INPUT {
     return [ir.EXPR_INPUT, kind, NONE]
+  }
+
+  if kind == parser.EXPR_NAMED_INPUT {
+    return [ir.EXPR_NAMED_INPUT, kind, value]
   }
 
   if kind == parser.EXPR_SECRET_INPUT {
