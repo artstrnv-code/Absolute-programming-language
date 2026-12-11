@@ -30,12 +30,17 @@ for someone else's language.
 
 ## A Native Window, For Example
 
-This program creates a real Win32 window:
+This program creates a Win32 window through `winABS`, the APL wrapper over the
+lower-level `windows` module:
 
 ```apl
-include >> windows
+include >> winABS
 
 AVInt std::main() {
+  if winABS::available() != true {
+    return(ERR=["This example requires Windows"][1])
+  }
+
   WindowConfig config = WindowConfig()
   config.title = "Made with APL"
   config.width = 960
@@ -44,8 +49,12 @@ AVInt std::main() {
   config.minimum_height = 320
 
   VTime window = config.create()
-  windows::show_window(window)
-  return std::int(windows::run_message_loop())
+  if window <= 0 {
+    return(ERR=["Could not create the window"][2])
+  }
+
+  winABS::show(window)
+  return std::windows_run_message_loop()
 }
 ```
 
@@ -55,9 +64,29 @@ and cleanup. Even a small version commonly takes around 80 lines.
 
 A C library could hide the same boilerplate. That is not the point.
 
-In APL, the wrapper is part of the standard checked contract. The window,
-message loop, timers, controls, processes, and native resources use the same
-ownership and error rules as the rest of the program.
+`WindowConfig` keeps the ordinary Win32 defaults in one editable object. The
+program sets the fields it needs, checks the returned window handle, and then
+runs the message loop. Programs that need lower-level calls can use `windows`
+directly.
+
+## A Game On The Same Stack
+
+![The APL platformer running on Windows](examples/platformer.png)
+
+This is the [platformer source](examples/platformer_gui.apl). It creates a
+native window through `winABS` and handles keyboard, timer, and paint events in
+APL. Arrow keys move the player, Space jumps, P pauses, and Enter restarts.
+
+The level's platforms, hazards, and coins are APL lists. A 16 ms timer advances
+movement, gravity, collisions, and the camera; another timer updates the clock.
+On `WM_PAINT`, the program turns world positions into screen positions, builds
+a list of colored rectangles, and draws them in one backbuffer batch. Score,
+lives, and the goal are also handled in APL. There is a playable
+[Snake example](examples/snake_gui.apl) built on the same library.
+
+From the `examples` directory, build the platformer with
+`abs build platformer_gui.apl as exe`. The executable is written to
+`examples/dist/platformer_gui.exe`.
 
 ## One Program, Not A Stack Of Languages
 
@@ -106,8 +135,9 @@ APL currently has:
 - portable execution and native Windows executable builds from the same
   checked source;
 - explicit AV, ASV, and SASV protection levels;
-- functions, lists, slicing, bounded loops, non-fallthrough `match`, classes,
-  inheritance, copied C-like structures, and explicit whole-program errors;
+- functions, lists, dictionaries, slicing, bounded loops, non-fallthrough
+  `match`, classes, inheritance, copied C-like structures, and explicit
+  whole-program errors;
 - named `.aplmod` libraries with metadata, dependencies, namespaces,
   `include`, `exclude`, `using namespace`, and conflict-checked `nc`;
 - tracked raw memory with stable identities, bounds and permission checks,
