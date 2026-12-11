@@ -50,6 +50,12 @@ ASVStr token = "hidden"
 VTime value = std::int("42")
 ```
 
+`name := expression` declares a new public AV variable. The compiler must
+know the expression type at that point. For example, `count := 4` is `AVInt`
+and `items := [1, 2]` is a public `List`. An expression with an unknown type,
+such as `input`, `NONE`, or a dynamic `VTime`, needs an explicit declaration.
+`:=` rejects secret values and cannot request ASV or SASV.
+
 `input` and `secret input` are expressions. Failed dynamic conversions produce
 `NONE`; known impossible typed operations are rejected by the checker. Finite
 Float-to-Int conversion truncates toward zero. JSON conversion and typed JSON
@@ -75,12 +81,24 @@ absolute variables, not ASV/SASV values, `VTime`, lists, classes, or structs.
 
 ## Input
 
-Each `input` expression consumes the next numbered input slot. On the CLI,
-slots may be supplied after `--`:
+Each plain `input` expression consumes the next numbered input slot. `input
+sell` reads the named `-sell` argument and does not advance the numbered slot.
+The name is a flag name, not another APL variable:
+
+```apl
+AVInt a = input sell
+out a
+```
+
+On the CLI, flags may be supplied after `--`:
 
 ```powershell
 .\apl.exe run .\program.apl -- -1 12 -2 "text"
+.\apl.exe run .\program.apl -- -sell 1234
 ```
+
+A compiled executable takes its flags directly: `program.exe -sell 1234`.
+The `--` separator belongs to the `apl run` command.
 
 `-1` supplies the first `input`, `-2` the second, and so on. Order on the
 command line does not matter, but every flag must have one value and duplicate

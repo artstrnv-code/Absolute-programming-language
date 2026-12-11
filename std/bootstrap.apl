@@ -7,7 +7,7 @@ func anys VTime bootstrap.tokens(anys VTime source) {
 }
 
 func anys VTime bootstrap.ast(anys VTime source) {
-  return parser.parse_source(source)
+  return parser.parse_source_with_positions(source)
 }
 
 func anys VTime bootstrap.requested_libraries_report(anys VTime source) {

@@ -766,7 +766,7 @@ pub fn compile_thread_program(program: &Program) -> Result<(Vec<StationDecl>, Ve
             Statement::StationDecl(station) => stations.push(station.clone()),
             Statement::ThreadDecl(thread) => threads.push(thread),
             Statement::FunctionDecl(function) => functions.push(function),
-            Statement::VariableDecl(_) | Statement::ListDecl(_) | Statement::DictDecl(_) => globals.push(statement),
+            Statement::VariableDecl(_) | Statement::InferredDecl { .. } | Statement::ListDecl(_) | Statement::DictDecl(_) => globals.push(statement),
             _ => return Err(RuntimeError::Message("standalone thread execution accepts only station, thread, function, and per-train global declarations".to_owned())),
         }
     }
@@ -854,6 +854,7 @@ fn train_visit_statement(
     let mut bodies: Vec<&[Statement]> = Vec::new();
     match statement {
         Statement::VariableDecl(decl) => expressions.push(&decl.initial_value),
+        Statement::InferredDecl { initial_value, .. } => expressions.push(initial_value),
         Statement::VTimeDecl(decl) => expressions.push(&decl.initial_value),
         Statement::ListDecl(decl) => expressions.extend(decl.elements.iter().map(|item| &item.value)),
         Statement::DictDecl(decl) => {
@@ -1098,7 +1099,7 @@ fn run_thread_main(
     arguments: NumberedInputArguments,
 ) -> Result<RunOutput, RuntimeError> {
     let declarations = Program::new(program.statements.iter().filter(|statement|
-        matches!(statement, Statement::FunctionDecl(_) | Statement::VariableDecl(_)
+        matches!(statement, Statement::FunctionDecl(_) | Statement::VariableDecl(_) | Statement::InferredDecl { .. }
             | Statement::ListDecl(_) | Statement::DictDecl(_))).cloned().collect());
     let compiled = compile_program_without_main_call(&declarations)?;
     let main = compiled.functions.get("std::main")
@@ -1864,6 +1865,7 @@ fn train_foreign_field_in_statement(statement: &Statement, current: &str, owners
     let mut bodies: Vec<&[Statement]> = Vec::new();
     match statement {
         Statement::VariableDecl(decl) => expressions.push(&decl.initial_value),
+        Statement::InferredDecl { initial_value, .. } => expressions.push(initial_value),
         Statement::VTimeDecl(decl) => expressions.push(&decl.initial_value),
         Statement::ListDecl(decl) => expressions.extend(decl.elements.iter().map(|element| &element.value)),
         Statement::DictDecl(decl) => {
@@ -1934,6 +1936,7 @@ fn train_read_only_write(statement: &Statement, read_only: &BTreeSet<&str>) -> O
     }
     let expressions: Vec<&Expression> = match statement {
         Statement::VariableDecl(decl) => vec![&decl.initial_value],
+        Statement::InferredDecl { initial_value, .. } => vec![initial_value],
         Statement::VTimeDecl(decl) => vec![&decl.initial_value],
         Statement::ListDecl(decl) => decl.elements.iter().map(|item| &item.value).collect(),
         Statement::DictDecl(decl) => {
@@ -2046,6 +2049,7 @@ fn train_guard_reads_any(expression: &Expression, names: &BTreeSet<&str>) -> boo
 fn train_decl_name(statement: &Statement) -> Option<&str> {
     match statement {
         Statement::VariableDecl(decl) => Some(&decl.name),
+        Statement::InferredDecl { name, .. } => Some(name),
         Statement::ListDecl(decl) => Some(&decl.name),
         Statement::DictDecl(decl) => Some(&decl.name),
         _ => None,

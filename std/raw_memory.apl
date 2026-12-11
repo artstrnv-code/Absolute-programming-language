@@ -61,10 +61,10 @@ func anys VTime rawlower.append_all(anys VTime target, anys VTime values) {
 }
 
 func anys VTime rawlower.with_source(anys VTime node, anys VTime original) {
-  VTime token_index = parser.node_token_index(original)
-  if token_index != NONE {
+  VTime source = parser.node_source_payload(original)
+  if source != NONE {
     add(node, parser.SOURCE_AT)
-    add(node, token_index)
+    add(node, source)
   }
   return node
 }

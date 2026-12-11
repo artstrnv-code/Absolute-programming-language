@@ -82,6 +82,9 @@ Pass them as numbered flags after `--`:
 ```
 
 The output is `42`. Missing numbered values are read from standard input.
+For a named argument, write `AVInt value = input sell` and run with
+`-- -sell 1234`. The name `sell` selects the flag; use `value` in the program.
+A compiled executable takes `-sell 1234` directly, without `--`.
 `secret input` cannot be passed as a process argument; use standard input or
 Studio's input pane so the value is not exposed in a process command line.
 

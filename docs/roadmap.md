@@ -263,6 +263,13 @@ permissions, duplicate historical registrations, and explicit call ABI.
 Sub-address descriptors and concurrent unloading remain future extensions;
 neither is implied permission to dereference an arbitrary numeric address.
 
+## Per-Key Dictionary Lock Depth (Proposed)
+
+Add `std::lockIt(dict, key)` and `std::unlockIt(dict, key)` so one key can
+advance through its reserve values without moving every other key. Define how
+per-key depth combines with the existing dictionary-wide `lock` and `unlock`
+before implementation.
+
 ## Studio Self-Hosting
 
 APL Studio should ultimately be rewritten in APL as a systems-library

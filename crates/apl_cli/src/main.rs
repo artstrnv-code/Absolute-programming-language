@@ -810,7 +810,7 @@ fn read_input_arguments(args: &mut impl Iterator<Item = String>) -> Vec<String> 
         return Vec::new();
     };
     if separator != "--" {
-        eprintln!("expected `--` before numbered input arguments, got `{separator}`");
+        eprintln!("expected `--` before input arguments, got `{separator}`");
         process::exit(2);
     }
     let arguments = args.collect::<Vec<_>>();

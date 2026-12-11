@@ -832,7 +832,7 @@ func anys VTime checker.validate_decl_name(anys VTime node, anys VTime names, an
 
   VTime declared_type = checker.declared_type(node, names)
   if kind == parser.NODE_INFER_DECL {
-    add(checker.INFERRED_DECL_TYPES, [parser.node_source_index(node), name, declared_type])
+    add(checker.INFERRED_DECL_TYPES, [parser.node_unique_id(node), name, declared_type])
   }
   names = checker.add_name_with_protection(names, name, checker.declared_role(node, names), declared_type, checker.declared_protection(node, names))
   return checker.ok(names)
@@ -4636,11 +4636,11 @@ func anys VTime checker.rewrite_node(anys VTime node, anys VTime names) {
   VTime kind = parser.node_kind(node)
 
   if kind == parser.NODE_INFER_DECL {
-    VTime source_index = parser.node_source_index(node)
+    VTime source_id = parser.node_unique_id(node)
     VTime name = get(node, 1)
     VTime declared_type = NONE
     pick(checker.INFERRED_DECL_TYPES): entry {
-      if (get(entry, 0) == source_index) and (get(entry, 1) == name) {
+      if (get(entry, 0) == source_id) and (get(entry, 1) == name) {
         declared_type = get(entry, 2)
       }
     }
@@ -4718,10 +4718,10 @@ func anys VTime checker.rewrite_node(anys VTime node, anys VTime names) {
 }
 
 func anys VTime checker.restore_node_source(anys VTime rewritten, anys VTime original) {
-  VTime token_index = parser.node_token_index(original)
-  if token_index != NONE {
+  VTime source = parser.node_source_payload(original)
+  if source != NONE {
     add(rewritten, parser.SOURCE_AT)
-    add(rewritten, token_index)
+    add(rewritten, source)
   }
   return rewritten
 }
@@ -4893,7 +4893,7 @@ func anys VTime checker.validate_station_graph(anys VTime statements) {
 }
 
 func anys VTime checker.validate_report_with_library_symbols_mode(anys VTime statements, anys VTime symbols, anys VTime libraries, anys VTime strict_executable) {
-  while len(checker.INFERRED_DECL_TYPES) > 0 (-1) {
+  while (len(checker.INFERRED_DECL_TYPES) > 0) (-1) {
     pop(checker.INFERRED_DECL_TYPES)
   }
   VTime dll_report = dlllower.lower(statements)

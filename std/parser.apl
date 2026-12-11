@@ -41,6 +41,7 @@ AVStr parser.MATCH_VALUE = "Value"
 AVStr parser.MATCH_RANGE = "InclusiveRange"
 AVStr parser.SOURCE_AT = "SourceAt"
 AVBool parser.RECORD_SOURCE_POSITIONS = false
+AVInt parser.NEXT_NODE_ID = 0
 
 AVStr parser.EXPR_INT = "Int"
 AVStr parser.EXPR_FLOAT = "Float"
@@ -77,17 +78,45 @@ func anys VTime parser.node_kind(anys VTime node) {
 func anys VTime parser.node_token_index(anys VTime node) {
   if len(node) >= 3 {
     if get(node, len(node) - 2) == parser.SOURCE_AT {
-      return get(node, len(node) - 1)
+      VTime source = get(node, len(node) - 1)
+      if source == NONE {
+        return NONE
+      }
+      if std::int(source) != NONE {
+        return source
+      }
+      return get(source, 0)
     }
   }
 
   return NONE
 }
 
+func anys VTime parser.node_source_payload(anys VTime node) {
+  if len(node) >= 3 {
+    if get(node, len(node) - 2) == parser.SOURCE_AT {
+      return get(node, len(node) - 1)
+    }
+  }
+  return NONE
+}
+
+func anys VTime parser.node_unique_id(anys VTime node) {
+  VTime source = parser.node_source_payload(node)
+  if source == NONE {
+    return NONE
+  }
+  if std::int(source) != NONE {
+    return NONE
+  }
+  return get(source, 1)
+}
+
 func anys VTime parser.node_at(anys VTime node, anys VTime token_index) {
   if parser.RECORD_SOURCE_POSITIONS {
     add(node, parser.SOURCE_AT)
-    add(node, token_index)
+    add(node, [token_index, parser.NEXT_NODE_ID])
+    parser.NEXT_NODE_ID += 1
   }
 
   return node
@@ -182,14 +211,14 @@ func anys VTime parser.function_default_contract() {
 }
 
 func anys VTime parser.func_return_contract(anys VTime node) {
-  if len(node) >= 6 {
+  if (len(node) >= 6) and (get(node, 4) != parser.SOURCE_AT) {
     return get(node, 4)
   }
   return parser.function_default_contract()
 }
 
 func anys VTime parser.func_param_contracts(anys VTime node) {
-  if len(node) >= 6 {
+  if (len(node) >= 6) and (get(node, 4) != parser.SOURCE_AT) {
     return get(node, 5)
   }
 

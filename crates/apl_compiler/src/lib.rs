@@ -2801,6 +2801,34 @@ mod tests {
     }
 
     #[test]
+    fn inferred_av_declarations_and_named_input_survive_portable_linking() {
+        let source = "AVInt std::main() {\n  x := 4\n  y := x + 2\n  items := [1, 2]\n  AVInt a = input sell\n  out y\n  out \"|\"\n  out std::get(items, 1)\n  out \"|\"\n  out a\n  return 0\n}";
+        let artifact = compile_linked_artifact(source).unwrap();
+        let output = run_linked_artifact_with_arguments(
+            &artifact, vec![], &["-sell".into(), "1234".into()]
+        ).unwrap();
+        assert_eq!(output.stdout, "6|2|1234");
+
+        let second = compile_linked_artifact(
+            "AVInt std::main() {\n  x := \"text\"\n  out x\n  return 0\n}"
+        ).unwrap();
+        assert_eq!(run_linked_artifact(&second, vec![]).unwrap().stdout, "text");
+
+        let separate_scopes = compile_linked_artifact(
+            "func AVInt first() {\n  a := 1\n  x := a\n  return x\n}\nfunc AVStr second() {\n  a := \"text\"\n  x := a\n  return x\n}\nAVInt std::main() {\n  out first()\n  out \"|\"\n  out second()\n  return 0\n}"
+        ).unwrap();
+        assert_eq!(run_linked_artifact(&separate_scopes, vec![]).unwrap().stdout, "1|text");
+
+        for source in [
+            "AVInt std::main() {\n  x := input sell\n  return 0\n}",
+            "AVInt std::main() {\n  ASVInt hidden = secret input\n  x := hidden\n  return 0\n}",
+            "AVInt std::main() {\n  x := 4\n  x = \"wrong\"\n  return 0\n}",
+        ] {
+            assert!(compile_linked_artifact(source).is_err(), "accepted {source}");
+        }
+    }
+
+    #[test]
     fn station_source_reaches_explicit_runtime_boundary() {
         let source = "station inbox {\n  write AVInt value = 0\n}\nAVInt std::main() {\n  return 0\n}";
         let error = compile_linked_artifact(source).unwrap_err();
