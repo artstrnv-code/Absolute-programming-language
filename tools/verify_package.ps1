@@ -40,6 +40,7 @@ $requiredFiles = @(
     "examples\package_smoke.apl",
     "examples\native_int_loop.apl",
     "examples\threads_spawn.apl",
+    "examples\threads_pipeline.apl",
     "docs\installation.md",
     "compiler\std\bootstrap.apl",
     "compiler\std\lexer.apl",
@@ -188,6 +189,20 @@ try {
     }
     if ($runOutput -ne "hello world") {
         throw "Packaged APL CLI returned unexpected output: '$runOutput'"
+    }
+
+    # Exercise the portable scheduler's guarded parking, ownership handoff,
+    # and join path. The two worker instances may finish in either order.
+    $pipeline = Join-Path $package "examples\threads_pipeline.apl"
+    $pipelineOutput = (& $cli run $pipeline 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) {
+        throw "Packaged APL train pipeline failed: $pipelineOutput"
+    }
+    $pipelineLines = @($pipelineOutput -split '\r?\n')
+    $items = @($pipelineLines | Select-Object -Skip 1 | Sort-Object)
+    if ($pipelineLines.Count -ne 3 -or $pipelineLines[0] -ne "joined" -or
+        $items[0] -ne "A" -or $items[1] -ne "B") {
+        throw "Packaged APL train pipeline returned unexpected output: '$pipelineOutput'"
     }
 } finally {
     Pop-Location
