@@ -1427,6 +1427,15 @@ fn compile_train_plan_with_functions(
     }
     validate_thread_body_declarations(thread, &reserved)
         .map_err(|error| RuntimeError::Message(format!("{error:?}")))?;
+    let protected_controls = thread.fields.iter().chain(stations.iter().flat_map(|station| {
+        station.fields.iter().map(|field| field.declaration.as_ref())
+    })).filter_map(|declaration| match declaration {
+        Statement::VariableDecl(decl) if decl.kind != VariableKind::Av => Some(decl.name.as_str()),
+        _ => None,
+    }).collect::<BTreeSet<_>>();
+    if train_body_has_protected_control(&thread.body, &protected_controls) {
+        return Err(RuntimeError::Message("secret-dependent train control flow denied".to_owned()));
+    }
     for global in globals {
         train_validate_join_usage(std::slice::from_ref(*global), false)?;
     }
@@ -1538,6 +1547,47 @@ fn train_contains_go(statement: &Statement) -> bool {
         Statement::Pick(pick) => pick.body.iter().any(train_contains_go),
         _ => false,
     }
+}
+
+fn train_body_has_protected_control(body: &[Statement], protected: &BTreeSet<&str>) -> bool {
+    body.iter().any(|statement| match statement {
+        Statement::If(branches) => {
+            train_guard_reads_any(&branches.condition, protected)
+                || train_body_has_protected_control(&branches.body, protected)
+                || branches.else_if_branches.iter().any(|branch| {
+                    train_guard_reads_any(&branch.condition, protected)
+                        || train_body_has_protected_control(&branch.body, protected)
+                })
+                || branches.else_body.as_ref().is_some_and(|body|
+                    train_body_has_protected_control(body, protected))
+        }
+        Statement::While(loop_body) => {
+            train_guard_reads_any(&loop_body.condition, protected)
+                || train_guard_reads_any(&loop_body.limit, protected)
+                || train_body_has_protected_control(&loop_body.body, protected)
+                || loop_body.limit_body.as_ref().is_some_and(|body|
+                    train_body_has_protected_control(body, protected))
+                || loop_body.else_body.as_ref().is_some_and(|body|
+                    train_body_has_protected_control(body, protected))
+        }
+        Statement::Match(branches) => {
+            train_guard_reads_any(&branches.value, protected)
+                || branches.cases.iter().any(|case| {
+                    case.patterns.iter().any(|pattern| match pattern {
+                        apl_core::MatchPattern::Value(value) => train_guard_reads_any(value, protected),
+                        apl_core::MatchPattern::InclusiveRange { start, end } =>
+                            train_guard_reads_any(start, protected) || train_guard_reads_any(end, protected),
+                    }) || train_body_has_protected_control(&case.body, protected)
+                })
+                || branches.default_body.as_ref().is_some_and(|body|
+                    train_body_has_protected_control(body, protected))
+        }
+        Statement::Pick(pick) => train_guard_reads_any(&pick.value, protected)
+            || train_body_has_protected_control(&pick.body, protected),
+        Statement::Go { guard, .. } => guard.as_ref().is_some_and(|guard|
+            train_guard_reads_any(guard, protected)),
+        _ => false,
+    })
 }
 
 #[derive(Default)]
@@ -1960,6 +2010,7 @@ fn train_guard_reads_any(expression: &Expression, names: &BTreeSet<&str>) -> boo
                 || [start, end, step].into_iter().flatten().any(|part| train_guard_reads_any(part, names))
         }
         Expression::ListLiteral(elements) => elements.iter().any(|element| train_guard_reads_any(&element.value, names)),
+        Expression::Call { args, .. } => args.iter().any(|arg| train_guard_reads_any(arg, names)),
         _ => false,
     }
 }
@@ -7278,6 +7329,15 @@ mod tests {
         let source = include_str!("../../../examples/threads_pipeline.apl");
         let program = apl_parser::parse_program(source).unwrap();
         assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "joined\nB\nA\n");
+    }
+
+    #[test]
+    fn train_checker_rejects_known_secret_control_flow() {
+        let program = apl_parser::parse_program(
+            "station depot {\n}\nthread leak {\n  SASVInt hidden = 1\n  start depot\n  if hidden == 1 {\n    out \"leak\"\n  }\n}"
+        ).unwrap();
+        assert!(matches!(compile_thread_program(&program), Err(RuntimeError::Message(message))
+            if message.contains("secret-dependent train control flow denied")));
     }
 
     #[test]

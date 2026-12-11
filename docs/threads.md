@@ -64,6 +64,8 @@ The standalone checker rejects reads of fields owned by another station,
 writes to `read` fields, impure `when` guards, and guards that use declared
 ASV/SASV fields. Runtime checks still guard against values that acquire
 protection dynamically.
+The checker also rejects control flow that directly reads declared ASV/SASV
+train or station fields; runtime checks cover protection acquired later.
 Train bodies can call ordinary APL helper functions. Helpers cannot address
 station fields directly; a train accesses those fields only while admitted.
 
