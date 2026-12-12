@@ -293,6 +293,7 @@ enum TrainFrameKind {
 enum TrainProgress {
     Move(String, Option<CompiledExpression>),
     Join(i64),
+    Recover(i64, String, String),
     Finish,
 }
 
@@ -443,6 +444,15 @@ impl TrainSession {
         self.engine.train_id_for_handle(handle)
     }
 
+    /// Inspects the exact spawned instance named by an APL train ID. This
+    /// remains available after its baggage has been consumed or recovered.
+    pub fn train_state_for_handle(&self, handle: i64) -> Result<TrainState, RuntimeError> {
+        let train_id = self.train_id_for_handle(handle)
+            .ok_or_else(|| RuntimeError::Message(format!("unknown train ID `{handle}`")))?;
+        self.engine.scheduler().train_state(train_id)
+            .map_err(|error| RuntimeError::Message(format!("train state error: {error:?}")))
+    }
+
     pub fn station_id(&self, name: &str) -> Option<apl_threads::StationId> {
         self.station_ids.get(name).copied()
     }
@@ -587,51 +597,8 @@ impl TrainSession {
     ) -> Result<(), RuntimeError> {
         let station_id = *self.station_ids.get(station)
             .ok_or_else(|| RuntimeError::Message(format!("unknown station `{station}`")))?;
-        let source_value = baggage.runtime.train_field_value(source)?;
-        if matches!(source_value.data, RuntimeData::None) {
-            return Err(RuntimeError::Message(format!("source slot `{source}` is empty")));
-        }
-        if train_value_has_composite_id(&source_value, &baggage.runtime.tainted_station_ids) {
-            return Err(RuntimeError::Message(format!("source slot `{source}` retains a station-owned view")));
-        }
-        if !train_transferable_value(&source_value) {
-            return Err(RuntimeError::Message(format!("source slot `{source}` contains non-transferable identity")));
-        }
-        let source_protection = baggage.runtime.absolute.get(source)
-            .map(|slot| variable_kind_protection(slot.kind))
-            .unwrap_or_else(|| source_value.effective_protection());
         self.engine.with_free_station(station_id, |storage| {
-            if storage.read_only.contains(destination) {
-                return Err(RuntimeError::Message(format!("station field `{destination}` is read-only")));
-            }
-            if let Some(slot) = storage.absolute.get_mut(destination) {
-                if !matches!(slot.current.data, RuntimeData::None) {
-                    return Err(RuntimeError::Message(format!("destination slot `{destination}` is occupied")));
-                }
-                if !source_value.matches_type(slot.value_type) {
-                    return Err(RuntimeError::Message(format!("destination slot `{destination}` has the wrong type")));
-                }
-                let protection = variable_kind_protection(slot.kind);
-                if source_value.effective_protection() > protection {
-                    return Err(RuntimeError::Message(format!("refusing to downgrade protection of `{destination}`")));
-                }
-                let moved = baggage.runtime.train_replace_slot(source, RuntimeValue::none(source_protection));
-                slot.current = moved.with_protection(protection);
-                return Ok(());
-            }
-            if let Some(slot) = storage.lists.get_mut(destination) {
-                if !matches!(slot.data, RuntimeData::None) {
-                    return Err(RuntimeError::Message(format!("destination slot `{destination}` is occupied")));
-                }
-                if !matches!(source_value.data, RuntimeData::List(_)) {
-                    return Err(RuntimeError::Message(format!("destination slot `{destination}` requires List")));
-                }
-                let protection = slot.effective_protection().max(source_value.effective_protection());
-                let moved = baggage.runtime.train_replace_slot(source, RuntimeValue::none(source_protection));
-                *slot = moved.with_protection(protection);
-                return Ok(());
-            }
-            Err(RuntimeError::Message(format!("unknown field `{destination}` at station `{station}`")))
+            train_deposit_recovered_slot(&mut baggage.runtime, storage, source, destination)
         }).map_err(|error| RuntimeError::Message(format!("station event error: {error:?}")))?
     }
 
@@ -671,6 +638,58 @@ impl TrainSession {
         }
         Ok(RunOutput { stdout })
     }
+}
+
+fn train_deposit_recovered_slot(
+    baggage: &mut Runtime<'_, '_>,
+    storage: &mut TrainStationStorage,
+    source: &str,
+    destination: &str,
+) -> Result<(), RuntimeError> {
+    let source_value = baggage.train_field_value(source)?;
+    if matches!(source_value.data, RuntimeData::None) {
+        return Err(RuntimeError::Message(format!("source slot `{source}` is empty")));
+    }
+    if train_value_has_composite_id(&source_value, &baggage.tainted_station_ids) {
+        return Err(RuntimeError::Message(format!("source slot `{source}` retains a station-owned view")));
+    }
+    if !train_transferable_value(&source_value) {
+        return Err(RuntimeError::Message(format!("source slot `{source}` contains non-transferable identity")));
+    }
+    let source_protection = baggage.absolute.get(source)
+        .map(|slot| variable_kind_protection(slot.kind))
+        .unwrap_or_else(|| source_value.effective_protection());
+    if storage.read_only.contains(destination) {
+        return Err(RuntimeError::Message(format!("station field `{destination}` is read-only")));
+    }
+    if let Some(slot) = storage.absolute.get_mut(destination) {
+        if !matches!(slot.current.data, RuntimeData::None) {
+            return Err(RuntimeError::Message(format!("destination slot `{destination}` is occupied")));
+        }
+        if !source_value.matches_type(slot.value_type) {
+            return Err(RuntimeError::Message(format!("destination slot `{destination}` has the wrong type")));
+        }
+        let protection = variable_kind_protection(slot.kind);
+        if source_value.effective_protection() > protection {
+            return Err(RuntimeError::Message(format!("refusing to downgrade protection of `{destination}`")));
+        }
+        let moved = baggage.train_replace_slot(source, RuntimeValue::none(source_protection));
+        slot.current = moved.with_protection(protection);
+        return Ok(());
+    }
+    if let Some(slot) = storage.lists.get_mut(destination) {
+        if !matches!(slot.data, RuntimeData::None) {
+            return Err(RuntimeError::Message(format!("destination slot `{destination}` is occupied")));
+        }
+        if !matches!(source_value.data, RuntimeData::List(_)) {
+            return Err(RuntimeError::Message(format!("destination slot `{destination}` requires List")));
+        }
+        let protection = slot.effective_protection().max(source_value.effective_protection());
+        let moved = baggage.train_replace_slot(source, RuntimeValue::none(source_protection));
+        *slot = moved.with_protection(protection);
+        return Ok(());
+    }
+    Err(RuntimeError::Message(format!("unknown station field `{destination}`")))
 }
 
 fn initialize_train_baggage(
@@ -722,13 +741,29 @@ fn train_continuation(
                 let guard = guard.map(|expression| train_guard(Arc::clone(&program), expression));
                 TrainStep::Move { destination, guard }
             }
-            Ok(TrainProgress::Join(target)) => TrainStep::JoinHandle { target },
+            Ok(TrainProgress::Join(target)) => TrainStep::JoinHandle {
+                target,
+                on_resume: Box::new(move |baggage: &mut TrainBaggage, status| {
+                    baggage.runtime.train_joined_status.insert(target, status);
+                }),
+            },
+            Ok(TrainProgress::Recover(target, source, destination)) => TrainStep::RecoverHandle {
+                target,
+                operation: Box::new(move |baggage: &mut TrainBaggage, station: &mut TrainStationStorage| {
+                    train_deposit_recovered_slot(&mut baggage.runtime, station, &source, &destination)
+                        .map_err(|error| format!("{error:?}"))
+                }),
+            },
             Ok(TrainProgress::Finish) => TrainStep::Finish,
             Err(error) => TrainStep::Fail(format!("{error:?}")),
         };
         if matches!(step, TrainStep::Fail(_)) {
             baggage.runtime.train_spawns.clear();
+            baggage.runtime.train_cancels.clear();
             return step;
+        }
+        for target in std::mem::take(&mut baggage.runtime.train_cancels).into_iter().rev() {
+            step = TrainStep::CancelHandle { target, then: Box::new(step) };
         }
         for (name, handle) in std::mem::take(&mut baggage.runtime.train_spawns).into_iter().rev() {
             let child_plan = match plans.read().expect("train plan registry is available").get(&name).cloned() {
@@ -909,35 +944,35 @@ fn train_visit_statement(
     Ok(())
 }
 
-fn train_join_calls_in_expression(expression: &Expression) -> usize {
+fn train_suspending_calls_in_expression(expression: &Expression, call: &str) -> usize {
     match expression {
         Expression::Call { name, args } => {
-            usize::from(name == "threads::join")
-                + args.iter().map(train_join_calls_in_expression).sum::<usize>()
+            usize::from(name == call)
+                + args.iter().map(|arg| train_suspending_calls_in_expression(arg, call)).sum::<usize>()
         }
         Expression::Grouped(inner) | Expression::Unary { expression: inner, .. }
-        | Expression::Unpack(inner) => train_join_calls_in_expression(inner),
+        | Expression::Unpack(inner) => train_suspending_calls_in_expression(inner, call),
         Expression::Binary { left, right, .. } | Expression::Index { target: left, index: right } =>
-            train_join_calls_in_expression(left) + train_join_calls_in_expression(right),
+            train_suspending_calls_in_expression(left, call) + train_suspending_calls_in_expression(right, call),
         Expression::Slice { target, start, end, step } => {
-            train_join_calls_in_expression(target)
+            train_suspending_calls_in_expression(target, call)
                 + [start, end, step].into_iter().flatten()
-                    .map(|part| train_join_calls_in_expression(part)).sum::<usize>()
+                    .map(|part| train_suspending_calls_in_expression(part, call)).sum::<usize>()
         }
         Expression::ListLiteral(elements) => elements.iter()
-            .map(|element| train_join_calls_in_expression(&element.value)).sum(),
+            .map(|element| train_suspending_calls_in_expression(&element.value, call)).sum(),
         Expression::Literal(_) | Expression::None | Expression::Input | Expression::NamedInput(_) | Expression::SecretInput
         | Expression::Variable(_) | Expression::SelfCheck(_) => 0,
     }
 }
 
-fn train_valid_join_statements(body: &[Statement]) -> Result<usize, RuntimeError> {
+fn train_valid_suspending_statements(body: &[Statement], call: &str, arity: usize) -> Result<usize, RuntimeError> {
     let mut count = 0;
     for statement in body {
         if let Statement::Expression(Expression::Call { name, args }) = statement {
-            if name == "threads::join" {
-                if args.len() != 1 {
-                    return Err(RuntimeError::Message("threads::join expects one train ID".to_owned()));
+            if name == call {
+                if args.len() != arity {
+                    return Err(RuntimeError::Message(format!("{call} expects {arity} arguments")));
                 }
                 count += 1;
                 continue;
@@ -963,25 +998,25 @@ fn train_valid_join_statements(body: &[Statement]) -> Result<usize, RuntimeError
             _ => {}
         }
         for statements in nested {
-            count += train_valid_join_statements(statements)?;
+            count += train_valid_suspending_statements(statements, call, arity)?;
         }
     }
     Ok(count)
 }
 
-fn train_validate_join_usage(body: &[Statement], allow: bool) -> Result<bool, RuntimeError> {
+fn train_validate_suspending_usage(body: &[Statement], allow: bool, call: &str, arity: usize) -> Result<bool, RuntimeError> {
     let mut total = 0;
     for statement in body {
         train_visit_statement(statement, &mut |expression| {
-            total += train_join_calls_in_expression(expression);
+            total += train_suspending_calls_in_expression(expression, call);
             Ok(())
         })?;
     }
-    let valid = if allow { train_valid_join_statements(body)? } else { 0 };
+    let valid = if allow { train_valid_suspending_statements(body, call, arity)? } else { 0 };
     if total != valid {
-        return Err(RuntimeError::Message(
-            "threads::join must be a standalone statement in a train body".to_owned(),
-        ));
+        return Err(RuntimeError::Message(format!(
+            "{call} must be a standalone statement in a train body"
+        )));
     }
     Ok(valid != 0)
 }
@@ -1009,6 +1044,17 @@ fn train_validate_slot_expression(
 ) -> Result<(), RuntimeError> {
     match expression {
         Expression::Call { name, args } => {
+            if name == "threads::recover" {
+                if args.len() != 3 {
+                    return Err(RuntimeError::Message("threads::recover expects train ID, source name, and station slot".to_owned()));
+                }
+                let Expression::Variable(destination) = &args[2] else {
+                    return Err(RuntimeError::Message("threads::recover requires a named station destination".to_owned()));
+                };
+                if !station.contains(destination.as_str()) {
+                    return Err(RuntimeError::Message(format!("threads::recover destination `{destination}` is not a field of the current station")));
+                }
+            }
             if matches!(name.as_str(), "threads::clear" | "threads::copy" | "threads::take" | "threads::put" | "threads::snapshot") {
                 let expected = if name == "threads::clear" { 1 } else { 2 };
                 if args.len() != expected {
@@ -1466,12 +1512,16 @@ fn compile_train_plan_with_functions(
         return Err(RuntimeError::Message("secret-dependent train control flow denied".to_owned()));
     }
     for global in globals {
-        train_validate_join_usage(std::slice::from_ref(*global), false)?;
+        train_validate_suspending_usage(std::slice::from_ref(*global), false, "threads::join", 1)?;
+        train_validate_suspending_usage(std::slice::from_ref(*global), false, "threads::recover", 3)?;
     }
-    train_validate_join_usage(&thread.fields, false)?;
-    let has_join = train_validate_join_usage(&thread.body, true)?;
+    train_validate_suspending_usage(&thread.fields, false, "threads::join", 1)?;
+    train_validate_suspending_usage(&thread.fields, false, "threads::recover", 3)?;
+    let has_join = train_validate_suspending_usage(&thread.body, true, "threads::join", 1)?;
+    let has_recover = train_validate_suspending_usage(&thread.body, true, "threads::recover", 3)?;
     for function in helpers {
-        train_validate_join_usage(&function.body, false)?;
+        train_validate_suspending_usage(&function.body, false, "threads::join", 1)?;
+        train_validate_suspending_usage(&function.body, false, "threads::recover", 3)?;
         if function.body.iter().any(|statement| train_foreign_field_in_statement(statement, "", &station_owners).is_some()) {
             return Err(RuntimeError::Message(format!("function `{}` cannot access station fields directly", function.name)));
         }
@@ -1482,7 +1532,7 @@ fn compile_train_plan_with_functions(
     }
     let fields = compiler.compile_block(&globals.iter().map(|statement| (*statement).clone())
         .chain(thread.fields.iter().cloned()).collect::<Vec<_>>(), &[])?;
-    if has_join || thread.body.iter().any(|statement| !matches!(statement, Statement::Go { .. }) && train_contains_go(statement)) {
+    if has_join || has_recover || thread.body.iter().any(|statement| !matches!(statement, Statement::Go { .. }) && train_contains_go(statement)) {
         train_validate_resumable_body(thread, stations)?;
         compiler.allow_train_go = true;
         let body = compiler.compile_block(&thread.body, &[])?;
@@ -2008,6 +2058,7 @@ fn train_read_only_call(expression: &Expression, read_only: &BTreeSet<&str>) -> 
                 | "std::keypl" | "std::reserve" | "std::lock" | "std::unlock"
                 | "threads::clear" | "threads::copy" => &[0],
                 "threads::take" | "threads::put" | "threads::snapshot" => &[0, 1],
+                "threads::recover" => &[2],
                 _ => &[],
             };
             mutating_positions.iter().filter_map(|index| args.get(*index)).find_map(|arg| {
@@ -2176,6 +2227,9 @@ fn execute_resumable_train(
                         Flow::None => {
                             if let Some(target) = runtime.train_join.take() {
                                 return Ok(TrainProgress::Join(target));
+                            }
+                            if let Some((target, source, destination)) = runtime.train_recover.take() {
+                                return Ok(TrainProgress::Recover(target, source, destination));
                             }
                         }
                         Flow::Stop => return Ok(TrainProgress::Finish),
@@ -3116,6 +3170,9 @@ struct Runtime<'a, 'debug> {
     train_context: Option<TrainExecutionContext>,
     train_spawns: Vec<(String, i64)>,
     train_join: Option<i64>,
+    train_joined_status: HashMap<i64, TrainState>,
+    train_recover: Option<(i64, String, String)>,
+    train_cancels: Vec<i64>,
     tainted_station_ids: HashSet<TrainCompositeId>,
 }
 
@@ -3487,6 +3544,9 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             train_context: None,
             train_spawns: Vec::new(),
             train_join: None,
+            train_joined_status: HashMap::new(),
+            train_recover: None,
+            train_cancels: Vec::new(),
             tainted_station_ids: HashSet::new(),
         }
     }
@@ -4194,6 +4254,14 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             return Ok(value.convert(value_type));
         }
 
+        if name == "encode" {
+            let target = runtime_str(&args[0], "encode target")?;
+            if args[0].effective_protection() != ProtectionLevel::Av {
+                return Err(RuntimeError::Message("encode target must be public".to_owned()));
+            }
+            return encode_runtime_value(&target, args[1].clone());
+        }
+
         if let Some(function) = self
             .program
             .as_ref()
@@ -4329,6 +4397,66 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 }
                 if self.train_join.replace(target).is_some() {
                     return Err(RuntimeError::Message("only one threads::join may suspend at a time".to_owned()));
+                }
+                Ok(RuntimeValue::none(ProtectionLevel::Av))
+            }
+            "threads.status" => {
+                if self.train_context.is_none() {
+                    return Err(RuntimeError::Message("threads::status requires an admitted train".to_owned()));
+                }
+                let [target] = args.as_slice() else {
+                    return Err(RuntimeError::Message("threads::status expects one train ID".to_owned()));
+                };
+                if target.effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("threads::status ID must be public".to_owned()));
+                }
+                let target = runtime_int(target, "threads::status ID")?;
+                let status = self.train_joined_status.get(&target).ok_or_else(||
+                    RuntimeError::Message(format!("threads::status requires a completed join for ID `{target}`")))?;
+                let name = match status {
+                    TrainState::Finished => "finished",
+                    TrainState::Cancelled => "cancelled",
+                    _ => return Err(RuntimeError::Message("joined train is not terminal".to_owned())),
+                };
+                Ok(RuntimeValue::str(name.to_owned()))
+            }
+            "threads.cancel" => {
+                if self.train_context.is_none() {
+                    return Err(RuntimeError::Message("threads::cancel requires an admitted train".to_owned()));
+                }
+                let [target] = args.as_slice() else {
+                    return Err(RuntimeError::Message("threads::cancel expects one train ID".to_owned()));
+                };
+                if target.effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("threads::cancel ID must be public".to_owned()));
+                }
+                let target = runtime_int(target, "threads::cancel ID")?;
+                if target < 1 {
+                    return Err(RuntimeError::Message("threads::cancel ID must be positive".to_owned()));
+                }
+                self.train_cancels.push(target);
+                Ok(RuntimeValue::none(ProtectionLevel::Av))
+            }
+            "threads.recover" => {
+                if self.train_context.is_none() {
+                    return Err(RuntimeError::Message("threads::recover requires an admitted train".to_owned()));
+                }
+                let [target, source, _] = args.as_slice() else {
+                    return Err(RuntimeError::Message("threads::recover expects train ID, source name, and station slot".to_owned()));
+                };
+                let [_, _, ExpressionForm::Variable(destination)] = arg_forms else {
+                    return Err(RuntimeError::Message("threads::recover requires a named station destination".to_owned()));
+                };
+                if target.effective_protection() != ProtectionLevel::Av || source.effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("threads::recover ID and source name must be public".to_owned()));
+                }
+                let target = runtime_int(target, "threads::recover ID")?;
+                if target < 1 {
+                    return Err(RuntimeError::Message("threads::recover ID must be positive".to_owned()));
+                }
+                let source = runtime_str(source, "threads::recover source name")?;
+                if self.train_recover.replace((target, source, destination.clone())).is_some() {
+                    return Err(RuntimeError::Message("only one threads::recover may suspend at a time".to_owned()));
                 }
                 Ok(RuntimeValue::none(ProtectionLevel::Av))
             }
@@ -5743,8 +5871,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                         _ => false,
                     };
                     return if present {
-                        let value = self.eval_index(target, index)?;
-                        Ok(value.clone().with_protection(protection.max(value.protection)))
+                        Ok(self.eval_index(target, index)?)
                     } else { Ok(args[2].clone().with_protection(protection)) };
                 }
                 self.eval_index(target, index)
@@ -5804,6 +5931,11 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     _ => return Ok(RuntimeValue::none(protection)),
                 };
                 Ok(RuntimeValue::new(RuntimeData::Int(length), protection))
+            }
+            "typeof" => {
+                let target = &args[0];
+                Ok(RuntimeValue::str(target.data.type_name().to_owned())
+                    .with_protection(target.effective_protection()))
             }
             "contains" => {
                 let target = args[0].clone();
@@ -5917,7 +6049,19 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             RuntimeData::List(values) => Ok(resolve_value_index(values.len(), &index)
                 .and_then(|index| values.get(index))
                 .cloned()
-                .map(|value| value.with_protection(protection))
+                .map(|value| {
+                    // A public list is refreshed whenever an element with a
+                    // non-public label is inserted.  Therefore an AV list
+                    // can take the old cheap path; mixed lists still inspect
+                    // the selected element below.
+                    if target.protection == ProtectionLevel::Av
+                        && index.protection == ProtectionLevel::Av
+                    {
+                        return value;
+                    }
+                    let selected_protection = value.effective_protection().max(index.effective_protection());
+                    value.with_protection(selected_protection)
+                })
                 .unwrap_or_else(|| RuntimeValue::none(protection))),
             RuntimeData::Dict(dictionary) => {
                 let key = dictionary_key(&index)?;
@@ -6862,6 +7006,30 @@ fn conversion_type(name: &str) -> Option<ValueType> {
     }
 }
 
+fn encode_runtime_value(target: &str, value: RuntimeValue) -> Result<RuntimeValue, RuntimeError> {
+    let protection = value.effective_protection();
+    match target.to_ascii_lowercase().as_str() {
+        "str" | "utf8" => match value.data {
+            RuntimeData::Bytes(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => Ok(RuntimeValue::new(
+                    RuntimeData::Str(Arc::new(RuntimeString::new(text))),
+                    protection,
+                )),
+                Err(_) => Ok(RuntimeValue::none(protection)),
+            },
+            _ => Ok(value.convert(ValueType::Str)),
+        },
+        "int" => Ok(value.convert(ValueType::Int)),
+        "float" => Ok(value.convert(ValueType::Float)),
+        "bool" => Ok(value.convert(ValueType::Bool)),
+        "bytes" => Ok(value.convert(ValueType::Bytes)),
+        "json" => Ok(value.convert(ValueType::Json)),
+        _ => Err(RuntimeError::Message(format!(
+            "encode target must be Int, Float, Bool, Str, Bytes, Json, or utf8; got `{target}`"
+        ))),
+    }
+}
+
 fn compare_values<T: PartialOrd>(a: T, b: T, operator: BinaryOperator) -> bool {
     match operator {
         BinaryOperator::Greater => a > b,
@@ -7278,6 +7446,20 @@ mod tests {
     }
 
     #[test]
+    fn quoted_thread_start_resolves_against_the_same_station_graph() {
+        let program = apl_parser::parse_program(
+            "station depot {\n}\nthread courier {\n  start \"depot\"\n  out \"ok\"\n}"
+        ).unwrap();
+        assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "ok");
+
+        let unknown = apl_parser::parse_program(
+            "station depot {\n}\nthread courier {\n  start \"missing\"\n}"
+        ).unwrap();
+        assert!(matches!(compile_thread_program(&unknown), Err(RuntimeError::Message(message))
+            if message.contains("starts at unknown station")));
+    }
+
+    #[test]
     fn train_guard_reads_only_named_fields_including_index_and_self_check() {
         let program = apl_parser::parse_program(
             "station depot {\n  links inbox\n}\nstation inbox {\n  read List ready = [false, true]\n}\nthread courier {\n  AVInt index = 1\n  start depot\n  go inbox when (ready[index] == true) and (index =self=)\n  out \"ok\"\n}"
@@ -7341,6 +7523,114 @@ mod tests {
             "station depot {\n}\nthread parent {\n  AVInt child_id = 0\n  start depot\n  child_id = threads::spawn(\"child\")\n  threads::join(child_id)\n  out \"P\"\n}\nthread child {\n  start depot\n  out \"C\"\n}"
         ).unwrap();
         assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "PCC");
+    }
+
+    #[test]
+    fn apl_status_reports_finished_join_target() {
+        let program = apl_parser::parse_program(
+            "station depot {\n}\nthread parent {\n  AVInt child_id = 0\n  AVStr result = \"\"\n  start depot\n  child_id = threads::spawn(\"child\")\n  threads::join(child_id)\n  result = threads::status(child_id)\n  out result\n}\nthread child {\n  start depot\n}"
+        ).unwrap();
+        assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "finished");
+    }
+
+    #[test]
+    fn apl_status_reports_cancelled_join_target() {
+        let program = apl_parser::parse_program(
+            "station depot {\n}\nthread parent {\n  AVInt child_id = 0\n  AVStr result = \"\"\n  start depot\n  child_id = threads::spawn(\"child\")\n  threads::cancel(child_id)\n  threads::join(child_id)\n  result = threads::status(child_id)\n  out result\n}\nthread child {\n  start depot\n}"
+        ).unwrap();
+        assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "cancelled");
+    }
+
+    #[test]
+    fn apl_status_cannot_poll_before_join() {
+        let program = apl_parser::parse_program(
+            "station depot {\n}\nthread parent {\n  AVInt child_id = 0\n  start depot\n  child_id = threads::spawn(\"child\")\n  out threads::status(child_id)\n}\nthread child {\n  start depot\n}"
+        ).unwrap();
+        assert!(matches!(run_thread_program(&program, vec![], 1), Err(RuntimeError::Message(message))
+            if message.contains("completed join")));
+    }
+
+    #[test]
+    fn apl_cancel_by_spawned_id_releases_joiner_and_preserves_other_instance() {
+        let program = apl_parser::parse_program(
+            "station depot {\n}\nthread parent {\n  AVInt child_id = 0\n  start depot\n  child_id = threads::spawn(\"child\")\n  threads::cancel(child_id)\n  threads::join(child_id)\n  out \"P\"\n}\nthread child {\n  start depot\n  out \"C\"\n}"
+        ).unwrap();
+        assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "PC");
+        let image = apl_ir::encode_program(&program).unwrap();
+        assert_eq!(run_ir_bytes_with_arguments(&image, vec![], &[]).unwrap().stdout, "PC");
+    }
+
+    #[test]
+    fn apl_cancel_rejects_unowned_and_secret_ids() {
+        let unknown = apl_parser::parse_program(
+            "station depot {\n}\nthread worker {\n  start depot\n  threads::cancel(999999)\n}"
+        ).unwrap();
+        let report = run_thread_program_report_with_arguments(&unknown, vec![], &[], 1).unwrap();
+        assert!(report.errors.iter().any(|message| message.contains("UnknownTrainHandle(999999)")));
+
+        let secret = apl_parser::parse_program(
+            "station depot {\n}\nthread worker {\n  ASVInt target = 1\n  start depot\n  threads::cancel(target)\n}"
+        ).unwrap();
+        let report = run_thread_program_report_with_arguments(&secret, vec![], &[], 1).unwrap();
+        assert!(report.errors.iter().any(|message| message.contains("threads::cancel ID must be public")));
+    }
+
+    #[test]
+    fn typeof_reports_current_none_without_downgrading_secret_values() {
+        let source = "AVInt value = std::int(NONE)\nAVStr declared = \"\"\nAVStr level = \"\"\ndeclared, level = info(value)\nout declared\nout \"/\"\nout std::typeof(value)";
+        assert_eq!(run_source(source).unwrap(), "Int/NONE");
+        let secret = "ASVInt hidden = 5\nout std::typeof(hidden)";
+        let program = apl_parser::parse_program(secret).unwrap();
+        assert!(matches!(validate_program(&program), Err(apl_core::CheckError::SecretExpressionDenied(_))));
+    }
+
+    #[test]
+    fn self_hosted_vm_reports_current_none_type() {
+        let output = run_source_with_prelude(
+            "AVStr source = \"AVInt value = std::int(NONE) \\nout std::typeof(value)\"\nVTime report = bootstrap.run_report(source)\nout get(report, 0)\nout get(get(report, 1), 0)"
+        ).unwrap();
+        assert_eq!(output, "OKNONE");
+    }
+
+    #[test]
+    fn apl_recovers_cancelled_list_into_current_station_before_continuing() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  write List received = []\n}\nthread parent {\n  AVInt child_id = 0\n  start depot\n  threads::clear(received)\n  child_id = threads::spawn(\"child\")\n  threads::cancel(child_id)\n  threads::join(child_id)\n  threads::recover(child_id, \"cargo\", received)\n  out received[0]\n}\nthread child {\n  List cargo = [\"saved\"]\n  start depot\n}"
+        ).unwrap();
+        assert_eq!(run_thread_program(&program, vec![], 1).unwrap().stdout, "saved");
+        let image = apl_ir::encode_program(&program).unwrap();
+        assert_eq!(run_ir_bytes_with_arguments(&image, vec![], &[]).unwrap().stdout, "saved");
+    }
+
+    #[test]
+    fn apl_recovers_cargo_after_a_spawned_train_fails() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  write List received = []\n}\nthread parent {\n  AVInt child_id = 0\n  start depot\n  threads::clear(received)\n  child_id = threads::spawn(\"child\")\n  threads::join(child_id)\n  threads::recover(child_id, \"cargo\", received)\n  out received[0]\n}\nthread child {\n  List cargo = [\"saved\"]\n  start depot\n  fail \"boom\"\n}"
+        ).unwrap();
+        let report = run_thread_program_report_with_arguments(&program, vec![], &[], 1).unwrap();
+        assert_eq!(report.output.stdout, "saved");
+        assert!(report.errors.iter().any(|error| error.contains("boom")));
+        assert!(report.parked.is_empty());
+    }
+
+    #[test]
+    fn failed_apl_recovery_keeps_cancelled_cargo_for_host_rescue() {
+        let program = apl_parser::parse_program(
+            "station depot {\n  write List received = [\"old\"]\n}\nthread parent {\n  AVInt child_id = 0\n  start depot\n  child_id = threads::spawn(\"child\")\n  threads::cancel(child_id)\n  threads::join(child_id)\n  threads::recover(child_id, \"cargo\", received)\n}\nthread child {\n  List cargo = [\"saved\"]\n  start depot\n}"
+        ).unwrap();
+        let (stations, mut plans) = compile_thread_program(&program).unwrap();
+        let mut session = TrainSession::new(plans.remove(0), &stations, vec![]).unwrap();
+        session.spawn_train(plans.remove(0), vec![]).unwrap();
+        let report = session.run_workers_report(1).unwrap();
+        assert!(report.errors.iter().any(|error| format!("{error:?}").contains("occupied")));
+        assert_eq!(report.status, PoolRun::Completed);
+        assert!(session.cancelled_train_details().iter().any(|(_, name)| name == "parent"));
+        let child = session.cancelled_train_details().into_iter()
+            .find(|(_, name)| name == "child").unwrap().0;
+        let mut baggage = session.recover_cancelled_baggage(child).unwrap().unwrap();
+        session.clear_station_field("depot", "received").unwrap();
+        session.deposit_recovered_slot(&mut baggage, "cargo", "depot", "received").unwrap();
+        assert!(session.deposit_recovered_slot(&mut baggage, "cargo", "depot", "received").is_err());
     }
 
     #[test]
@@ -7461,13 +7751,18 @@ mod tests {
         assert_eq!(session.run_workers(1).unwrap(), PoolRun::Parked);
         let handle: i64 = session.take_output().unwrap().unwrap().stdout.parse().unwrap();
         let spawned_id = session.train_id_for_handle(handle).unwrap();
+        assert!(matches!(session.train_state_for_handle(handle).unwrap(), TrainState::Queued(_)));
         assert_eq!(session.parked_train_details().len(), 2);
 
         session.cancel_train_handle(handle).unwrap();
+        assert_eq!(session.train_state_for_handle(handle).unwrap(), TrainState::Cancelled);
         assert_eq!(session.cancelled_train_details(), vec![(spawned_id, "consumer".to_owned())]);
         let baggage = session.recover_cancelled_baggage_handle(handle).unwrap().unwrap();
         assert_eq!(baggage.train_name(), "consumer");
         assert!(session.recover_cancelled_baggage_handle(handle).unwrap().is_none());
+        assert_eq!(session.train_state_for_handle(handle).unwrap(), TrainState::Cancelled);
+        assert!(matches!(session.train_state_for_handle(0), Err(RuntimeError::Message(message))
+            if message.contains("unknown train ID `0`")));
         assert!(matches!(session.cancel_train_handle(0), Err(RuntimeError::Message(message))
             if message.contains("unknown train ID `0`")));
         session.set_station_field("inbox", "ready", AstValue::Bool(true)).unwrap();
@@ -9246,6 +9541,62 @@ out "bad-break"
         .unwrap();
 
         assert_eq!(output, "3DECLAVIntxLITERAL42OUTASSIGN+=");
+    }
+
+    #[test]
+    fn source_runtime_preserves_thread_body_until_native_boundary() {
+        let output = run_source_with_prelude(
+            r#"
+            AVStr source = "station depot { \n  links inbox \n} \nstation inbox { \n  write AVInt payload = 7 \n} \nthread worker { \n  AVInt count = 1 \n  start depot \n  go inbox when payload == 7 \n  count += payload \n  out count \n}"
+            VTime linked = bootstrap.linked_artifact_report(source)
+            VTime lowered = native.lower_linked_artifact_report(get(linked, 1))
+            out get(linked, 0)
+            out get(lowered, 0)
+            out get(lowered, 1)
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            output,
+            "OKFAILthread bodies require the host scheduler before native lowering"
+        );
+    }
+
+    #[test]
+    fn source_runtime_vm_executes_thread_body_and_guarded_move() {
+        let output = run_source_with_prelude(
+            r#"
+            AVStr source = "station depot { \n  links inbox \n} \nstation inbox { \n  write AVBool ready = true \n  write AVInt payload = 7 \n} \nthread worker { \n  AVInt count = 1 \n  start depot \n  go inbox when ready == true \n  count += payload \n  out count \n}"
+            VTime linked = bootstrap.linked_artifact_report(source)
+            VTime loaded = bootstrap.load_linked_artifact_report(get(linked, 1))
+            VTime result = bootstrap.run_loaded_image_report(get(loaded, 1))
+            out get(result, 0)
+            out get(get(result, 1), 0)
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(output, "OK8");
+    }
+
+    #[test]
+    fn source_runtime_vm_resumes_nested_if_after_guarded_move() {
+        let output = run_source_with_prelude(
+            r#"
+            AVStr source = "station depot { \n  links inbox \n} \nstation inbox { \n  write AVBool ready = true \n  write AVInt value = 42 \n} \nthread consumer { \n  start depot \n  if true { \n    VTime prefix = \"received: \" \n    go inbox when ready == true \n    out prefix \n    out value \n  } \n}"
+            VTime linked = bootstrap.linked_artifact_report(source)
+            VTime loaded = bootstrap.load_linked_artifact_report(get(linked, 1))
+            VTime result = bootstrap.run_loaded_image_report(get(loaded, 1))
+            out get(result, 0)
+            pick(get(result, 1)): item {
+              out item
+            }
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(output, "OKreceived: 42");
     }
 
     #[test]
@@ -11420,7 +11771,7 @@ out output"#,
     fn source_runtime_checker_builtin_arities_match_verifier_prelude() {
         let output = run_source_with_prelude(
             r#"
-            List binary_builtins = ["get", "split", "join", "contains", "pow", "add"]
+            List binary_builtins = ["get", "split", "join", "contains", "pow", "add", "encode"]
             List unary_builtins = ["len", "ord", "char", "pop", "int", "float", "bool", "str", "bytes", "json"]
             List ternary_builtins = ["set"]
             List zero_builtins = ["timer_start", "timer_stop", "timer_elapsed"]
@@ -12192,6 +12543,37 @@ out output"#,
         )
         .unwrap();
         validate_program(&program).unwrap_err();
+    }
+
+    #[test]
+    fn mixed_secret_list_allows_public_indexed_element() {
+        let source = r#"List data = [100, "public", "password":ASV, 42:SASV]
+out data[0]"#;
+        assert_eq!(run_source(source).unwrap(), "100");
+    }
+
+    #[test]
+    fn mixed_secret_list_rejects_secret_indexed_element() {
+        let source = r#"List data = [100, "public", "password":ASV, 42:SASV]
+out data[2]"#;
+        assert_eq!(
+            run_source(source),
+            Err(RuntimeError::Message("refusing to output secret value".to_owned()))
+        );
+    }
+
+    #[test]
+    fn mixed_secret_list_get_allows_public_indexed_element() {
+        let source = r#"List data = [100, "public", "password":ASV, 42:SASV]
+out std::get(data, 0)"#;
+        assert_eq!(run_source(source).unwrap(), "100");
+    }
+
+    #[test]
+    fn encode_decodes_utf8_bytes_and_keeps_other_conversions() {
+        assert_eq!(run_source("out encode(\"Str\", bytes(\"APL\"))").unwrap(), "APL");
+        assert_eq!(run_source("out encode(\"Bytes\", \"APL\")").unwrap(), "[65, 80, 76]");
+        assert_eq!(run_source("out encode(\"Int\", \"42\")").unwrap(), "42");
     }
 
     #[test]

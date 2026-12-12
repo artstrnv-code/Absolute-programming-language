@@ -13,7 +13,8 @@ The active documentation is deliberately split by responsibility:
 - `dictionaries.md` - typed hash tables, key lookup, reserves, and protection.
 - `windows.md` - current Windows DLL, Win64 ABI, and capability contract.
 - `windows-callbacks.md` - synchronous Win32 callback runtime design.
-- `threads.md` - planned virtual-thread, station, graph, and ownership model.
+- `threads.md` - experimental host-backed virtual trains, stations, graph,
+  guards, ownership, and join/cancellation model.
 - `edge-case-generator-spec.md` - technical machine contract for generated tests.
 - `roadmap.md` - accepted and exploratory future design.
 - `manual/` - official Russian user guide, written as sequential chapters.

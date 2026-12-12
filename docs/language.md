@@ -61,10 +61,36 @@ such as `input`, `NONE`, or a dynamic `VTime`, needs an explicit declaration.
 Float-to-Int conversion truncates toward zero. JSON conversion and typed JSON
 input validate the complete value and return `NONE` for malformed JSON.
 
+For an explicit target chosen at runtime, use `std::encode(target, value)`.
+The target is a public string: `"Int"`, `"Float"`, `"Bool"`, `"Str"`,
+`"Bytes"`, `"Json"`, or `"utf8"`. `"utf8"` decodes a `Bytes` value strictly;
+invalid UTF-8 returns `NONE`. The result is dynamic `VTime` and keeps the
+strongest protection of its arguments.
+
+```apl
+VTime raw = std::bytes("APL")
+AVStr text = std::encode("Str", raw)
+out text                 # APL
+VTime number = std::encode("Int", "42")
+```
+
 Absolute variables keep their declaration type and protection level. `VTime`
 holds a dynamic value and is intended for values whose concrete type is not
 known at the declaration site. `List` is declared separately; its effective
 protection follows the values placed in it.
+
+`info(name)` reports an absolute variable's declared type and protection into
+two existing `AVStr` targets. `std::typeof(expression)` returns the type of the
+current value, including `NONE`. The latter result keeps the expression's
+effective protection: a secret value's runtime type cannot be printed as AV.
+
+```apl
+AVInt value = std::int(NONE)
+AVStr declared = ""
+AVStr level = ""
+declared, level = info(value) # declared is "Int"
+out std::typeof(value)        # prints "NONE"
+```
 
 `=self=` checks whether a public absolute variable still equals its initial
 value:
@@ -177,6 +203,11 @@ An element literal may explicitly raise its protection:
 ```apl
 List protected = [1:SASV, "public", "hidden":ASV]
 ```
+
+Protection is checked for the selected element, not for the maximum label of
+the whole list. Thus `data[0]` may be public even when another element in
+`data` is ASV/SASV; selecting that secret element still makes `out` reject the
+expression. `std::get(data, index)` follows the same rule.
 
 Use `std::get(list, index)` to read dynamically. Its optional third argument
 is an eager fallback used only when the element is missing; an existing `NONE`

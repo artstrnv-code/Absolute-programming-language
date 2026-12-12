@@ -303,6 +303,10 @@ func anys VTime verifier.builtin_arity(anys VTime name) {
     return 1
   }
 
+  if name == "typeof" {
+    return 1
+  }
+
   if name == "ord" {
     return 1
   }
@@ -337,6 +341,10 @@ func anys VTime verifier.builtin_arity(anys VTime name) {
 
   if name == "json" {
     return 1
+  }
+
+  if name == "encode" {
+    return 2
   }
 
   return -1
@@ -814,6 +822,55 @@ func anys VTime verifier.instruction_is_valid(anys VTime instruction, anys VTime
     return verifier.program_is_valid(get(instruction, 3), function_count)
   }
 
+  if opcode == ir.OP_STATION {
+    if len(instruction) != 4 {
+      return false
+    }
+    if verifier.is_str(get(instruction, 1)) != true {
+      return false
+    }
+    pick(get(instruction, 2)): field_entry {
+      if len(field_entry) != 2 {
+        return false
+      }
+      if (get(field_entry, 0) != "read") and (get(field_entry, 0) != "write") {
+        return false
+      }
+      if verifier.instruction_is_valid(get(field_entry, 1), function_count) != true {
+        return false
+      }
+    }
+    return verifier.str_list_is_valid(get(instruction, 3))
+  }
+
+  if opcode == ir.OP_THREAD {
+    if len(instruction) != 5 {
+      return false
+    }
+    if verifier.is_str(get(instruction, 1)) != true {
+      return false
+    }
+    pick(get(instruction, 2)): field {
+      if verifier.instruction_is_valid(field, function_count) != true {
+        return false
+      }
+    }
+    if verifier.is_str(get(instruction, 3)) != true {
+      return false
+    }
+    return verifier.program_is_valid(get(instruction, 4), function_count)
+  }
+
+  if opcode == ir.OP_GO {
+    if len(instruction) != 3 {
+      return false
+    }
+    if verifier.is_str(get(instruction, 1)) != true {
+      return false
+    }
+    return verifier.expr_is_valid(get(instruction, 2), function_count)
+  }
+
   return false
 }
 
@@ -1000,6 +1057,31 @@ func anys VTime verifier.instruction_contains_call_slot(anys VTime instruction) 
 
   if opcode == ir.OP_FUNC {
     return verifier.program_contains_call_slot(get(instruction, 3))
+  }
+
+  if opcode == ir.OP_STATION {
+    pick(get(instruction, 2)): field_entry {
+      if verifier.instruction_contains_call_slot(get(field_entry, 1)) {
+        return true
+      }
+    }
+    return false
+  }
+
+  if opcode == ir.OP_THREAD {
+    pick(get(instruction, 2)): field {
+      if verifier.instruction_contains_call_slot(field) {
+        return true
+      }
+    }
+    if verifier.program_contains_call_slot(get(instruction, 4)) {
+      return true
+    }
+    return false
+  }
+
+  if opcode == ir.OP_GO {
+    return verifier.expr_contains_call_slot(get(instruction, 2))
   }
 
   return false

@@ -63,12 +63,17 @@ security design task, not current APL syntax or a compiler guarantee.
 7. Add a minimal tested Linux compilation path and system layer. Explore a
    focused database library and `automod` after the shared interfaces they
    require are stable; neither needs to become a core-language feature.
+   Keep WebAssembly as a separate target after the Linux path proves the
+   platform split. Decide its runtime and thread contract before promising
+   compatibility with native train programs.
 8. Reduce the Rust bridge from the build and runtime path after the measured
    performance and target work has stable acceptance tests.
 9. Define a freestanding APL target: startup, linking, runtime, and a
    hardware-facing library boundary. This is the milestone for beginning OS
    development in APL. OS, threads, Linux, and library work can then continue
    in parallel; each delivered target still needs a tested compiler path.
+   Use that boundary as the starting point for a KolibriOS target, with its own
+   executable format and runtime acceptance tests.
 
 The goal is useful breadth rather than complete coverage of one operating
 system API. Resume major Windows library work only when a concrete program
@@ -104,10 +109,10 @@ dependencies without changing the global store.
 
 The first source modules are math, console, bit operations, calendar datetime,
 deterministic random operations, monotonic timers, crypto, classes, tracked raw
-memory, filesystem, and the initial Windows system module. Planned packages
-still include path, system, wall-clock time, text, formatting, containers,
-higher-level allocators, networking, foreign interfaces, build/packaging,
-lightweight safe threads, databases, code modification, and the Linux
+memory, filesystem, the host-backed threads contract, and the initial Windows
+system module. Planned packages still include path, system, wall-clock time,
+text, formatting, containers, higher-level allocators, networking, foreign
+interfaces, build/packaging, databases, code modification, and the Linux
 system module.
 
 `automod` is planned with two versions: a wider VM implementation and a
@@ -115,14 +120,15 @@ compiled implementation for the operations that can be supported there. The
 exact shared and backend-specific operations are still to be designed; VM-only
 operations must be identified explicitly when compiling a program.
 
-The lightweight `threads` package can advance once minimal scheduling and
-parking primitives work on a supported host. A second platform does not gate
-its first useful implementation. It is a large concurrency
-layer rather than an early core-language addition. Its accepted design uses M:N virtual threads,
-exclusive state-owning stations, a statically checked directed movement graph,
-FIFO admission, guarded entry, private initialized thread state, and explicit
-snapshot or ownership transfer. The full planned contract is recorded in
-`docs/threads.md`.
+The first host implementation of the lightweight `threads` package is now
+usable on the Rust runtime: M:N virtual trains, exclusive state-owning
+stations, a statically checked directed movement graph, FIFO admission,
+guarded entry, private initialized thread state, `join`/`cancel`/`recover`,
+and explicit snapshot or ownership transfer are covered by executable
+examples. The intrinsic API is shipped through the explicit `threads`
+contract module; a second platform does not gate this first useful
+implementation. Remaining work is the final language contract and ports to
+later backends. The full contract is recorded in `docs/threads.md`.
 
 ## Data And Object Facilities
 

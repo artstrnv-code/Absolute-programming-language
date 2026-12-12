@@ -14,6 +14,10 @@ Current modules:
 - `datetime.apl` - Gregorian calendar calculation; system-clock access is partial.
 - `random.apl` - deterministic Park-Miller pseudo-random operations.
 - `timer.apl` - monotonic timing over Rust runtime primitives.
+- `threads.apl` - the packaged contract for the host-backed virtual-train
+  scheduler. The source is intentionally empty: `station`, `thread`, `go`,
+  and `threads::...` operations are lowered by the threaded host runtime, so
+  an APL wrapper cannot accidentally shadow their scheduler semantics.
 - `fs.apl` - public text/byte reads, replacement writes, appends, existence,
   and file removal over minimal host filesystem primitives.
 - `crypto.apl` - SHA-1, SHA-2, and SHA-3 helpers over audited host primitives.

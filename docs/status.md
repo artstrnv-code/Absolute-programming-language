@@ -51,6 +51,16 @@ Updated: 2026-11-28.
   owned and borrowed records, bounded byte access, source-aware `where`,
   executable ABI registration and `call`, two-phase `mark/free`, and
   `@marked`/`@collector`/`@flee` scopes in portable and native execution.
+- Host-backed `threads`: M:N virtual trains, exclusive state-owning stations,
+  checked directed routes, FIFO guarded admission, private train baggage,
+  `join`/`cancel`/`recover`, and snapshot or ownership transfer. The explicit
+  `threads` contract module is included in portable release packaging. The
+  Rust checker now type-checks private and station fields inside train bodies;
+  `apl build`/`compile-auto` preserve and execute those bodies through the
+  portable IR host-runtime backend. The APL-owned VM now also initializes
+  stations, executes linear train bodies, performs guarded moves, and parks
+  trains until a later station update. Compound-block continuations and
+  native assembly lowering remain the next backend stage.
 - Initial Windows system module through `include >> windows`: opaque DLL
   identities, capability-registered exports, typed Win64 integer/pointer calls
   with up to sixteen arguments, automatic revocation on `FreeLibrary`, UTF-16

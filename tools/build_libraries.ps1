@@ -1,6 +1,7 @@
 param(
     [string]$OutputDirectory,
-    [string]$CliPath
+    [string]$CliPath,
+    [switch]$ReleaseOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -51,9 +52,18 @@ Copy-Item -LiteralPath $sourceCli -Destination $cli -Force
 
 $librarySources = @{}
 $libraryDependencies = @{}
+$releaseNames = @()
+if ($ReleaseOnly) {
+    $releaseNames = @(Get-Content -LiteralPath (Join-Path $root "libraries\release.txt") |
+        ForEach-Object { $_.Trim() } |
+        Where-Object { $_ -and -not $_.StartsWith("#") })
+}
 Get-ChildItem -LiteralPath (Join-Path $root "libraries") -Filter "*.apl" -File |
     Sort-Object Name |
     ForEach-Object {
+        if ($ReleaseOnly -and $releaseNames -notcontains $_.BaseName) {
+            return
+        }
         $sourceText = Get-Content -LiteralPath $_.FullName -Raw
         # A file with an entry point is an executable example or unfinished
         # scratch program, not a distributable module.  Keep it in
@@ -65,6 +75,13 @@ Get-ChildItem -LiteralPath (Join-Path $root "libraries") -Filter "*.apl" -File |
         $librarySources[$_.BaseName] = $_.FullName
         $libraryDependencies[$_.BaseName] = @()
     }
+if ($ReleaseOnly) {
+    foreach ($name in $releaseNames) {
+        if (-not $librarySources.ContainsKey($name)) {
+            throw "Release module source is missing or cannot be packaged: $name"
+        }
+    }
+}
 
 foreach ($library in $librarySources.Keys) {
     $metadata = Join-Path $root "libraries\$library.metadata.toml"

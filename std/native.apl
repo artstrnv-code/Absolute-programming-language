@@ -435,9 +435,73 @@ func anys VTime native.lower_functions(anys VTime functions, anys VTime next_id)
   return [lowered, next_id]
 }
 
+func anys VTime native.instruction_contains_thread(anys VTime instruction) {
+  VTime opcode = ir.opcode(instruction)
+  VTime is_station = opcode == ir.OP_STATION
+  VTime is_thread = opcode == ir.OP_THREAD
+  VTime is_go = opcode == ir.OP_GO
+  if (is_station or is_thread) {
+    return true
+  }
+  if is_go {
+    return true
+  }
+  if opcode == ir.OP_IF {
+    VTime then_has_thread = native.program_contains_thread(get(instruction, 2))
+    if then_has_thread {
+      return true
+    }
+    return native.program_contains_thread(get(instruction, 3))
+  }
+  if opcode == ir.OP_WHILE {
+    VTime body_has_thread = native.program_contains_thread(get(instruction, 3))
+    if body_has_thread {
+      return true
+    }
+    VTime limit_has_thread = native.program_contains_thread(get(instruction, 4))
+    if limit_has_thread {
+      return true
+    }
+    return native.program_contains_thread(get(instruction, 5))
+  }
+  if opcode == ir.OP_MATCH {
+    pick(get(instruction, 2)): case_entry {
+      if native.program_contains_thread(get(case_entry, 1)) {
+        return true
+      }
+    }
+    return native.program_contains_thread(get(instruction, 3))
+  }
+  if opcode == ir.OP_PICK {
+    return native.program_contains_thread(get(instruction, 3))
+  }
+  if opcode == ir.OP_FUNC {
+    return native.program_contains_thread(get(instruction, 3))
+  }
+  return false
+}
+
+func anys VTime native.program_contains_thread(anys VTime program) {
+  pick(program): instruction {
+    if native.instruction_contains_thread(instruction) {
+      return true
+    }
+  }
+  return false
+}
+
 func anys VTime native.lower_loaded_image_report(anys VTime loaded) {
   if vm.loaded_image_is_valid(loaded) != true {
     return [vm.FLOW_FAIL, "invalid loaded image"]
+  }
+
+  if native.program_contains_thread(vm.loaded_program(loaded)) {
+    return [vm.FLOW_FAIL, "thread bodies require the host scheduler before native lowering"]
+  }
+  pick(get(vm.loaded_functions(loaded), 2)): function_body {
+    if native.program_contains_thread(function_body) {
+      return [vm.FLOW_FAIL, "thread bodies require the host scheduler before native lowering"]
+    }
   }
 
   VTime entry_state = native.lower_program(vm.loaded_program(loaded), native.state([], 0), [], 0)

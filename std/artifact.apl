@@ -394,6 +394,38 @@ func anys VTime artifact.wrap_instruction(anys VTime instruction) {
     return artifact.node_list(items)
   }
 
+  if opcode == ir.OP_STATION {
+    add(items, artifact.node_str(get(instruction, 1)))
+    VTime fields = []
+    pick(get(instruction, 2)): field_entry {
+      add(fields, artifact.node_list([
+        artifact.node_str(get(field_entry, 0)),
+        artifact.wrap_instruction(get(field_entry, 1))
+      ]))
+    }
+    add(items, artifact.node_list(fields))
+    add(items, artifact.wrap_str_list(get(instruction, 3)))
+    return artifact.node_list(items)
+  }
+
+  if opcode == ir.OP_THREAD {
+    add(items, artifact.node_str(get(instruction, 1)))
+    VTime fields = []
+    pick(get(instruction, 2)): field {
+      add(fields, artifact.wrap_instruction(field))
+    }
+    add(items, artifact.node_list(fields))
+    add(items, artifact.node_str(get(instruction, 3)))
+    add(items, artifact.wrap_program(get(instruction, 4)))
+    return artifact.node_list(items)
+  }
+
+  if opcode == ir.OP_GO {
+    add(items, artifact.node_str(get(instruction, 1)))
+    add(items, artifact.wrap_expr(get(instruction, 2)))
+    return artifact.node_list(items)
+  }
+
   if opcode == ir.OP_ERROR {
     add(items, artifact.node_str(get(instruction, 1)))
     return artifact.node_list(items)

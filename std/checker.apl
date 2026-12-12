@@ -5,7 +5,10 @@
 AVStr checker.STATUS_OK = "OK"
 AVStr checker.STATUS_FAIL = "FAIL"
 List checker.INFERRED_DECL_TYPES = []
+List checker.STATION_FIELDS = []
+AVInt checker.THREAD_DEPTH = 0
 List checker.STANDARD_EXPORTS = ["pick", "add", "set", "get", "pop", "int", "float", "bool", "str", "bytes", "json", "split", "join", "len", "contains", "ord", "char", "pow", "timer_start", "timer_stop", "timer_elapsed", "now_utc", "sha1", "sha256", "sha512", "sha3_384", "windows_available", "windows_load_library", "windows_get_procedure", "windows_call", "windows_close_library", "windows_last_error", "windows_utf16", "windows_message_box", "windows_create_window", "windows_show_window", "windows_destroy_window", "windows_run_message_loop", "windows_pump_messages", "windows_next_event", "windows_create_control", "windows_set_window_text", "windows_window_text", "windows_move_window", "windows_selection", "windows_set_selection", "windows_replace_selection", "windows_line_count", "windows_set_text_color", "windows_find_text", "windows_set_background_color", "windows_set_text_bold", "windows_can_undo", "windows_undo", "windows_can_redo", "windows_clear_history", "windows_event_mask", "windows_set_event_mask", "windows_first_visible_line", "windows_scroll_lines", "windows_focus", "windows_set_text_font", "windows_run_process", "windows_open_file_dialog", "windows_save_file_dialog", "windows_create_menu", "windows_append_menu_item", "windows_append_submenu", "windows_append_menu_separator", "windows_set_menu", "windows_set_menu_item_enabled", "windows_set_menu_item_checked", "windows_destroy_menu", "windows_wait_event", "windows_load_icon", "windows_set_window_icon", "windows_destroy_icon", "windows_set_deferred_close", "windows_create_accelerators", "windows_set_accelerators", "windows_destroy_accelerators", "windows_start_process", "windows_poll_process", "windows_wait_process", "windows_terminate_process", "windows_load_resource_icon", "windows_create_callback", "windows_next_callback", "windows_destroy_callback", "windows_set_timer", "windows_kill_timer", "windows_enable_window", "windows_invalidate_window", "windows_client_size", "windows_set_minimum_size", "del"]
+add(checker.STANDARD_EXPORTS, "encode")
 
 add(checker.STANDARD_EXPORTS, "dict_new")
 add(checker.STANDARD_EXPORTS, "dict_index_named")
@@ -1122,6 +1125,10 @@ func anys VTime checker.builtin_arity(anys VTime name) {
     return 1
   }
 
+  if name == "typeof" {
+    return 1
+  }
+
   if name == "ord" {
     return 1
   }
@@ -1156,6 +1163,10 @@ func anys VTime checker.builtin_arity(anys VTime name) {
 
   if name == "json" {
     return 1
+  }
+
+  if name == "encode" {
+    return 2
   }
 
   return -1
@@ -1902,6 +1913,14 @@ func anys VTime checker.call_result_protection(anys VTime name, anys VTime args,
   }
 
   if name == "get" {
+    # Lists/dictionaries carry protection per selected element.  The runtime
+    # checks that element after lookup; propagating the aggregate container's
+    # maximum here would reject a public item merely because another item is
+    # secret.  The index expression itself still contributes its label.
+    VTime first_type = checker.expr_type(get(args, 0), names)
+    if (checker.type_allows(first_type, "List")) or (checker.type_allows(first_type, "Dict")) {
+      return checker.expr_protection(get(args, 1), names)
+    }
     return checker.max_expr_protection(args, names)
   }
 
@@ -1945,6 +1964,10 @@ func anys VTime checker.call_result_protection(anys VTime name, anys VTime args,
     return checker.expr_protection(get(args, 0), names)
   }
 
+  if name == "encode" {
+    return checker.max_expr_protection(args, names)
+  }
+
   if checker.find_function(names, name) != NONE {
     return checker.max_expr_protection(args, names)
   }
@@ -1978,6 +2001,14 @@ func anys VTime checker.expr_protection(anys VTime expression, anys VTime names)
   }
 
   if kind == parser.EXPR_INDEX {
+    VTime target = checker.expr_type(get(expression, 1), names)
+    # A list/dict is a heterogeneous container: its aggregate protection is
+    # not the protection of every element.  The runtime selects and checks the
+    # element label, so static checking must not taint all indexed values with
+    # the container maximum.  String/bytes/VTime remain conservative.
+    if (target == "List") or (target == "Dict") {
+      return checker.expr_protection(get(expression, 2), names)
+    }
     return checker.max_protection(checker.expr_protection(get(expression, 1), names), checker.expr_protection(get(expression, 2), names))
   }
 
@@ -2562,6 +2593,13 @@ func anys VTime checker.validate_builtin_argument_types(anys VTime expression, a
 
   if name == "json" {
     return checker.ok(names)
+  }
+
+  if name == "encode" {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Str") != true {
+      return checker.fail(names, "encode target requires Str")
+    }
+    return checker.validate_public_expression(get(args, 0), names, "encode target")
   }
 
   if name == "timer_start" {
@@ -3795,11 +3833,45 @@ func anys VTime checker.validate_statement(anys VTime node, anys VTime names, an
     if in_function {
       return checker.fail_at_node(names, "thread declaration must be top-level", node)
     }
-    return checker.fail_at_node(names, "thread execution is not connected to the APL checker yet", node)
+    VTime thread_names = names[:]
+    pick(checker.STATION_FIELDS): station_field {
+      if checker.name_exists(thread_names, checker.entry_name(station_field)) != true {
+        add(thread_names, station_field)
+      }
+    }
+    pick(get(node, 2)): private_field {
+      VTime field_state = checker.validate_statement(private_field, thread_names, false, false, 0)
+      if get(field_state, 0) != checker.STATUS_OK {
+        return field_state
+      }
+      thread_names = get(field_state, 1)
+    }
+    checker.THREAD_DEPTH += 1
+    VTime body_state = checker.validate_block(get(node, 4), thread_names, false, false, 0)
+    checker.THREAD_DEPTH -= 1
+    if get(body_state, 0) != checker.STATUS_OK {
+      return body_state
+    }
+    return checker.ok(names)
   }
 
   if kind == parser.NODE_GO {
-    return checker.fail_at_node(names, "go requires a thread body", node)
+    if checker.THREAD_DEPTH <= 0 {
+      return checker.fail_at_node(names, "go requires a thread body", node)
+    }
+    VTime guard = get(node, 2)
+    if guard == NONE {
+      return checker.ok(names)
+    }
+    VTime guard_state = checker.validate_expr(guard, names)
+    if get(guard_state, 0) != checker.STATUS_OK {
+      return guard_state
+    }
+    VTime guard_type_state = checker.validate_condition_type(guard, names)
+    if get(guard_type_state, 0) != checker.STATUS_OK {
+      return guard_type_state
+    }
+    return checker.validate_public_expression(guard, names, "go guard")
   }
 
   VTime collision_state = checker.validate_decl_collision(node, names, allow_predeclared_func)
@@ -4808,6 +4880,9 @@ func anys VTime checker.validate_executable_shape(anys VTime statements) {
 }
 
 func anys VTime checker.validate_station_graph(anys VTime statements) {
+  while (len(checker.STATION_FIELDS) > 0) (-1) {
+    pop(checker.STATION_FIELDS)
+  }
   VTime station_names = []
   VTime thread_names = []
   VTime field_owners = []
@@ -4824,6 +4899,10 @@ func anys VTime checker.validate_station_graph(anys VTime statements) {
         if parser.node_kind(field) == parser.NODE_DECL {
           field_name = get(field, 2)
         }
+        VTime field_role = checker.declared_role(field, [])
+        VTime field_type = checker.declared_type(field, [])
+        VTime field_protection = checker.declared_protection(field, [])
+        add(checker.STATION_FIELDS, [field_name, field_role, field_type, field_protection, NONE])
         pick(field_owners): owner {
           if get(owner, 0) == field_name {
             return checker.fail_at_node([], join(["field `", field_name, "` belongs to both `", get(owner, 1), "` and `", station_name, "`"], ""), statement)

@@ -149,6 +149,26 @@ func anys VTime linker.link_instruction(anys VTime instruction, anys VTime funct
     return [opcode, get(instruction, 1), get(instruction, 2), linker.link_program(get(instruction, 3), function_names)]
   }
 
+  if opcode == ir.OP_STATION {
+    VTime fields = []
+    pick(get(instruction, 2)): field_entry {
+      add(fields, [get(field_entry, 0), linker.link_instruction(get(field_entry, 1), function_names)])
+    }
+    return [opcode, get(instruction, 1), fields, get(instruction, 3)]
+  }
+
+  if opcode == ir.OP_THREAD {
+    VTime fields = []
+    pick(get(instruction, 2)): field {
+      add(fields, linker.link_instruction(field, function_names))
+    }
+    return [opcode, get(instruction, 1), fields, get(instruction, 3), linker.link_program(get(instruction, 4), function_names)]
+  }
+
+  if opcode == ir.OP_GO {
+    return [opcode, get(instruction, 1), linker.link_expr(get(instruction, 2), function_names)]
+  }
+
   return instruction
 }
 
@@ -300,6 +320,24 @@ func anys VTime linker.collect_instruction_calls(anys VTime instruction, anys VT
 
   if opcode == ir.OP_FUNC {
     return linker.collect_program_calls(get(instruction, 3), function_names, reachable)
+  }
+
+  if opcode == ir.OP_STATION {
+    pick(get(instruction, 2)): field_entry {
+      reachable = linker.collect_instruction_calls(get(field_entry, 1), function_names, reachable)
+    }
+    return reachable
+  }
+
+  if opcode == ir.OP_THREAD {
+    pick(get(instruction, 2)): field {
+      reachable = linker.collect_instruction_calls(field, function_names, reachable)
+    }
+    return linker.collect_program_calls(get(instruction, 4), function_names, reachable)
+  }
+
+  if opcode == ir.OP_GO {
+    return linker.collect_expr_calls(get(instruction, 2), function_names, reachable)
   }
 
   return reachable

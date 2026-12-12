@@ -320,7 +320,10 @@ absence/failure value: NONE
 - `=self=` is restricted to AV absolute variables; it is rejected for secret
   absolute variables and `VTime`.
 - `type_name, protection_name = info(name)` writes metadata to two `AVStr`
-  targets. `info` is a core operation and does not accept `VTime` as source.
+  targets. `info` reports the declared type even when the current value is
+  `NONE`; it is a core operation and does not accept `VTime` as source.
+- `std::typeof(expression)` reports the current value's type as a string,
+  including `NONE`. Its result retains the expression's effective secrecy.
 - `input` is converted when assigned to a typed declaration. Failed conversion
   produces `NONE` rather than a process crash.
 

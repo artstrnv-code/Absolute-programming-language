@@ -2836,6 +2836,13 @@ mod platform {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .creation_flags(CREATE_NO_WINDOW);
+        if keep_stdin_open {
+            // Native APL programs normally treat redirected stdin as a
+            // complete input frame and wait for EOF.  Interactive children
+            // are deliberately different: they must enter std::main now and
+            // consume later `input` expressions line by line.
+            command.env("APL_INTERACTIVE_STDIN", "1");
+        }
         if !working_directory.is_empty() {
             command.current_dir(working_directory);
         }

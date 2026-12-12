@@ -39,7 +39,7 @@ try {
     Copy-Item -LiteralPath $cargoCli -Destination (Join-Path $distribution "apl.exe") -Force
     & (Join-Path $root "tools\build_libraries.ps1") `
         -OutputDirectory (Join-Path $distribution "libraries") `
-        -CliPath $cargoCli
+        -CliPath $cargoCli -ReleaseOnly
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to build the standard libraries for APL Studio."
     }

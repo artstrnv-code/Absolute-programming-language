@@ -19,6 +19,9 @@ AVStr ir.OP_PICK = "PICK"
 AVStr ir.OP_BREAK = "BREAK"
 AVStr ir.OP_CONTINUE = "CONTINUE"
 AVStr ir.OP_FUNC = "FUNC"
+AVStr ir.OP_STATION = "STATION"
+AVStr ir.OP_THREAD = "THREAD"
+AVStr ir.OP_GO = "GO"
 AVStr ir.OP_RETURN = "RETURN"
 AVStr ir.OP_SECRETUP = "SECRETUP"
 AVStr ir.OP_ERROR = "ERROR"
@@ -208,11 +211,23 @@ func anys VTime ir.compile_node(anys VTime node) {
   }
 
   if kind == parser.NODE_STATION {
-    return [ir.OP_ERROR, "station execution is not connected to the APL runtime yet"]
+    VTime fields = []
+    pick(get(node, 2)): field_entry {
+      add(fields, [get(field_entry, 0), ir.compile_node(get(field_entry, 1))])
+    }
+    return [ir.OP_STATION, get(node, 1), fields, get(node, 3)]
   }
 
-  if (kind == parser.NODE_THREAD) or (kind == parser.NODE_GO) {
-    return [ir.OP_ERROR, "thread execution is not connected to the APL runtime yet"]
+  if kind == parser.NODE_THREAD {
+    VTime fields = []
+    pick(get(node, 2)): field {
+      add(fields, ir.compile_node(field))
+    }
+    return [ir.OP_THREAD, get(node, 1), fields, get(node, 3), ir.compile_ast(get(node, 4))]
+  }
+
+  if kind == parser.NODE_GO {
+    return [ir.OP_GO, get(node, 1), ir.compile_optional_expr(get(node, 2))]
   }
 
   if kind == parser.NODE_RETURN {

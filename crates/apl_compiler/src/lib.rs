@@ -2366,6 +2366,16 @@ fn workspace_root_from_source(source_path: &Path) -> PathBuf {
                 .ok()
                 .and_then(|path| find_workspace(&path))
         })
+        .or_else(|| {
+            // Tests and isolated developer builds may place the executable
+            // outside the workspace and compile a source file from a temp
+            // directory. Keep the compiler usable in that layout without
+            // changing the portable-package rule above: an installed
+            // executable with its own `crates/` directory is still selected
+            // first, while this fallback points at the workspace that built
+            // the compiler.
+            find_workspace(Path::new(env!("CARGO_MANIFEST_DIR")))
+        })
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."))
 }
@@ -2831,8 +2841,12 @@ mod tests {
     #[test]
     fn station_source_reaches_explicit_runtime_boundary() {
         let source = "station inbox {\n  write AVInt value = 0\n}\nAVInt std::main() {\n  return 0\n}";
-        let error = compile_linked_artifact(source).unwrap_err();
-        assert!(format!("{error:?}").contains("station execution"), "{error:?}");
+        let artifact = compile_linked_artifact(source).unwrap();
+        assert!(artifact.contains("s7:STATION"), "station declaration was dropped from linked artifact");
+        let run_error = run_linked_artifact(&artifact, vec![]).unwrap_err();
+        assert!(format!("{run_error:?}").contains("thread scheduler is not connected"), "{run_error:?}");
+        let error = lower_linked_artifact_to_native_ir(&artifact).unwrap_err();
+        assert!(format!("{error:?}").contains("thread bodies require the host scheduler"), "{error:?}");
 
         let unknown = "station inbox {\n  links missing\n}\nAVInt std::main() {\n  return 0\n}";
         let error = compile_linked_artifact(unknown).unwrap_err();
@@ -2845,9 +2859,12 @@ mod tests {
 
     #[test]
     fn thread_source_checks_routes_before_execution_boundary() {
-        let source = "thread courier {\n  AVInt delivered = 0\n  start depot\n  go inbox when ready == true\n}\nstation depot {\n  links inbox\n}\nstation inbox {\n  read AVBool ready = true\n}\nAVInt std::main() {\n  return 0\n}";
-        let error = compile_linked_artifact(source).unwrap_err();
-        assert!(format!("{error:?}").contains("thread execution is not connected"), "{error:?}");
+        let source = "thread courier {\n  AVInt delivered = 0\n  start depot\n  go inbox when ready == true\n  out \"done\"\n}\nstation depot {\n  links inbox\n}\nstation inbox {\n  read AVBool ready = true\n}\nAVInt std::main() {\n  return 0\n}";
+        let artifact = compile_linked_artifact(source).unwrap();
+        assert!(artifact.contains("s6:THREAD"), "thread body was dropped from linked artifact");
+        assert_eq!(run_linked_artifact(&artifact, vec![]).unwrap().stdout, "done");
+        let error = lower_linked_artifact_to_native_ir(&artifact).unwrap_err();
+        assert!(format!("{error:?}").contains("thread bodies require the host scheduler"), "{error:?}");
 
         let invalid = "station depot {\n}\nstation inbox {\n}\nthread courier {\n  start depot\n  go inbox\n}\nAVInt std::main() {\n  return 0\n}";
         let error = compile_linked_artifact(invalid).unwrap_err();
@@ -3041,6 +3058,7 @@ AVInt std::main() {
             "apl_rt_builtin_pow",
             "apl_rt_builtin_add",
             "apl_rt_builtin_len",
+            "apl_rt_builtin_typeof",
             "apl_rt_builtin_ord",
             "apl_rt_builtin_char",
             "apl_rt_builtin_pop",
@@ -3050,6 +3068,7 @@ AVInt std::main() {
             "apl_rt_builtin_str",
             "apl_rt_builtin_bytes",
             "apl_rt_builtin_json",
+            "apl_rt_builtin_encode",
             "apl_rt_builtin_set",
             "apl_rt_list",
             "apl_rt_index",

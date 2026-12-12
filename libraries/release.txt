@@ -10,5 +10,6 @@ math
 random
 raw_memory
 timer
+threads
 windows
 winABS

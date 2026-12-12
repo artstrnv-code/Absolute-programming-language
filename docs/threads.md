@@ -1,6 +1,6 @@
-# Planned Threads Library
+# Threads Library
 
-Status: experimental execution. `station`, `thread`, and `go` are
+Status: experimental host-backed execution. `station`, `thread`, and `go` are
 parsed by both frontends. The Rust runtime now executes APL train bodies
 on a bounded worker pool. A false `when` parks its train without occupying a
 worker or the destination station. Another train can change that station and
@@ -16,6 +16,10 @@ apl run examples/threads_main.apl
 apl emit examples/threads_producer_consumer.apl train.aplir
 apl run-ir train.aplir
 # 42
+apl emit-linked examples/threads_main.apl train.apllink
+apl run-linked train.apllink
+# Starting trains
+# 42
 apl compile examples/threads_spawn.apl build/threads_spawn
 # build/threads_spawn/target/debug/threads_spawn_compiled.exe
 abs run examples/threads_main.apl
@@ -25,17 +29,26 @@ abs build examples/threads_main.apl as exe
 # dist/threads_main.exe
 ```
 
-`emit` stores a portable thread program that `run-ir` can execute. Numbered
-input flags (`-1 value`, `-2 value`, and so on) work with both `run` and
-`run-ir` for thread programs.
+`emit` stores a portable thread program that `run-ir` can execute.
+`emit-linked` stores the linked image; `run-linked` exercises the same
+APL-owned VM path used by the bootstrap compiler bridge, without invoking the
+Rust train scheduler. Numbered input flags (`-1 value`, `-2 value`, and so on)
+work with both `run` and `run-ir` for thread programs.
 
-APL library functions can be imported with `include >> name` and called with
+The scheduler contract is also packaged as `include >> threads`. The module
+is intentionally an empty APL source: the `threads::...` names are host
+intrinsics and must not be replaced by ordinary wrapper functions. Including
+it makes the dependency explicit and lets a portable package carry the same
+thread API as the runtime. APL library functions can be imported with
+`include >> name` and called with
 an explicit namespace, for example `math::sqrt(81)` in
 [`threads_math_import.apl`](../examples/threads_math_import.apl). The compiler
 loads the packaged APL source and embeds it in the train IR, so `run-ir` does
 not need the library directory. Library globals are initialized separately
 for each train and for `std::main`; they are not shared station state. DLL
 imports and the native assembly compiler are outside this experimental path.
+The smallest explicit-module example is
+[`threads_library.apl`](../examples/threads_library.apl).
 For executable projects, ABS selects the IR host runtime backend automatically
 when it sees a `thread` declaration. This produces a standalone EXE through
 Cargo; the train body is still executed by the Rust runtime in that EXE.
@@ -100,7 +113,8 @@ thread and queues a fresh instance when the caller's current station segment
 ends. Every declaration also starts one instance at program launch. The child
 gets fresh private fields and the program's original input values. See
 [`threads_spawn.apl`](../examples/threads_spawn.apl).
-`apl --check` rejects an unknown literal thread name; computed names are
+`apl --check` validates private train fields, station-field names, and guard
+types before execution. It rejects an unknown literal thread name; computed names are
 resolved when the train executes. A secret name is rejected at runtime.
 `threads::spawn("worker")` returns a public positive ID for the particular
 instance it creates. `threads::join(id)` is a standalone statement in a train
@@ -115,6 +129,31 @@ The host can pass that public ID directly to
 spawned instance, even when several instances share one thread declaration.
 `TrainSession::train_id_for_handle` remains available when the host needs the
 internal `TrainId` for diagnostics.
+`TrainSession::train_state_for_handle` reads the state of that exact instance,
+including after its baggage has been recovered. An unknown ID is an error.
+The APL-facing `threads::status(id)` query is available after the matching
+standalone `threads::join(id)` statement and returns the public string
+`"finished"` or `"cancelled"`. Querying before a completed join is an error;
+this prevents a status read from becoming a polling loop that keeps a station
+or worker occupied.
+`threads::cancel(id)` requests cancellation of that spawned instance. A
+parked or queued target is cancelled after the caller's current station
+segment. If the target is executing on another worker, the scheduler waits
+for that segment to return its station state and private baggage. A later
+`join(id)` resumes as it does for other cancelled targets. Cancelling an
+already finished or cancelled instance is harmless; an unknown, secret, or
+nonpositive ID is an error. The caller does not receive the target's baggage:
+recovery is still available through the host API. See
+[`threads_cancel.apl`](../examples/threads_cancel.apl).
+An admitted train can use the provisional
+`threads::recover(id, "private_field", station_field)` after `join(id)` to
+move one slot from cancelled baggage into an empty writable field of its
+current station. The call is a standalone statement: the caller releases the
+station, then resumes there with the transferred value visible. It cannot
+recover a running or finished train. Type, secrecy, ownership, and occupancy
+checks run before the move; on failure both slots retain their values and the
+caller fails, leaving the cancelled baggage available for host recovery.
+See [`threads_recover.apl`](../examples/threads_recover.apl).
 [`threads_pipeline.apl`](../examples/threads_pipeline.apl) combines a guarded
 station, move-only List cargo, and `join`; it runs on one worker and compiles
 to an executable through `compile-auto`.
@@ -122,7 +161,8 @@ The host can cancel a parked train between worker-pool runs and recover its
 private baggage once. `TrainSession::recover_cancelled_baggage` keeps the
 private slots owned by the host; `deposit_recovered_slot` moves one slot into
 an empty writable field of a free station. A failed deposit preserves both
-slots. The APL recovery surface remains open.
+slots. The APL recovery call above covers one-slot transfer to the current
+station; a broader depot/error-station policy remains open.
 `TrainSession::run_workers_report` keeps scheduling unrelated trains after a
 guard or body failure and returns every error. The host can identify cancelled
 instances through `cancelled_train_details`, then recover their baggage once.
@@ -132,7 +172,13 @@ trains even when another train fails or remains parked. `apl run`, `apl run-ir`,
 and generated executables print that output before reporting failures and
 parked trains, then exit with a failure status. The compatibility
 `run_thread_program_with_arguments` API still returns an error in these cases.
-The self-hosted interpreter and native assembly compilation still reject thread bodies.
+The APL-owned VM now executes linear train bodies, initializes persistent
+station fields, performs guarded moves, and retries parked trains after a
+station update. Bodies that suspend from inside a compound block still need
+stackless continuation lowering. Native assembly compilation still rejects
+thread bodies; `apl build`/`compile-auto` use the portable IR host-runtime
+backend for native executables until the scheduler is lowered into APL-owned
+native IR.
 The complete Rust VM state now satisfies `Send`, including its memory and
 Windows hosts. Studio's debug callback also satisfies this bound. The VM can
 hold compiled code through a shared `Arc` and run on another worker; ordinary
@@ -193,10 +239,13 @@ thread courier {
 }
 ```
 
-`start` names a station symbol rather than a string so the compiler can check
-the graph. Fields are declared and initialized inside their owning `station`
-or `thread`; `read` and `write` are part of station-field declarations, not
-imports of mutable globals. The movement syntax may still change.
+`start` names a station symbol; both `start depot0` and the equivalent
+`start "depot0"` spelling are accepted. The compiler still resolves the
+resulting name against the declared graph, so the quoted form is not a
+dynamic route. Fields are declared and initialized inside their owning
+`station` or `thread`; `read` and `write` are part of station-field
+declarations, not imports of mutable globals. The movement syntax may still
+change.
 
 ## Execution Lifecycle
 
@@ -334,8 +383,8 @@ external mutable value captured by the callback is outside this contract.
 If evaluating a guard fails, the scheduler removes only that train from the
 queue and reports the error. A failed train body follows the same isolation
 rule. The host can take cancelled baggage once through
-`Engine::recover_cancelled_baggage`; the final APL recovery route is still to
-be designed.
+`Engine::recover_cancelled_baggage`; the provisional APL recovery call is
+described above.
 
 For example, train A can enter `inbox`, leave a message, and move out. Train B
 may then enter `inbox`, take the message, and carry it to another station.
@@ -441,14 +490,15 @@ explicit result such as `NONE`; the exact library API remains to be selected.
 
 When a train fails after a `take`, its owned cargo remains in its cancelled
 baggage. The host can recover that baggage once and deposit a transferable
-slot into a free station. The final APL route, including a depot/error-station
-policy, remains to be specified.
+slot into a free station. An admitted APL train can move a slot into its own
+station with `threads::recover`; a depot/error-station policy remains to be
+specified.
 
 ## Unsettled Interface Decisions
 
-The final forms for station work, `copy`/`take`/`put`/`snapshot`, and reporting
-the result of a joined train are still open. The recovery route for owned cargo after a failed train
-remains open as described above. Arbitration and starvation policy between
+The final forms for station work and `copy`/`take`/`put`/`snapshot` are still
+open. The joined-train result is exposed through `threads::status(id)`; a
+depot/error-station recovery policy remains open as described above. Arbitration and starvation policy between
 unrelated incoming edges also remains to be specified. The exact list handoff
 representation and any future class/pointer transfer contract remain
 implementation work.

@@ -5,7 +5,7 @@
 //! owns scheduling state; parsing, value protection, and continuation lowering
 //! belong to the compiler and runtime layers.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Condvar, Mutex};
 use std::thread;
 
@@ -38,7 +38,10 @@ pub enum ScheduleError {
     GuardPanicked { train: TrainId },
     ContinuationFailed { train: TrainId, reason: String },
     NotCancelled,
+    BaggageAlreadyRecovered,
     NotFinished,
+    RecoveryFailed { train: TrainId, target: TrainId, reason: String },
+    RecoveryPanicked { train: TrainId, target: TrainId },
     JoinSelf,
     JoinCycle { train: TrainId, target: TrainId },
     UnknownTrainHandle(i64),
@@ -285,6 +288,25 @@ impl<S, T> Scheduler<S, T> {
         ))
     }
 
+    /// Operates on a cancelled train's retained baggage while the caller owns
+    /// its current station. The callback must validate before moving a value.
+    pub fn with_cancelled_baggage_at_admitted<R>(
+        &mut self,
+        target: TrainId,
+        caller: TrainId,
+        work: impl FnOnce(&mut T, &mut S) -> R,
+    ) -> Result<R, ScheduleError> {
+        if self.train_state(target)? != TrainState::Cancelled {
+            return Err(ScheduleError::NotCancelled);
+        }
+        let station_id = self.admitted_station(caller)?;
+        let baggage = self.trains[target.0].baggage.as_mut()
+            .ok_or(ScheduleError::BaggageAlreadyRecovered)?;
+        let station = self.stations[station_id.0].state.as_mut()
+            .expect("admitted station has state");
+        Ok(work(baggage, station))
+    }
+
     /// Applies a host event to a free station. This can make a parked guard
     /// eligible without reserving a worker for the waiting train.
     pub fn with_free_station<R>(
@@ -364,6 +386,18 @@ impl<S, T> Scheduler<S, T> {
         } else {
             self.trains[train_id.0].state = TrainState::WaitingFor { target, station: station_id };
         }
+        Ok(())
+    }
+
+    /// Yields the worker after an atomic station action. This is a continuation
+    /// of the current admission, so it is placed ahead of new arrivals.
+    pub fn requeue_current(&mut self, train_id: TrainId) -> Result<(), ScheduleError> {
+        let station_id = self.admitted_station(train_id)?;
+        self.stations[station_id.0].occupant = None;
+        self.stations[station_id.0].generation = self.stations[station_id.0].generation.wrapping_add(1);
+        self.trains[train_id.0].state = TrainState::Queued(station_id);
+        self.stations[station_id.0].queue.push_front(train_id);
+        self.stations[station_id.0].blocked_generation = None;
         Ok(())
     }
 
@@ -497,7 +531,18 @@ pub enum TrainStep<S, T> {
     /// current station. The continuation can inspect the target's final state.
     Join { target: TrainId },
     /// A public APL handle assigned when `threads::spawn` was evaluated.
-    JoinHandle { target: i64 },
+    JoinHandle {
+        target: i64,
+        on_resume: Box<dyn FnOnce(&mut T, TrainState) + Send>,
+    },
+    /// Request cancellation of a spawned instance without blocking the caller.
+    CancelHandle { target: i64, then: Box<TrainStep<S, T>> },
+    /// Move one safe slot from a cancelled train into the caller's station,
+    /// then resume the caller after station admission.
+    RecoverHandle {
+        target: i64,
+        operation: Box<dyn FnOnce(&mut T, &mut S) -> Result<(), String> + Send>,
+    },
     Finish,
     Fail(String),
 }
@@ -526,6 +571,8 @@ pub struct Engine<S, T> {
     continuations: Vec<Option<Continuation<S, T>>>,
     spawned: Vec<(TrainId, Option<String>)>,
     handles: HashMap<i64, TrainId>,
+    pending_cancels: HashSet<TrainId>,
+    join_completions: HashMap<TrainId, (TrainId, Box<dyn FnOnce(&mut T, TrainState) + Send>)>,
 }
 
 impl<S, T> Default for Engine<S, T> {
@@ -541,6 +588,8 @@ impl<S, T> Engine<S, T> {
             continuations: Vec::new(),
             spawned: Vec::new(),
             handles: HashMap::new(),
+            pending_cancels: HashSet::new(),
+            join_completions: HashMap::new(),
         }
     }
 
@@ -570,6 +619,8 @@ impl<S, T> Engine<S, T> {
     pub fn cancel(&mut self, train_id: TrainId) -> Result<(), ScheduleError> {
         self.scheduler.cancel(train_id)?;
         self.continuations[train_id.0] = None;
+        self.pending_cancels.remove(&train_id);
+        self.join_completions.remove(&train_id);
         Ok(())
     }
 
@@ -626,7 +677,12 @@ impl<S, T> Engine<S, T> {
         let Some((train_id, _)) = self.scheduler.admit_next()? else {
             return Ok(None);
         };
-        let (station_id, baggage, station) = self.scheduler.take_admitted(train_id);
+        let (station_id, mut baggage, station) = self.scheduler.take_admitted(train_id);
+        if let Some((target, on_resume)) = self.join_completions.remove(&train_id) {
+            let status = self.scheduler.train_state(target)?;
+            debug_assert!(matches!(status, TrainState::Finished | TrainState::Cancelled));
+            on_resume(&mut baggage, status);
+        }
         let continuation = self.continuations[train_id.0]
             .take()
             .expect("admitted train has continuation");
@@ -654,6 +710,9 @@ impl<S, T> Engine<S, T> {
         self.scheduler
             .restore_admitted(train_id, station_id, baggage, station);
         self.continuations[train_id.0] = Some(continuation);
+        if self.pending_cancels.remove(&train_id) {
+            return self.cancel(train_id);
+        }
         let result = self.apply_step(train_id, step);
         if result.is_err() {
             // A malformed route must not leave the station permanently held.
@@ -685,10 +744,37 @@ impl<S, T> Engine<S, T> {
                     step = *then;
                 }
                 TrainStep::Join { target } => return self.scheduler.join(train_id, target),
-                TrainStep::JoinHandle { target } => {
+                TrainStep::JoinHandle { target, on_resume } => {
                     let child = *self.handles.get(&target)
                         .ok_or(ScheduleError::UnknownTrainHandle(target))?;
-                    return self.scheduler.join(train_id, child);
+                    self.scheduler.join(train_id, child)?;
+                    self.join_completions.insert(train_id, (child, on_resume));
+                    return Ok(());
+                }
+                TrainStep::CancelHandle { target, then } => {
+                    let child = *self.handles.get(&target)
+                        .ok_or(ScheduleError::UnknownTrainHandle(target))?;
+                    let in_flight = matches!(self.scheduler.train_state(child)?, TrainState::Admitted(_))
+                        && self.continuations[child.0].is_none();
+                    if in_flight {
+                        self.pending_cancels.insert(child);
+                    } else {
+                        self.cancel(child)?;
+                    }
+                    if child == train_id {
+                        return Ok(());
+                    }
+                    step = *then;
+                }
+                TrainStep::RecoverHandle { target, operation } => {
+                    let child = *self.handles.get(&target)
+                        .ok_or(ScheduleError::UnknownTrainHandle(target))?;
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+                        self.scheduler.with_cancelled_baggage_at_admitted(child, train_id, operation)
+                    )).map_err(|_| ScheduleError::RecoveryPanicked { train: train_id, target: child })??;
+                    result
+                        .map_err(|reason| ScheduleError::RecoveryFailed { train: train_id, target: child, reason })?;
+                    return self.scheduler.requeue_current(train_id);
                 }
                 TrainStep::Finish => return self.scheduler.finish(train_id),
                 TrainStep::Fail(reason) => {
@@ -710,6 +796,8 @@ impl<S, T> Engine<S, T> {
         self.scheduler
             .restore_admitted(train_id, station_id, baggage, station);
         self.continuations[train_id.0] = Some(continuation);
+        self.pending_cancels.remove(&train_id);
+        self.join_completions.remove(&train_id);
         self.scheduler.cancel(train_id)
     }
 }
@@ -1135,6 +1223,59 @@ mod tests {
             < order.iter().position(|event| *event == "waiter"));
         assert!(order.iter().position(|event| *event == "target")
             < order.iter().position(|event| *event == "waiter"));
+    }
+
+    #[test]
+    fn cancelling_in_flight_target_waits_for_its_state_to_return() {
+        let mut engine = Engine::<(), i32>::new();
+        let target_station = engine.add_station(()).unwrap();
+        let caller_station = engine.add_station(()).unwrap();
+        let target = engine.spawn(target_station, 7, None, |cargo, _| {
+            *cargo += 1;
+            TrainStep::Finish
+        }).unwrap();
+        engine.handles.insert(42, target);
+        engine.spawn(caller_station, 0, None, |_, _| TrainStep::Finish).unwrap();
+        let mut target_work = engine.dispatch_next().unwrap().unwrap();
+        assert_eq!(target_work.train_id, target);
+        assert_eq!(engine.scheduler().train_state(target), Ok(TrainState::Admitted(target_station)));
+        let caller_work = engine.dispatch_next().unwrap().unwrap();
+        engine.complete(caller_work, TrainStep::CancelHandle {
+            target: 42, then: Box::new(TrainStep::Finish),
+        }).unwrap();
+        assert_eq!(engine.scheduler().train_state(target), Ok(TrainState::Admitted(target_station)));
+        let outcome = target_work.resume();
+        engine.complete(target_work, outcome).unwrap();
+        assert_eq!(engine.scheduler().train_state(target), Ok(TrainState::Cancelled));
+        assert_eq!(engine.recover_cancelled_baggage(target).unwrap(), Some(8));
+        assert_eq!(engine.recover_cancelled_baggage(target).unwrap(), None);
+    }
+
+    #[test]
+    fn recovering_cargo_resumes_caller_before_new_station_arrivals() {
+        let mut engine = Engine::<Option<i32>, Option<i32>>::new();
+        let station = engine.add_station(None).unwrap();
+        let target = engine.spawn(station, Some(7), None, |_, _| TrainStep::Finish).unwrap();
+        engine.handles.insert(8, target);
+        engine.cancel(target).unwrap();
+        let caller = engine.spawn(station, None, None, |_, _| TrainStep::Finish).unwrap();
+        let other = engine.spawn(station, None, None, |_, _| TrainStep::Finish).unwrap();
+        let caller_work = engine.dispatch_next().unwrap().unwrap();
+        assert_eq!(caller_work.train_id, caller);
+        engine.complete(caller_work, TrainStep::RecoverHandle {
+            target: 8,
+            operation: Box::new(|cargo, station| {
+                *station = cargo.take();
+                Ok(())
+            }),
+        }).unwrap();
+        assert_eq!(engine.scheduler().train_state(caller), Ok(TrainState::Queued(station)));
+        assert_eq!(engine.scheduler().train_state(other), Ok(TrainState::Queued(station)));
+        let next = engine.dispatch_next().unwrap().unwrap();
+        assert_eq!(next.train_id, caller);
+        assert_eq!(next.station, Some(7));
+        engine.complete(next, TrainStep::Finish).unwrap();
+        assert_eq!(engine.recover_cancelled_baggage(target).unwrap(), Some(None));
     }
 
     #[test]

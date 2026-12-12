@@ -8,6 +8,8 @@ AVStr vm.FLOW_FAIL = "FAIL"
 AVStr vm.FLOW_BREAK = "BREAK"
 AVStr vm.FLOW_CONTINUE = "CONTINUE"
 AVStr vm.FLOW_RETURN = "RETURN"
+AVStr vm.FLOW_GO = "GO"
+AVStr vm.FLOW_PARK = "PARK"
 AVStr vm.KIND_LIST = "LIST_KIND"
 AVStr vm.KIND_DICT = "DICT_KIND"
 
@@ -929,6 +931,14 @@ func anys VTime vm.is_builtin_call(anys VTime name) {
     return true
   }
 
+  if name == "typeof" {
+    return true
+  }
+
+  if name == "encode" {
+    return true
+  }
+
   if name == "sha1" {
     return true
   }
@@ -1044,6 +1054,61 @@ func anys VTime vm.eval_arg_values(anys VTime arg_exprs, anys VTime env, anys VT
   }
 
   return [args, env, output, kinds, vm.FLOW_OK]
+}
+
+func anys VTime vm.decode_utf8(anys VTime value) {
+  VTime chars = []
+  VTime index = 0
+  while (index < len(value)) (-1) {
+    VTime first = value[index]
+    VTime width = 0
+    VTime code = 0
+    VTime minimum = 0
+    if first < 128 {
+      add(chars, char(first))
+      index += 1
+      continue
+    }
+    if (first >= 194) and (first <= 223) {
+      width = 2
+      code = first - 192
+      minimum = 128
+    } else if (first >= 224) and (first <= 239) {
+      width = 3
+      code = first - 224
+      minimum = 2048
+    } else if (first >= 240) and (first <= 244) {
+      width = 4
+      code = first - 240
+      minimum = 65536
+    } else {
+      return NONE
+    }
+    if index + width > len(value) {
+      return NONE
+    }
+    VTime offset = 1
+    while (offset < width) (-1) {
+      VTime continuation = value[index + offset]
+      if (continuation < 128) or (continuation > 191) {
+        return NONE
+      }
+      code = code * 64 + continuation - 128
+      offset += 1
+    }
+    if code < minimum {
+      return NONE
+    }
+    if code > 1114111 {
+      return NONE
+    }
+    if (code >= 55296) and (code <= 57343) {
+      return NONE
+    }
+    add(chars, char(code))
+    index += width
+  }
+  return join(chars, "")
 }
 
 func anys VTime vm.call_builtin(anys VTime name, anys VTime arg_exprs, anys VTime env, anys VTime output, anys VTime functions) {
@@ -1246,6 +1311,10 @@ func anys VTime vm.call_builtin(anys VTime name, anys VTime arg_exprs, anys VTim
     return vm.expr_ok(len(get(args, 0)), env, output, get(get(args_state, 3), 0))
   }
 
+  if name == "typeof" {
+    return vm.expr_ok(std::typeof(get(args, 0)), env, output, get(get(args_state, 3), 0))
+  }
+
   if name == "split" {
     return vm.expr_ok(split(get(args, 0), get(args, 1)), env, output, vm.max_kind(get(get(args_state, 3), 0), get(get(args_state, 3), 1)))
   }
@@ -1291,6 +1360,37 @@ func anys VTime vm.call_builtin(anys VTime name, anys VTime arg_exprs, anys VTim
 
   if name == "bytes" {
     return vm.expr_ok(bytes(get(args, 0)), env, output, get(get(args_state, 3), 0))
+  }
+
+  if name == "encode" {
+    VTime target = get(args, 0)
+    VTime value = get(args, 1)
+    VTime protection = vm.max_kind(get(get(args_state, 3), 0), get(get(args_state, 3), 1))
+    if (target == "Str") or (target == "str") {
+      if std::typeof(value) == "Bytes" {
+        return vm.expr_ok(vm.decode_utf8(value), env, output, protection)
+      }
+      return vm.expr_ok(str(value), env, output, protection)
+    }
+    if (target == "utf8") or (target == "UTF8") {
+      return vm.expr_ok(vm.decode_utf8(value), env, output, protection)
+    }
+    if (target == "Int") or (target == "int") {
+      return vm.expr_ok(int(value), env, output, protection)
+    }
+    if (target == "Float") or (target == "float") {
+      return vm.expr_ok(float(value), env, output, protection)
+    }
+    if (target == "Bool") or (target == "bool") {
+      return vm.expr_ok(bool(value), env, output, protection)
+    }
+    if (target == "Bytes") or (target == "bytes") {
+      return vm.expr_ok(bytes(value), env, output, protection)
+    }
+    if (target == "Json") or (target == "json") {
+      return vm.expr_ok(json(value), env, output, protection)
+    }
+    return vm.expr_ok(NONE, env, output, protection)
   }
 
   if (((name == "sha1") or (name == "sha256")) or (name == "sha512")) or (name == "sha3_384") {
@@ -2129,6 +2229,35 @@ func anys VTime vm.exec_instruction(anys VTime instruction, anys VTime env, anys
     return [vm.FLOW_OK, env, output]
   }
 
+  if opcode == ir.OP_STATION {
+    add(output, "thread scheduler is not connected to the self-hosted VM")
+    return [vm.FLOW_FAIL, env, output]
+  }
+
+  if opcode == ir.OP_THREAD {
+    add(output, "thread body requires the host scheduler")
+    return [vm.FLOW_FAIL, env, output]
+  }
+
+  if opcode == ir.OP_GO {
+    VTime destination = get(instruction, 1)
+    VTime guard = get(instruction, 2)
+    if ir.expr_opcode(guard) == ir.EXPR_NONE {
+      return [vm.FLOW_GO, env, output, destination]
+    }
+
+    VTime guard_state = vm.eval_expr(guard, env, output, functions)
+    env = get(guard_state, 1)
+    output = get(guard_state, 2)
+    if vm.expr_is_ok(guard_state) != true {
+      return vm.state_from_expr(guard_state)
+    }
+    if get(guard_state, 0) != true {
+      return [vm.FLOW_PARK, env, output, destination]
+    }
+    return [vm.FLOW_GO, env, output, destination]
+  }
+
   if opcode == ir.OP_IF {
     VTime condition_state = vm.eval_expr(get(instruction, 1), env, output, functions)
     env = get(condition_state, 1)
@@ -2396,6 +2525,675 @@ func anys VTime vm.loaded_functions(anys VTime loaded) {
   return get(loaded, 2)
 }
 
+# Threaded VM records: stations are [name, fields, links, env].
+# Trains are [name, body, env, station, pc, status, target, frames, pending].
+# A frame is [body, pc, scoped].  `pending` is the exact GO instruction that
+# parked the train; keeping it separate from the frame lets a nested block be
+# resumed without re-entering its parent condition.
+func anys VTime vm.program_has_threads(anys VTime program) {
+  pick(program): instruction {
+    if ir.opcode(instruction) == ir.OP_THREAD {
+      return true
+    }
+  }
+  return false
+}
+
+func anys VTime vm.thread_entries(anys VTime program) {
+  VTime entries = []
+  pick(program): instruction {
+    if ir.opcode(instruction) == ir.OP_THREAD {
+      add(entries, [get(instruction, 1), get(instruction, 2), get(instruction, 3), get(instruction, 4)])
+    }
+  }
+  return entries
+}
+
+func anys VTime vm.global_entries(anys VTime program) {
+  VTime entries = []
+  pick(program): instruction {
+    VTime opcode = ir.opcode(instruction)
+    if opcode == ir.OP_STATION {
+      continue
+    }
+    if opcode == ir.OP_THREAD {
+      continue
+    }
+    add(entries, instruction)
+  }
+  return entries
+}
+
+func anys VTime vm.declaration_name(anys VTime instruction) {
+  if ir.opcode(instruction) == ir.OP_DECL {
+    return get(instruction, 2)
+  }
+  if ir.opcode(instruction) == ir.OP_LIST_DECL {
+    return get(instruction, 1)
+  }
+  if ir.opcode(instruction) == ir.OP_VTIME_DECL {
+    return get(instruction, 1)
+  }
+  return NONE
+}
+
+func anys VTime vm.station_index(anys VTime stations, anys VTime name) {
+  VTime index = 0
+  while (index < len(stations)) (-1) {
+    if get(get(stations, index), 0) == name {
+      return index
+    }
+    index += 1
+  }
+  return NONE
+}
+
+func anys VTime vm.station_field_names(anys VTime site) {
+  VTime names = []
+  pick(get(site, 1)): field_entry {
+    VTime name = vm.declaration_name(get(field_entry, 1))
+    if name != NONE {
+      add(names, name)
+    }
+  }
+  return names
+}
+
+func anys VTime vm.detach_station(anys VTime env, anys VTime site) {
+  pick(vm.station_field_names(site)): name {
+    env = vm.env_without(env, name)
+  }
+  return env
+}
+
+func anys VTime vm.attach_station(anys VTime env, anys VTime site) {
+  pick(vm.env_bindings(get(site, 3))): binding {
+    env = vm.env_put_meta(env, get(binding, 0), get(binding, 1), get(binding, 2), get(binding, 3))
+  }
+  return env
+}
+
+func anys VTime vm.find_station(anys VTime stations, anys VTime name) {
+  VTime index = vm.station_index(stations, name)
+  if index == NONE {
+    return NONE
+  }
+  return get(stations, index)
+}
+
+func anys VTime vm.commit_station(anys VTime stations, anys VTime station_name, anys VTime env) {
+  VTime station_index = vm.station_index(stations, station_name)
+  if station_index == NONE {
+    return [vm.FLOW_FAIL, stations]
+  }
+  VTime site = get(stations, station_index)
+  VTime station_env = get(site, 3)
+  pick(get(site, 1)): field_entry {
+    if get(field_entry, 0) == "write" {
+      VTime name = vm.declaration_name(get(field_entry, 1))
+      if name != NONE {
+        if vm.env_has(env, name) {
+          station_env = vm.env_put_meta(station_env, name, vm.env_get(env, name), vm.env_kind(env, name), vm.env_type(env, name))
+        }
+      }
+    }
+  }
+  set(site, 3, station_env)
+  set(stations, station_index, site)
+  return [vm.FLOW_OK, stations]
+}
+
+func anys VTime vm.build_stations(anys VTime program, anys VTime functions) {
+  VTime stations = []
+  pick(program): instruction {
+    if ir.opcode(instruction) != ir.OP_STATION {
+      continue
+    }
+    VTime station_env = vm.new_env()
+    VTime field_output = []
+    VTime field_failed = false
+    pick(get(instruction, 2)): field_entry {
+      VTime field_state = vm.exec_instruction(get(field_entry, 1), station_env, field_output, functions)
+      station_env = get(field_state, 1)
+      field_output = get(field_state, 2)
+      if get(field_state, 0) != vm.FLOW_OK {
+        field_failed = true
+      }
+    }
+    if field_failed {
+      return [vm.FLOW_FAIL, stations, field_output]
+    }
+    add(stations, [get(instruction, 1), get(instruction, 2), get(instruction, 3), station_env])
+  }
+  return [vm.FLOW_OK, stations, []]
+}
+
+func anys VTime vm.thread_initial_env(anys VTime globals, anys VTime train_decl, anys VTime inputs, anys VTime arguments, anys VTime functions) {
+  VTime global_state = vm.run_ir_state(globals, vm.new_env_with_bound_input(inputs, arguments), [], functions)
+  if get(global_state, 0) != vm.FLOW_OK {
+    return global_state
+  }
+  VTime env = get(global_state, 1)
+  VTime output = get(global_state, 2)
+  pick(get(train_decl, 1)): field {
+    VTime field_state = vm.exec_instruction(field, env, output, functions)
+    env = get(field_state, 1)
+    output = get(field_state, 2)
+    if get(field_state, 0) != vm.FLOW_OK {
+      return field_state
+    }
+  }
+  return [vm.FLOW_OK, env, output]
+}
+
+func anys VTime vm.thread_guard_state(anys VTime train, anys VTime stations, anys VTime functions, anys VTime output) {
+  VTime body = get(train, 1)
+  VTime pc = get(train, 4)
+  VTime instruction = NONE
+  if len(train) > 8 {
+    instruction = get(train, 8)
+  }
+  if instruction == NONE {
+    instruction = get(body, pc)
+  }
+  VTime destination = get(instruction, 1)
+  VTime destination_station = vm.find_station(stations, destination)
+  if destination_station == NONE {
+    return [vm.FLOW_FAIL, get(train, 2), output, destination]
+  }
+  VTime origin_station = vm.find_station(stations, get(train, 3))
+  VTime env = get(train, 2)
+  if origin_station != NONE {
+    env = vm.detach_station(env, origin_station)
+  }
+  env = vm.attach_station(env, destination_station)
+  VTime guard = get(instruction, 2)
+  if ir.expr_opcode(guard) == ir.EXPR_NONE {
+    return [vm.FLOW_GO, env, output, destination]
+  }
+  VTime guard_state = vm.eval_expr(guard, env, output, functions)
+  if vm.expr_is_ok(guard_state) != true {
+    return vm.state_from_expr(guard_state)
+  }
+  if get(guard_state, 0) != true {
+    return [vm.FLOW_PARK, env, get(guard_state, 2), destination]
+  }
+  return [vm.FLOW_GO, env, get(guard_state, 2), destination]
+}
+
+func anys VTime vm.thread_move(anys VTime train, anys VTime stations, anys VTime functions, anys VTime output) {
+  VTime origin = get(train, 3)
+  VTime body = get(train, 1)
+  VTime pc = get(train, 4)
+  VTime instruction = NONE
+  if len(train) > 8 {
+    instruction = get(train, 8)
+  }
+  if instruction == NONE {
+    instruction = get(body, pc)
+  }
+  VTime destination = get(instruction, 1)
+  VTime origin_station = vm.find_station(stations, origin)
+  VTime destination_station = vm.find_station(stations, destination)
+  if (origin_station == NONE) or (destination_station == NONE) {
+    return [vm.FLOW_FAIL, train, stations, output]
+  }
+  if parser.includes_value(get(origin_station, 2), destination) != true {
+    return [vm.FLOW_FAIL, train, stations, output]
+  }
+  VTime guard_state = vm.thread_guard_state(train, stations, functions, output)
+  if get(guard_state, 0) == vm.FLOW_FAIL {
+    return [vm.FLOW_FAIL, train, stations, get(guard_state, 2)]
+  }
+  if get(guard_state, 0) == vm.FLOW_PARK {
+    VTime parked = train[:]
+    set(parked, 2, vm.detach_station(get(parked, 2), origin_station))
+    set(parked, 5, "parked")
+    set(parked, 6, destination)
+    return [vm.FLOW_PARK, parked, stations, get(guard_state, 2)]
+  }
+  VTime committed = vm.commit_station(stations, origin, get(train, 2))
+  if get(committed, 0) != vm.FLOW_OK {
+    return [vm.FLOW_FAIL, train, stations, output]
+  }
+  stations = get(committed, 1)
+  VTime moved = train[:]
+  VTime moved_env = vm.detach_station(get(guard_state, 1), origin_station)
+  moved_env = vm.attach_station(moved_env, destination_station)
+  set(moved, 2, moved_env)
+  set(moved, 3, destination)
+  set(moved, 5, "ready")
+  set(moved, 6, NONE)
+  if len(moved) > 8 {
+    set(moved, 8, NONE)
+  }
+  return [vm.FLOW_GO, moved, stations, get(guard_state, 2)]
+}
+
+# Resolve a MATCH without executing its selected block.  The block is pushed
+# as a frame by the thread interpreter so a GO inside it can suspend safely.
+func anys VTime vm.thread_match_branch(anys VTime instruction, anys VTime env, anys VTime output, anys VTime functions) {
+  VTime value_state = vm.eval_expr(get(instruction, 1), env, output, functions)
+  env = get(value_state, 1)
+  output = get(value_state, 2)
+  if vm.expr_is_ok(value_state) != true {
+    return [get(value_state, 4), env, output, NONE]
+  }
+  if vm.kind_is_public(get(value_state, 3)) != true {
+    add(output, "secret-dependent control flow denied")
+    return [vm.FLOW_FAIL, env, output, NONE]
+  }
+
+  VTime value = get(value_state, 0)
+  VTime selected = NONE
+  pick(get(instruction, 2)): case_entry {
+    if selected != NONE {
+      continue
+    }
+    VTime matched = false
+    pick(get(case_entry, 0)): pattern {
+      if matched {
+        continue
+      }
+      VTime start_state = vm.eval_expr(get(pattern, 1), env, output, functions)
+      env = get(start_state, 1)
+      output = get(start_state, 2)
+      if vm.expr_is_ok(start_state) != true {
+        return [get(start_state, 4), env, output, NONE]
+      }
+      if vm.kind_is_public(get(start_state, 3)) != true {
+        add(output, "secret-dependent control flow denied")
+        return [vm.FLOW_FAIL, env, output, NONE]
+      }
+      if get(pattern, 0) == parser.MATCH_VALUE {
+        matched = value == get(start_state, 0)
+      } else {
+        if value >= get(start_state, 0) {
+          VTime end_state = vm.eval_expr(get(pattern, 2), env, output, functions)
+          env = get(end_state, 1)
+          output = get(end_state, 2)
+          if vm.expr_is_ok(end_state) != true {
+            return [get(end_state, 4), env, output, NONE]
+          }
+          if vm.kind_is_public(get(end_state, 3)) != true {
+            add(output, "secret-dependent control flow denied")
+            return [vm.FLOW_FAIL, env, output, NONE]
+          }
+          matched = value <= get(end_state, 0)
+        }
+      }
+    }
+    if matched {
+      selected = get(case_entry, 1)
+    }
+  }
+
+  if selected == NONE {
+    selected = get(instruction, 3)
+  }
+  return [vm.FLOW_OK, env, output, selected]
+}
+
+func anys VTime vm.thread_unwind(anys VTime env, anys VTime frames, anys VTime target_index) {
+  while (len(frames) > target_index + 1) (-1) {
+    VTime frame = get(frames, len(frames) - 1)
+    if ((get(frame, 3) == "BLOCK") and (get(frame, 2))) {
+      env = vm.env_end_scope(env)
+    }
+    pop(frames)
+  }
+  return [env, frames]
+}
+
+func anys VTime vm.thread_run_segment(anys VTime train, anys VTime stations, anys VTime functions, anys VTime output) {
+  VTime current = train
+  VTime frames = []
+  if len(current) > 7 {
+    frames = get(current, 7)
+  }
+  if frames == NONE {
+    frames = []
+  }
+  if len(frames) == 0 {
+    add(frames, [get(current, 1), get(current, 4), false, "BLOCK"])
+  }
+
+  while (len(frames) > 0) (-1) {
+    VTime frame_index = len(frames) - 1
+    VTime frame = get(frames, frame_index)
+    VTime frame_kind = "BLOCK"
+    if (len(frame) > 6) and (get(frame, 6) == "WHILE") {
+      frame_kind = "WHILE"
+    }
+    if (len(frame) > 4) and (get(frame, 4) == "PICK") {
+      frame_kind = "PICK"
+    }
+
+    if frame_kind == "WHILE" {
+      VTime phase = get(frame, 7)
+      if phase == "RUN" {
+        VTime condition_state = vm.eval_expr(get(frame, 0), get(current, 2), output, functions)
+        set(current, 2, get(condition_state, 1))
+        output = get(condition_state, 2)
+        if vm.expr_is_ok(condition_state) != true {
+          return [get(condition_state, 4), current, stations, output]
+        }
+        if vm.kind_is_public(get(condition_state, 3)) != true {
+          add(output, "secret-dependent control flow denied")
+          return [vm.FLOW_FAIL, current, stations, output]
+        }
+
+        VTime selected = NONE
+        VTime next_phase = "DONE"
+        if get(condition_state, 0) != true {
+          if get(frame, 5) == 0 {
+            selected = get(frame, 4)
+            next_phase = "HANDLER"
+          }
+        } else {
+          if (get(frame, 1) != -1) and (get(frame, 5) >= get(frame, 1)) {
+            selected = get(frame, 3)
+            next_phase = "HANDLER"
+          } else {
+            selected = get(frame, 2)
+            next_phase = "BODY"
+          }
+        }
+
+        if selected == NONE {
+          pop(frames)
+        } else {
+          set(frame, 7, next_phase)
+          set(frames, frame_index, frame)
+          add(frames, [selected, 0, true, "BLOCK"])
+        }
+      } else if phase == "BODY" {
+        set(frame, 5, get(frame, 5) + 1)
+        set(frame, 7, "RUN")
+        set(frames, frame_index, frame)
+      } else {
+        pop(frames)
+      }
+    } else if frame_kind == "PICK" {
+      VTime pick_phase = get(frame, 5)
+      if pick_phase == "RUN" {
+        VTime item_index = get(frame, 3)
+        if item_index >= len(get(frame, 0)) {
+          pop(frames)
+        } else {
+          VTime item = get(get(frame, 0), item_index)
+          set(frame, 3, item_index + 1)
+          set(frame, 5, "BODY")
+          set(frames, frame_index, frame)
+          VTime item_env = vm.env_begin_scope(get(current, 2))
+          item_env = vm.env_declare_meta(item_env, get(frame, 1), item, "AV", "VTime")
+          set(current, 2, item_env)
+          add(frames, [get(frame, 2), 0, true, "BLOCK"])
+        }
+      } else {
+        set(frame, 5, "RUN")
+        set(frames, frame_index, frame)
+      }
+    } else {
+      VTime frame_body = get(frame, 0)
+      VTime frame_pc = get(frame, 1)
+
+      if frame_pc >= len(frame_body) {
+        if get(frame, 2) {
+          set(current, 2, vm.env_end_scope(get(current, 2)))
+        }
+        pop(frames)
+      } else {
+        VTime instruction = get(frame_body, frame_pc)
+        set(frame, 1, frame_pc + 1)
+        set(frames, frame_index, frame)
+        if len(current) > 7 {
+          set(current, 7, frames)
+        }
+
+        if ir.opcode(instruction) == ir.OP_GO {
+          if len(current) > 8 {
+            set(current, 8, instruction)
+          }
+          return vm.thread_move(current, stations, functions, output)
+        }
+
+        VTime handled = false
+        if ir.opcode(instruction) == ir.OP_IF {
+          VTime condition_state = vm.eval_expr(get(instruction, 1), get(current, 2), output, functions)
+          set(current, 2, get(condition_state, 1))
+          output = get(condition_state, 2)
+          if vm.expr_is_ok(condition_state) != true {
+            return [get(condition_state, 4), current, stations, output]
+          }
+          if vm.kind_is_public(get(condition_state, 3)) != true {
+            add(output, "secret-dependent control flow denied")
+            return [vm.FLOW_FAIL, current, stations, output]
+          }
+          VTime branch = get(instruction, 3)
+          if get(condition_state, 0) {
+            branch = get(instruction, 2)
+          }
+          set(current, 2, vm.env_begin_scope(get(current, 2)))
+          add(frames, [branch, 0, true, "BLOCK"])
+          set(current, 7, frames)
+          handled = true
+        }
+
+        if ir.opcode(instruction) == ir.OP_MATCH {
+          VTime match_state = vm.thread_match_branch(instruction, get(current, 2), output, functions)
+          set(current, 2, get(match_state, 1))
+          output = get(match_state, 2)
+          if get(match_state, 0) != vm.FLOW_OK {
+            return [get(match_state, 0), current, stations, output]
+          }
+          set(current, 2, vm.env_begin_scope(get(current, 2)))
+          add(frames, [get(match_state, 3), 0, true, "BLOCK"])
+          set(current, 7, frames)
+          handled = true
+        }
+
+        if ir.opcode(instruction) == ir.OP_WHILE {
+          VTime limit_state = vm.eval_expr(get(instruction, 2), get(current, 2), output, functions)
+          set(current, 2, get(limit_state, 1))
+          output = get(limit_state, 2)
+          if vm.expr_is_ok(limit_state) != true {
+            return [get(limit_state, 4), current, stations, output]
+          }
+          if vm.kind_is_public(get(limit_state, 3)) != true {
+            add(output, "secret-dependent control flow denied")
+            return [vm.FLOW_FAIL, current, stations, output]
+          }
+          if verifier.is_int(get(limit_state, 0)) != true {
+            add(output, "while limit must evaluate to Int")
+            return [vm.FLOW_FAIL, current, stations, output]
+          }
+          if get(limit_state, 0) < -1 {
+            add(output, join(["invalid loop limit `", str(get(limit_state, 0)), "`"], ""))
+            return [vm.FLOW_FAIL, current, stations, output]
+          }
+          add(frames, [get(instruction, 1), get(limit_state, 0), get(instruction, 3), get(instruction, 4), get(instruction, 5), 0, "WHILE", "RUN"])
+          set(current, 7, frames)
+          handled = true
+        }
+
+        if ir.opcode(instruction) == ir.OP_PICK {
+          VTime items_state = vm.eval_expr(get(instruction, 1), get(current, 2), output, functions)
+          set(current, 2, get(items_state, 1))
+          output = get(items_state, 2)
+          if vm.expr_is_ok(items_state) != true {
+            return [get(items_state, 4), current, stations, output]
+          }
+          if vm.kind_is_public(get(items_state, 3)) != true {
+            add(output, "secret-dependent control flow denied")
+            return [vm.FLOW_FAIL, current, stations, output]
+          }
+          add(frames, [get(items_state, 0), get(instruction, 2), get(instruction, 3), 0, "PICK", "RUN"])
+          set(current, 7, frames)
+          handled = true
+        }
+
+        if handled != true {
+          VTime state = vm.exec_instruction(instruction, get(current, 2), output, functions)
+          set(current, 2, get(state, 1))
+          output = get(state, 2)
+          if (get(state, 0) == vm.FLOW_BREAK) or (get(state, 0) == vm.FLOW_CONTINUE) {
+            VTime target_index = NONE
+            VTime search_index = len(frames) - 1
+            while (search_index >= 0) (-1) {
+              VTime candidate = get(frames, search_index)
+              VTime candidate_is_loop = false
+              if (len(candidate) > 6) and (get(candidate, 6) == "WHILE") {
+                candidate_is_loop = true
+              }
+              if (len(candidate) > 4) and (get(candidate, 4) == "PICK") {
+                candidate_is_loop = true
+              }
+              if candidate_is_loop {
+                target_index = search_index
+                search_index = -1
+              } else {
+                search_index -= 1
+              }
+            }
+            if target_index == NONE {
+              return [get(state, 0), current, stations, output]
+            }
+            VTime unwound = vm.thread_unwind(get(current, 2), frames, target_index)
+            set(current, 2, get(unwound, 0))
+            frames = get(unwound, 1)
+            VTime target = get(frames, target_index)
+            if get(state, 0) == vm.FLOW_BREAK {
+              pop(frames)
+            } else {
+              if (len(target) > 6) and (get(target, 6) == "WHILE") {
+                set(target, 5, get(target, 5) + 1)
+              }
+              if (len(target) > 6) and (get(target, 6) == "WHILE") {
+                set(target, 7, "RUN")
+              }
+              if (len(target) > 4) and (get(target, 4) == "PICK") {
+                set(target, 5, "RUN")
+              }
+              set(frames, target_index, target)
+            }
+          } else {
+            if get(state, 0) == vm.FLOW_GO {
+              return [vm.FLOW_FAIL, current, stations, output]
+            }
+            if get(state, 0) != vm.FLOW_OK {
+              return [get(state, 0), current, stations, output]
+            }
+          }
+          set(current, 4, get(current, 4) + 1)
+        }
+      }
+    }
+  }
+  VTime committed = vm.commit_station(stations, get(current, 3), get(current, 2))
+  if get(committed, 0) != vm.FLOW_OK {
+    return [vm.FLOW_FAIL, current, stations, output]
+  }
+  stations = get(committed, 1)
+  set(current, 5, "done")
+  return [vm.FLOW_OK, current, stations, output]
+}
+
+func anys VTime vm.run_threaded_scheduler(anys VTime loaded, anys VTime inputs, anys VTime arguments) {
+  VTime program = vm.loaded_program(loaded)
+  VTime functions = vm.loaded_functions(loaded)
+  VTime station_state = vm.build_stations(program, functions)
+  if get(station_state, 0) != vm.FLOW_OK {
+    return [get(station_state, 0), get(station_state, 2)]
+  }
+  VTime stations = get(station_state, 1)
+  VTime globals = vm.global_entries(program)
+  VTime output = []
+
+  VTime main_state = vm.thread_initial_env(globals, [[], [], NONE], inputs, arguments, functions)
+  if get(main_state, 0) != vm.FLOW_OK {
+    return [get(main_state, 0), get(main_state, 2)]
+  }
+  VTime main_env = get(main_state, 1)
+  output = get(main_state, 2)
+  if vm.func_has(functions, "std::main") {
+    VTime result = vm.call_func("std::main", [], main_env, output, functions)
+    output = get(result, 2)
+    if get(result, 4) != vm.FLOW_OK {
+      return [get(result, 4), output]
+    }
+  }
+
+  VTime trains = []
+  VTime thread_index = 0
+  VTime threads = vm.thread_entries(program)
+  while (thread_index < len(threads)) (-1) {
+    VTime train_decl = get(threads, thread_index)
+    VTime env_state = vm.thread_initial_env(globals, train_decl, inputs, arguments, functions)
+    if get(env_state, 0) != vm.FLOW_OK {
+      return [get(env_state, 0), get(env_state, 2)]
+    }
+    VTime start = get(train_decl, 2)
+    VTime start_site = vm.find_station(stations, start)
+    if start_site == NONE {
+      return [vm.FLOW_FAIL, ["unknown start station"]]
+    }
+    VTime train_env = vm.attach_station(get(env_state, 1), start_site)
+    add(trains, [get(train_decl, 0), get(train_decl, 3), train_env, start, 0, "ready", NONE, [], NONE])
+    output = get(env_state, 2)
+    thread_index += 1
+  }
+
+  VTime progress = true
+  while (progress) (-1) {
+    progress = false
+    VTime index = 0
+    while (index < len(trains)) (-1) {
+      VTime train = get(trains, index)
+      VTime status = get(train, 5)
+      if (status == "done") or (status == "failed") {
+        index += 1
+        continue
+      }
+      VTime state = NONE
+      if status == "parked" {
+        state = vm.thread_move(train, stations, functions, output)
+      } else {
+        state = vm.thread_run_segment(train, stations, functions, output)
+      }
+      train = get(state, 1)
+      stations = get(state, 2)
+      output = get(state, 3)
+      if get(state, 0) == vm.FLOW_FAIL {
+        set(train, 5, "failed")
+        add(output, "thread body failed")
+      } else if get(state, 0) == vm.FLOW_PARK {
+        # No state changed: leave the scheduler loop when every remaining
+        # train is waiting on an unchanged destination station.
+        progress = false
+      } else {
+        progress = true
+      }
+      set(trains, index, train)
+      index += 1
+    }
+  }
+
+  VTime index = 0
+  while (index < len(trains)) (-1) {
+    VTime status = get(get(trains, index), 5)
+    if status == "parked" {
+      add(output, "thread trains parked")
+      return [vm.FLOW_FAIL, output]
+    }
+    if status == "failed" {
+      return [vm.FLOW_FAIL, output]
+    }
+    index += 1
+  }
+  return [vm.FLOW_OK, output]
+}
+
 func anys VTime vm.run_loaded(anys VTime loaded) {
   return get(vm.run_loaded_report(loaded), 1)
 }
@@ -2411,6 +3209,9 @@ func anys VTime vm.run_loaded_report(anys VTime loaded) {
     return [vm.FLOW_FAIL, []]
   }
 
+  if vm.program_has_threads(vm.loaded_program(loaded)) {
+    return vm.run_threaded_scheduler(loaded, [], [])
+  }
   VTime state = vm.run_ir_state(vm.loaded_program(loaded), vm.new_env(), [], functions)
   return [get(state, 0), get(state, 2)]
 }
@@ -2430,6 +3231,9 @@ func anys VTime vm.run_loaded_with_input_report(anys VTime loaded, anys VTime in
     return [vm.FLOW_FAIL, []]
   }
 
+  if vm.program_has_threads(vm.loaded_program(loaded)) {
+    return vm.run_threaded_scheduler(loaded, inputs, [])
+  }
   VTime state = vm.run_ir_state(vm.loaded_program(loaded), vm.new_env_with_input(inputs), [], functions)
   return [get(state, 0), get(state, 2)]
 }
@@ -2445,6 +3249,9 @@ func anys VTime vm.run_loaded_with_bound_input_report(anys VTime loaded, anys VT
     return [vm.FLOW_FAIL, []]
   }
 
+  if vm.program_has_threads(vm.loaded_program(loaded)) {
+    return vm.run_threaded_scheduler(loaded, inputs, input_arguments)
+  }
   VTime state = vm.run_ir_state(vm.loaded_program(loaded), vm.new_env_with_bound_input(inputs, input_arguments), [], functions)
   return [get(state, 0), get(state, 2)]
 }

@@ -587,7 +587,15 @@ impl Parser<'_> {
             self.skip_newlines();
         }
         self.next();
-        let start = self.expect_ident()?;
+        // Station names are symbols, but accepting a quoted spelling keeps
+        // the declaration readable when it is generated or configured from
+        // text.  The core graph checker still validates the resulting name
+        // against the declared station set, so this does not create a
+        // dynamic or unchecked route.
+        let start = match self.peek() {
+            Some(Token::Str(_)) => self.expect_string()?,
+            _ => self.expect_ident()?,
+        };
         self.expect_statement_end()?;
         self.skip_newlines();
         let mut body = Vec::new();
@@ -2467,10 +2475,18 @@ mod tests {
         assert_eq!(thread.start, "depot");
         assert_eq!(thread.fields.len(), 2);
         assert!(matches!(&thread.body[0], Statement::Go { destination, guard: Some(_) } if destination == "inbox"));
-        assert!(matches!(validate_program(&program), Err(apl_core::CheckError::InvalidOperation(message)) if message.contains("not connected")));
+        assert!(validate_program(&program).is_ok());
 
         let invalid = parse_program("station depot {\n}\nstation inbox {\n}\nthread courier {\n  start depot\n  go inbox\n}").unwrap();
         assert!(matches!(validate_program(&invalid), Err(apl_core::CheckError::InvalidOperation(message)) if message.contains("cannot go")));
+
+        let quoted = parse_program("station depot {\n}\nthread courier {\n  start \"depot\"\n}").unwrap();
+        let Statement::ThreadDecl(thread) = &quoted.statements[1] else { panic!("thread expected") };
+        assert_eq!(thread.start, "depot");
+        assert!(apl_core::validate_station_graph(&quoted.statements).is_ok());
+
+        let unknown_quoted = parse_program("station depot {\n}\nthread courier {\n  start \"missing\"\n}").unwrap();
+        assert!(matches!(apl_core::validate_station_graph(&unknown_quoted.statements), Err(apl_core::CheckError::InvalidOperation(message)) if message.contains("starts at unknown station")));
     }
 
     #[test]

@@ -864,11 +864,16 @@ fn validate_thread_routes(
 #[derive(Default)]
 struct Checker {
     symbols: HashMap<String, Symbol>,
+    /// Station fields are visible to train bodies, but are not ordinary
+    /// globals.  Keep them in a separate table so a top-level program cannot
+    /// accidentally read a station slot outside a train.
+    station_fields: HashMap<String, Symbol>,
     functions: HashMap<String, FunctionSignature>,
     vtime_scopes: Vec<HashMap<String, ProtectionLevel>>,
     vtime_alias_scopes: Vec<HashMap<String, Option<String>>>,
     loop_depth: usize,
     function_depth: usize,
+    thread_depth: usize,
     included_libraries: HashSet<String>,
     excluded_base_symbols: HashSet<String>,
     excluded_standard_libraries: HashMap<String, String>,
@@ -1110,8 +1115,45 @@ impl Checker {
     }
 
     fn check_statements(&mut self, statements: &[Statement]) -> Result<(), CheckError> {
+        // Station declarations may appear after a thread declaration.  Gather
+        // their field symbols before checking any body, while keeping those
+        // symbols out of the normal global namespace.
+        if self.function_depth == 0 && self.thread_depth == 0 {
+            self.collect_station_fields(statements)?;
+        }
         for statement in statements {
             self.check_statement(statement)?;
+        }
+        Ok(())
+    }
+
+    fn collect_station_fields(&mut self, statements: &[Statement]) -> Result<(), CheckError> {
+        for statement in statements {
+            let Statement::StationDecl(station) = statement else { continue };
+            for field in &station.fields {
+                match field.declaration.as_ref() {
+                    Statement::VariableDecl(decl) => {
+                        self.station_fields.insert(
+                            decl.name.clone(),
+                            Symbol::Absolute {
+                                kind: decl.kind,
+                                value_type: decl.value_type,
+                            },
+                        );
+                    }
+                    Statement::ListDecl(decl) => {
+                        let protection = decl
+                            .elements
+                            .iter()
+                            .filter_map(|element| element.protection)
+                            .max()
+                            .unwrap_or(ProtectionLevel::Av);
+                        self.station_fields
+                            .insert(decl.name.clone(), Symbol::List { protection });
+                    }
+                    _ => unreachable!("station graph validation checked field declarations"),
+                }
+            }
         }
         Ok(())
     }
@@ -1163,8 +1205,16 @@ impl Checker {
             Statement::VTimeDecl(decl) => self.check_vtime_decl(decl),
             Statement::FunctionDecl(function) => self.check_function_decl(function),
             Statement::StationDecl(station) => self.check_station_decl(station),
-            Statement::ThreadDecl(_) => Err(CheckError::InvalidOperation("thread execution is not connected to the APL checker yet".to_owned())),
-            Statement::Go { .. } => Err(CheckError::InvalidOperation("go requires a thread body".to_owned())),
+            Statement::ThreadDecl(thread) => self.check_thread_decl(thread),
+            Statement::Go { guard, .. } => {
+                if self.thread_depth == 0 {
+                    return Err(CheckError::InvalidOperation("go requires a thread body".to_owned()));
+                }
+                if let Some(guard) = guard {
+                    self.require_bool(guard)?;
+                }
+                Ok(())
+            }
             Statement::Assignment(assignment) => self.check_assignment(assignment),
             Statement::InfoAssignment(assignment) => self.check_info_assignment(assignment),
             Statement::AddToList { list_name, element } => {
@@ -1315,6 +1365,45 @@ impl Checker {
             }
         }
         Ok(())
+    }
+
+    fn check_thread_decl(&mut self, thread: &ThreadDecl) -> Result<(), CheckError> {
+        if self.function_depth != 0 || self.thread_depth != 0 {
+            return Err(CheckError::InvalidOperation(
+                "thread declaration must be top level".to_owned(),
+            ));
+        }
+
+        // A train owns its private fields and may also observe/write the
+        // fields of the station at which it is currently parked.  The graph
+        // checker validates which station transitions are legal; this scope
+        // makes the body type-check against the complete set of slots without
+        // exposing station fields to ordinary top-level code.
+        let saved_symbols = std::mem::take(&mut self.symbols);
+        // A train body keeps access to the program/library globals that the
+        // host scheduler clones for each train.  Station fields are then
+        // layered on top for the body currently being checked; a private
+        // field cannot silently shadow either one.
+        self.symbols = saved_symbols.clone();
+        self.symbols.extend(self.station_fields.clone());
+
+        let result = (|| {
+            for field in &thread.fields {
+                match field {
+                    Statement::VariableDecl(decl) => self.check_variable_decl(decl)?,
+                    Statement::ListDecl(decl) => self.check_list_decl(decl)?,
+                    _ => unreachable!("station graph validation checked thread field declarations"),
+                }
+            }
+
+            self.thread_depth += 1;
+            let body_result = self.check_statements(&thread.body);
+            self.thread_depth -= 1;
+            body_result
+        })();
+
+        self.symbols = saved_symbols;
+        result
     }
 
     fn check_list_decl(&mut self, decl: &ListDecl) -> Result<(), CheckError> {
@@ -2290,6 +2379,22 @@ impl Checker {
                     arg.protection,
                 ));
             }
+            "encode" => {
+                if args.len() != 2 {
+                    return Err(CheckError::WrongArgumentCount {
+                        name: name.to_owned(), expected: 2, actual: args.len(),
+                    });
+                }
+                let target = self.check_expression(&args[0])?;
+                let value = self.check_expression(&args[1])?;
+                if !matches!(target.value_type, DynamicType::Value(ValueType::Str) | DynamicType::VTime) {
+                    return Err(CheckError::InvalidOperation("encode target requires Str".to_owned()));
+                }
+                return Ok(ExpressionInfo {
+                    value_type: DynamicType::VTime,
+                    protection: target.protection.max(value.protection),
+                });
+            }
             "get" => {
                 if args.len() != 2 && args.len() != 3 {
                     return Err(CheckError::WrongArgumentCount {
@@ -2311,10 +2416,16 @@ impl Checker {
                         "get(list, index) requires List and Int".to_owned(),
                     ));
                 }
-                return Ok(ExpressionInfo {
-                    value_type: DynamicType::VTime,
-                    protection: list.protection.max(index.protection).max(if args.len() == 3 { self.check_expression(&args[2])?.protection } else { ProtectionLevel::Av }),
-                });
+                let fallback_protection = if args.len() == 3 {
+                    self.check_expression(&args[2])?.protection
+                } else {
+                    ProtectionLevel::Av
+                };
+                let protection = match list.value_type {
+                    DynamicType::Value(ValueType::List | ValueType::Dict) => index.protection.max(fallback_protection),
+                    _ => list.protection.max(index.protection).max(fallback_protection),
+                };
+                return Ok(ExpressionInfo { value_type: DynamicType::VTime, protection });
             }
             "del" => {
                 if args.len() != 2 {
@@ -2401,6 +2512,15 @@ impl Checker {
                     ));
                 }
                 return Ok(ExpressionInfo::value(ValueType::Int, value.protection));
+            }
+            "typeof" => {
+                if args.len() != 1 {
+                    return Err(CheckError::WrongArgumentCount {
+                        name: name.to_owned(), expected: 1, actual: args.len(),
+                    });
+                }
+                let value = self.check_expression(&args[0])?;
+                return Ok(ExpressionInfo::value(ValueType::Str, value.protection));
             }
             "contains" => {
                 if args.len() != 2 {
@@ -2629,10 +2749,15 @@ impl Checker {
             )));
         }
 
-        Ok(ExpressionInfo {
-            value_type: DynamicType::VTime,
-            protection: target.protection.max(index.protection),
-        })
+        let protection = match target.value_type {
+            // Lists and dictionaries carry independent labels on their
+            // elements. The runtime checks the selected element's label;
+            // propagating the aggregate container maximum here would reject
+            // every public element merely because another element is secret.
+            DynamicType::Value(ValueType::List | ValueType::Dict) => index.protection,
+            _ => target.protection.max(index.protection),
+        };
+        Ok(ExpressionInfo { value_type: DynamicType::VTime, protection })
     }
 
     fn check_slice(
@@ -3029,9 +3154,11 @@ const STANDARD_EXPORTS: &[&str] = &[
     "str",
     "bytes",
     "json",
+    "encode",
     "split",
     "join",
     "len",
+    "typeof",
     "contains",
     "ord",
     "char",
@@ -3515,8 +3642,10 @@ fn is_reserved_word(name: &str) -> bool {
             | "str"
             | "bytes"
             | "json"
+            | "encode"
             | "split"
             | "len"
+            | "typeof"
             | "contains"
             | "join"
             | "ord"
@@ -4151,10 +4280,10 @@ mod tests {
                 ],
             }),
         ]);
-        assert!(matches!(
-            validate_program(&protected_alias),
-            Err(CheckError::SecretExpressionDenied(_))
-        ));
+        // Element labels are resolved after the indexed lookup.  The checker
+        // must allow the alias expression here so a public element can still
+        // be selected; runtime protection rejects the secret element itself.
+        assert_eq!(validate_program(&protected_alias), Ok(()));
 
         let expression_set = Program::new(vec![Statement::VTimeDecl(VTimeDecl {
             name: "result".to_owned(),
@@ -4470,5 +4599,68 @@ mod tests {
             ])),
             Err(CheckError::OverlappingMatchPattern)
         );
+    }
+
+    #[test]
+    fn checks_thread_body_against_private_and_station_fields() {
+        let station = |name: &str, fields: Vec<StationFieldDecl>, links: Vec<&str>| {
+            Statement::StationDecl(StationDecl {
+                name: name.to_owned(),
+                fields,
+                links: links.into_iter().map(str::to_owned).collect(),
+            })
+        };
+        let inbox = station(
+            "inbox",
+            vec![StationFieldDecl {
+                access: StationAccess::Write,
+                declaration: Box::new(av_decl(
+                    "payload",
+                    ValueType::Int,
+                    Expression::Literal(Value::Int(7)),
+                )),
+            }],
+            vec![],
+        );
+        let depot = station("depot", vec![], vec!["inbox"]);
+        let worker = Statement::ThreadDecl(ThreadDecl {
+            name: "worker".to_owned(),
+            fields: vec![av_decl(
+                "count",
+                ValueType::Int,
+                Expression::Literal(Value::Int(1)),
+            )],
+            start: "depot".to_owned(),
+            body: vec![
+                Statement::Go {
+                    destination: "inbox".to_owned(),
+                    guard: Some(Expression::Binary {
+                        left: Box::new(Expression::Variable("payload".to_owned())),
+                        operator: BinaryOperator::Equal,
+                        right: Box::new(Expression::Literal(Value::Int(7))),
+                    }),
+                },
+                Statement::Assignment(Assignment {
+                    name: "count".to_owned(),
+                    operator: AssignmentOperator::AddAssign,
+                    value: Expression::Variable("payload".to_owned()),
+                }),
+                Statement::Assignment(Assignment {
+                    name: "count".to_owned(),
+                    operator: AssignmentOperator::AddAssign,
+                    value: Expression::Variable("shared".to_owned()),
+                }),
+            ],
+        });
+
+        let shared = av_decl("shared", ValueType::Int, Expression::Literal(Value::Int(2)));
+        assert_eq!(validate_program(&Program::new(vec![shared, depot, inbox, worker])), Ok(()));
+        assert!(matches!(
+            validate_program(&Program::new(vec![Statement::Go {
+                destination: "inbox".to_owned(),
+                guard: None,
+            }])),
+            Err(CheckError::InvalidOperation(message)) if message == "go requires a thread body"
+        ));
     }
 }

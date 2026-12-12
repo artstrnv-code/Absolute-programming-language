@@ -16,6 +16,7 @@ use apl_windows::WindowsHost;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     env,
+    ffi::OsStr,
     fs,
     io::{self, IsTerminal, Read, Write},
     ptr,
@@ -703,6 +704,12 @@ pub struct NativeContext {
     windows: WindowsHost,
 }
 
+const INTERACTIVE_STDIN_ENV: &str = "APL_INTERACTIVE_STDIN";
+
+fn interactive_stdin_requested(value: Option<&OsStr>) -> bool {
+    value.is_some_and(|value| value == "1" || value == "true")
+}
+
 impl NativeContext {
     pub fn new(input: Vec<String>) -> Self {
         Self::new_with_arguments(input, InputArguments::default())
@@ -767,7 +774,8 @@ impl NativeContext {
     fn from_stdin_with_arguments(arguments: Vec<String>) -> io::Result<Self> {
         let arguments = parse_numbered_input_arguments(&arguments)
             .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
-        if io::stdin().is_terminal() {
+        let forced_interactive = interactive_stdin_requested(env::var_os(INTERACTIVE_STDIN_ENV).as_deref());
+        if io::stdin().is_terminal() || forced_interactive {
             let mut context = Self::new_with_arguments(Vec::new(), arguments);
             context.interactive_input = true;
             return Ok(context);
@@ -1169,16 +1177,27 @@ fn eval_index(target: Value, index: Value) -> Value {
     let protection = target.protection.max(index.protection);
     let data = match target.data {
         Data::Dict(dictionary) => {
+            let index_protection = index.effective_protection();
             return dictionary_key(&index).ok().and_then(|key| dictionary.entries.get(&key))
                 .map(|entry| entry.values.get(dictionary.depth).cloned()
                     .unwrap_or_else(|| Value::none(entry.protection))
-                    .with_protection(protection.max(entry.protection)))
+                    .with_protection(index_protection.max(entry.protection)))
                 .unwrap_or_else(|| Value::none(protection));
         }
         Data::List(values) => {
             return resolve_value_index(values.len(), &index)
                 .and_then(|index| values.get(index).cloned())
-                .map(|value| value.with_protection(protection))
+                .map(|value| {
+                    // Public lists cannot contain a secret element without
+                    // their aggregate label being raised, so avoid the
+                    // per-element taint walk on this hot path. Mixed lists
+                    // still use the selected value's effective protection.
+                    if target.protection == Protection::Av && index.protection == Protection::Av {
+                        return value;
+                    }
+                    let selected_protection = value.effective_protection().max(index.effective_protection());
+                    value.with_protection(selected_protection)
+                })
                 .unwrap_or_else(|| Value::none(protection));
         }
         Data::Str(value) => resolve_value_index(value.chars.len(), &index)
@@ -3203,7 +3222,11 @@ pub unsafe extern "C" fn apl_rt_builtin_get_default(context: *mut NativeContext,
             _ => false,
         };
         let value = if present { eval_index(args[0].clone(), args[1].clone()) } else { args[2].clone() };
-        Ok(value.clone().with_protection(protection.max(value.protection)))
+        if present {
+            Ok(value)
+        } else {
+            Ok(value.with_protection(protection))
+        }
     })
 }
 
@@ -3464,6 +3487,29 @@ pub unsafe extern "C" fn apl_rt_builtin_len(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_typeof(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 1, |_, args| {
+        let target = &args[0];
+        let type_name = match &target.data {
+            Data::FromEnd(_) => "Index",
+            Data::Int(_) => "Int",
+            Data::Float(_) => "Float",
+            Data::Bool(_) => "Bool",
+            Data::Str(_) => "Str",
+            Data::Bytes(_) => "Bytes",
+            Data::Json(_) => "Json",
+            Data::List(_) => "List",
+            Data::Dict(_) => "Dict",
+            Data::None => "NONE",
+        };
+        Ok(Value::str(type_name).with_protection(target.effective_protection()))
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn apl_rt_builtin_ord(
     context: *mut NativeContext,
     _targets: *const *const AbiRecord,
@@ -3551,6 +3597,40 @@ conversion_export!(apl_rt_builtin_bool, Bool);
 conversion_export!(apl_rt_builtin_str, Str);
 conversion_export!(apl_rt_builtin_bytes, Bytes);
 conversion_export!(apl_rt_builtin_json, Json);
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_encode(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 2, |_, mut args| {
+        let value = args.pop().expect("encode value argument");
+        let target = native_str(&args[0], "encode target")?;
+        if args[0].effective_protection() != Protection::Av {
+            return Err("encode target must be public".to_owned());
+        }
+        encode_native_value(&target, value)
+    })
+}
+
+fn encode_native_value(target: &str, value: Value) -> Result<Value, String> {
+    let protection = value.effective_protection();
+    match target.to_ascii_lowercase().as_str() {
+        "str" | "utf8" => match value.data {
+            Data::Bytes(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => Ok(Value::str(text).with_protection(protection)),
+                Err(_) => Ok(Value::none(protection)),
+            },
+            _ => Ok(value.convert(ValueType::Str)),
+        },
+        "int" => Ok(value.convert(ValueType::Int)),
+        "float" => Ok(value.convert(ValueType::Float)),
+        "bool" => Ok(value.convert(ValueType::Bool)),
+        "bytes" => Ok(value.convert(ValueType::Bytes)),
+        "json" => Ok(value.convert(ValueType::Json)),
+        _ => Err(format!("encode target must be Int, Float, Bool, Str, Bytes, Json, or utf8; got `{target}`")),
+    }
+}
 
 macro_rules! hash_export {
     ($name:ident, $hash:ident) => {
@@ -4367,6 +4447,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn interactive_stdin_mode_accepts_only_explicit_truthy_values() {
+        assert!(interactive_stdin_requested(Some(OsStr::new("1"))));
+        assert!(interactive_stdin_requested(Some(OsStr::new("true"))));
+        assert!(!interactive_stdin_requested(Some(OsStr::new("0"))));
+        assert!(!interactive_stdin_requested(Some(OsStr::new("TRUE"))));
+        assert!(!interactive_stdin_requested(None));
+    }
+
+    #[test]
     fn interactive_output_flushes_only_new_text() {
         let mut context = NativeContext::new(Vec::new());
         context.interactive_input = true;
@@ -4518,6 +4607,19 @@ mod tests {
     }
 
     #[test]
+    fn mixed_secret_list_index_keeps_selected_element_protection() {
+        let list = Value::list(vec![
+            Value::new(Data::Int(100), Protection::Av),
+            Value::new(Data::Str(Rc::new(RuntimeString::new("secret".to_owned()))), Protection::Asv),
+        ]);
+        let public = eval_index(list.clone(), Value::new(Data::Int(0), Protection::Av));
+        assert!(matches!(public.data, Data::Int(100)));
+        assert_eq!(public.effective_protection(), Protection::Av);
+        let secret = eval_index(list, Value::new(Data::Int(1), Protection::Av));
+        assert_eq!(secret.effective_protection(), Protection::Asv);
+    }
+
+    #[test]
     fn public_int_literal_slot_rejects_secret_or_shadowed_values() {
         let mut context = NativeContext::new(Vec::new());
         let name_record = [0_u64, 1, u64::from(b'x')];
@@ -4661,6 +4763,15 @@ mod tests {
         let valid = Value::str("[1, 2]").convert(ValueType::Json);
         assert!(matches!(invalid.data, Data::None));
         assert!(matches!(valid.data, Data::Json(ref value) if value == "[1, 2]"));
+    }
+
+    #[test]
+    fn encode_decodes_utf8_bytes() {
+        let bytes = Value::new(Data::Bytes(b"APL".to_vec()), Protection::Av);
+        let text = encode_native_value("Str", bytes).unwrap();
+        assert!(matches!(text.data, Data::Str(ref value) if value.as_str() == "APL"));
+        let invalid = encode_native_value("utf8", Value::new(Data::Bytes(vec![0xff]), Protection::Av)).unwrap();
+        assert!(matches!(invalid.data, Data::None));
     }
 
     #[test]
