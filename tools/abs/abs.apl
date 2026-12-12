@@ -284,7 +284,7 @@ AVInt std::main() {
     return 0
   }
   if command == "version" {
-    out "ABS 0.1.0\n"
+    out "ABS 0.2.0-beta.1\n"
     return std::int(abs.finish(abs.invoke(std::join([abs.quote(compiler), " version"], ""))))
   }
   if command == "new" {

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "apl"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "apl_compiler",
  "apl_core",
@@ -15,7 +15,7 @@ dependencies = [
 
 [[package]]
 name = "apl_compiler"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "apl_core",
  "apl_ir",
@@ -26,15 +26,15 @@ dependencies = [
 
 [[package]]
 name = "apl_core"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 
 [[package]]
 name = "apl_crypto"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 
 [[package]]
 name = "apl_ir"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "apl_core",
 ]
@@ -51,25 +51,25 @@ dependencies = [
 
 [[package]]
 name = "apl_parser"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "apl_core",
 ]
 
 [[package]]
 name = "apl_raw_memory"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 
 [[package]]
 name = "apl_router"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "apl_core",
 ]
 
 [[package]]
 name = "apl_runtime"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "apl_core",
  "apl_crypto",
@@ -83,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "apl_studio"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "apl_compiler",
  "apl_core",
@@ -93,11 +93,11 @@ dependencies = [
 
 [[package]]
 name = "apl_threads"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 
 [[package]]
 name = "apl_windows"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 
 [[package]]
 name = "equivalent"

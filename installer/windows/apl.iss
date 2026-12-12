@@ -1,10 +1,10 @@
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.2.0-beta.1"
 #endif
 
 #define AppName "APL"
 #define AppPublisher "Absolute Programming Language"
-#define AppURL "https://github.com/artstrnv-code/Absolute-programming-launge"
+#define AppURL "https://github.com/artstrnv-code/Absolute-programming-language"
 #define RepositoryRoot "..\.."
 
 [Setup]

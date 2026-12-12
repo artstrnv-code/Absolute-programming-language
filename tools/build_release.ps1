@@ -1,7 +1,8 @@
 param(
     [string]$Version,
     [string]$DistDirectory,
-    [string]$CargoTargetDirectory
+    [string]$CargoTargetDirectory,
+    [string]$VendorDirectory
 )
 
 $ErrorActionPreference = "Stop"
@@ -167,10 +168,23 @@ foreach ($crate in $hostRuntimeCrates) {
     Set-Content -LiteralPath (Join-Path $destination "Cargo.toml") -Value ($manifest + "`n[workspace]`n") -Encoding ascii
     Copy-Item -Path (Join-Path $source "src\*") -Destination (Join-Path $destination "src") -Recurse -Force
 }
-$vendorOutput = Join-Path $nativeRuntimeOutput "vendor"
-cargo vendor --locked --offline --manifest-path $runtimeManifest $vendorOutput | Out-Null
+cargo update --workspace --offline --manifest-path $runtimeManifest | Out-Null
 if ($LASTEXITCODE -ne 0) {
-    throw "Cargo failed to vendor the locked portable native runtime dependencies offline."
+    throw "Cargo failed to update the portable native runtime lockfile."
+}
+$vendorOutput = Join-Path $nativeRuntimeOutput "vendor"
+if (-not [string]::IsNullOrWhiteSpace($VendorDirectory)) {
+    $vendorSource = [System.IO.Path]::GetFullPath($VendorDirectory)
+    if (-not (Test-Path -LiteralPath $vendorSource -PathType Container)) {
+        throw "Vendor source directory was not found: $vendorSource"
+    }
+    New-Item -ItemType Directory -Path $vendorOutput -Force | Out-Null
+    Copy-Item -Path (Join-Path $vendorSource "*") -Destination $vendorOutput -Recurse -Force
+} else {
+    cargo vendor --locked --offline --manifest-path $runtimeManifest $vendorOutput | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Cargo failed to vendor the locked portable native runtime dependencies offline."
+    }
 }
 
 $absPackage = Join-Path $root "build\abs-release"
@@ -184,8 +198,11 @@ Copy-Item -LiteralPath (Join-Path $root "tools\abs\abs.cmd") -Destination (Join-
 
 Get-ChildItem -LiteralPath (Join-Path $root "examples") -Filter "*.apl" -File |
     Copy-Item -Destination $exampleOutput
-Get-ChildItem -LiteralPath (Join-Path $root "docs") -Filter "*.md" -File |
-    Copy-Item -Destination $documentationOutput
+Copy-Item -LiteralPath (Join-Path $root "examples\platformer.png") -Destination $exampleOutput
+New-Item -ItemType Directory -Path (Join-Path $stage "tests\manual") -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $root "tests\manual\studio-rich-editor.png") `
+    -Destination (Join-Path $stage "tests\manual")
+Copy-Item -Path (Join-Path $root "docs\*") -Destination $documentationOutput -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $root "README.md") -Destination $stage
 Copy-Item -LiteralPath (Join-Path $root "LICENSE") -Destination $stage
 
