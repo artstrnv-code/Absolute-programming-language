@@ -2718,6 +2718,11 @@ func anys VTime vm.thread_guard_state(anys VTime train, anys VTime stations, any
   if vm.expr_is_ok(guard_state) != true {
     return vm.state_from_expr(guard_state)
   }
+  if vm.kind_is_public(get(guard_state, 3)) != true {
+    output = get(guard_state, 2)
+    add(output, "secret-dependent control flow denied")
+    return [vm.FLOW_FAIL, get(guard_state, 1), output, destination]
+  }
   if get(guard_state, 0) != true {
     return [vm.FLOW_PARK, env, get(guard_state, 2), destination]
   }
@@ -2750,7 +2755,12 @@ func anys VTime vm.thread_move(anys VTime train, anys VTime stations, anys VTime
   }
   if get(guard_state, 0) == vm.FLOW_PARK {
     VTime parked = train[:]
-    set(parked, 2, vm.detach_station(get(parked, 2), origin_station))
+    VTime parked_env = vm.detach_station(get(parked, 2), origin_station)
+    # Guard evaluation temporarily attaches the destination station.  A
+    # parked train owns no station view; discard that transient attachment
+    # before retaining its continuation.
+    parked_env = vm.detach_station(parked_env, destination_station)
+    set(parked, 2, parked_env)
     set(parked, 5, "parked")
     set(parked, 6, destination)
     return [vm.FLOW_PARK, parked, stations, get(guard_state, 2)]

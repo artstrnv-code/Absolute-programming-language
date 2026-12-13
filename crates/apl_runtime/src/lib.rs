@@ -1663,8 +1663,12 @@ fn train_body_has_protected_control(body: &[Statement], protected: &BTreeSet<&st
         }
         Statement::Pick(pick) => train_guard_reads_any(&pick.value, protected)
             || train_body_has_protected_control(&pick.body, protected),
-        Statement::Go { guard, .. } => guard.as_ref().is_some_and(|guard|
-            train_guard_reads_any(guard, protected)),
+        // `go when` has its own station-aware validation below.  Leaving it
+        // out of the generic control-flow scan preserves the precise
+        // ASV/SASV diagnostic and, importantly, checks nested moves against
+        // the destination station's fields rather than treating them as an
+        // ordinary local branch.
+        Statement::Go { .. } => false,
         _ => false,
     })
 }
