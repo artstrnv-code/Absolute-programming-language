@@ -2608,7 +2608,10 @@ func anys VTime vm.detach_station(anys VTime env, anys VTime site) {
 
 func anys VTime vm.attach_station(anys VTime env, anys VTime site) {
   pick(vm.env_bindings(get(site, 3))): binding {
-    env = vm.env_put_meta(env, get(binding, 0), get(binding, 1), get(binding, 2), get(binding, 3))
+    # Station ownership is outside a train's lexical block scopes.  Binding
+    # the field at depth zero keeps it alive when a `go` resumes inside an
+    # if/while/pick frame and that frame later closes its local scope.
+    env = vm.env_bind(env, get(binding, 0), get(binding, 1), get(binding, 2), get(binding, 3), get(binding, 4), 0)
   }
   return env
 }
@@ -2905,6 +2908,7 @@ func anys VTime vm.thread_run_segment(anys VTime train, anys VTime stations, any
         } else {
           set(frame, 7, next_phase)
           set(frames, frame_index, frame)
+          set(current, 2, vm.env_begin_scope(get(current, 2)))
           add(frames, [selected, 0, true, "BLOCK"])
         }
       } else if phase == "BODY" {

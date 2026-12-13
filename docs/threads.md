@@ -172,10 +172,10 @@ trains even when another train fails or remains parked. `apl run`, `apl run-ir`,
 and generated executables print that output before reporting failures and
 parked trains, then exit with a failure status. The compatibility
 `run_thread_program_with_arguments` API still returns an error in these cases.
-The APL-owned VM now executes linear train bodies, initializes persistent
-station fields, performs guarded moves, and retries parked trains after a
-station update. Bodies that suspend from inside a compound block still need
-stackless continuation lowering. Native assembly compilation still rejects
+The APL-owned VM initializes persistent station fields, executes train bodies,
+and retains stackless continuation frames when `go` suspends inside nested
+`if`, `while`, `match`, or `pick` blocks. It performs guarded moves and retries
+parked trains after a station update. Native assembly compilation still rejects
 thread bodies; `apl build`/`compile-auto` use the portable IR host-runtime
 backend for native executables until the scheduler is lowered into APL-owned
 native IR.

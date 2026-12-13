@@ -9600,6 +9600,74 @@ out "bad-break"
     }
 
     #[test]
+    fn source_runtime_vm_resumes_nested_while_after_guarded_move() {
+        let output = run_source_with_prelude(
+            r#"
+            AVStr source = "station depot { \n  links inbox \n} \nstation inbox { \n  write AVBool ready = true \n  write AVInt value = 42 \n} \nthread consumer { \n  AVInt count = 0 \n  start depot \n  while (count < 1) (2) { \n    go inbox when ready == true \n    count += 1 \n  } \n  out value \n}"
+            VTime linked = bootstrap.linked_artifact_report(source)
+            VTime loaded = bootstrap.load_linked_artifact_report(get(linked, 1))
+            VTime result = bootstrap.run_loaded_image_report(get(loaded, 1))
+            out get(result, 0)
+            out get(get(result, 1), 0)
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(output, "OK42");
+    }
+
+    #[test]
+    fn source_runtime_vm_resumes_nested_match_after_guarded_move() {
+        let output = run_source_with_prelude(
+            r#"
+            AVStr source = "station depot { \n  links inbox \n} \nstation inbox { \n  write AVBool ready = true \n  write AVInt value = 42 \n} \nthread consumer { \n  start depot \n  match 2 { \n    case 2 { \n      go inbox when ready == true \n      out value \n    } \n    case default { \n      out 0 \n    } \n  } \n}"
+            VTime linked = bootstrap.linked_artifact_report(source)
+            VTime loaded = bootstrap.load_linked_artifact_report(get(linked, 1))
+            VTime result = bootstrap.run_loaded_image_report(get(loaded, 1))
+            out get(result, 0)
+            out get(get(result, 1), 0)
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(output, "OK42");
+    }
+
+    #[test]
+    fn source_runtime_vm_resumes_nested_pick_after_guarded_move() {
+        let output = run_source_with_prelude(
+            r#"
+            AVStr source = "station depot { \n  links inbox \n} \nstation inbox { \n  write AVBool ready = true \n  write AVInt value = 42 \n} \nthread consumer { \n  start depot \n  pick ([1, 2]): item { \n    if item == 2 { \n      go inbox when ready == true \n      out value \n    } \n  } \n}"
+            VTime linked = bootstrap.linked_artifact_report(source)
+            VTime loaded = bootstrap.load_linked_artifact_report(get(linked, 1))
+            VTime result = bootstrap.run_loaded_image_report(get(loaded, 1))
+            out get(result, 0)
+            out get(get(result, 1), 0)
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(output, "OK42");
+    }
+
+    #[test]
+    fn source_runtime_vm_preserves_loop_control_around_nested_move() {
+        let output = run_source_with_prelude(
+            r#"
+            AVStr source = "station depot { \n  links inbox \n} \nstation inbox { \n  write AVBool ready = true \n  write AVInt value = 42 \n} \nthread consumer { \n  AVInt count = 0 \n  start depot \n  while (count < 2) (-1) { \n    if count == 0 { \n      go inbox when ready == true \n    } \n    count += 1 \n    if count == 1 { \n      continue \n    } \n    break \n  } \n  out value \n}"
+            VTime linked = bootstrap.linked_artifact_report(source)
+            VTime loaded = bootstrap.load_linked_artifact_report(get(linked, 1))
+            VTime result = bootstrap.run_loaded_image_report(get(loaded, 1))
+            out get(result, 0)
+            out get(get(result, 1), 0)
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(output, "OK42");
+    }
+
+    #[test]
     fn source_runtime_uses_apl_vm_prelude() {
         let output = run_source_with_prelude(
             r#"

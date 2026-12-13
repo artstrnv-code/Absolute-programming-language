@@ -58,9 +58,10 @@ Updated: 2026-11-28.
   Rust checker now type-checks private and station fields inside train bodies;
   `apl build`/`compile-auto` preserve and execute those bodies through the
   portable IR host-runtime backend. The APL-owned VM now also initializes
-  stations, executes linear train bodies, performs guarded moves, and parks
-  trains until a later station update. Compound-block continuations and
-  native assembly lowering remain the next backend stage.
+  stations, executes train bodies with stackless continuations through nested
+  `if`/`while`/`match`/`pick` blocks, performs guarded moves, and parks trains
+  until a later station update. Native assembly lowering remains a separate
+  backend stage.
 - Initial Windows system module through `include >> windows`: opaque DLL
   identities, capability-registered exports, typed Win64 integer/pointer calls
   with up to sixteen arguments, automatic revocation on `FreeLibrary`, UTF-16
