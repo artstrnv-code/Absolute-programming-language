@@ -1,6 +1,6 @@
 # Implementation Status
 
-Updated: 2026-11-28.
+Updated: 2026-12-13.
 
 ## Implemented
 
@@ -51,7 +51,7 @@ Updated: 2026-11-28.
   owned and borrowed records, bounded byte access, source-aware `where`,
   executable ABI registration and `call`, two-phase `mark/free`, and
   `@marked`/`@collector`/`@flee` scopes in portable and native execution.
-- Host-backed `threads`: M:N virtual trains, exclusive state-owning stations,
+- Host-backed and APL-owned `threads`: M:N virtual trains, exclusive state-owning stations,
   checked directed routes, FIFO guarded admission, private train baggage,
   `join`/`cancel`/`recover`, and snapshot or ownership transfer. The explicit
   `threads` contract module is included in portable release packaging. The
@@ -121,10 +121,9 @@ Updated: 2026-11-28.
   corpus manifest.
 - Studio debugging currently executes the checked host runtime representation;
   named external `.aplmod` modules do not yet carry source maps for stepping.
-- The implicit-flow policy is not yet fixed: conditions and loop predicates may
-  currently depend on ASV/SASV values even when their bodies have observable
-  public effects. The checker must not choose rejection or program-counter
-  tainting until that language contract is agreed.
+- The general implicit-flow policy for ordinary `if` and `while` predicates is
+  still being finalized. Thread `when` guards already have the stricter
+  public-control contract and reject ASV/SASV dependencies.
 - The Windows implementation is split between `windows` (typed DLL imports,
   constants, and capability operations) and `winABS` (APL wrappers and editable
   `WindowConfig`/`ControlConfig` classes). It includes generic child creation,
@@ -147,13 +146,12 @@ Updated: 2026-11-28.
 
 ## Open Regressions
 
-The compiler/runtime unit suites currently have 22 reproducible
-diagnostic-contract failures: two compiler tests and twenty runtime tests
-expect `semantic error at line:column`, while the portable checker currently
-reports only the semantic message. The failures cover `exclude` and other
-checker diagnostics but share the same missing-position symptom. Functional
-core, parser, IR, native-runtime, raw-memory, crypto, and Windows unit suites
-remain green. The minimized source
+The compiler/runtime unit suites still have a reproducible group of
+diagnostic-contract failures: some tests expect `semantic error at
+line:column`, while the portable checker currently reports only the semantic
+message. The failures cover `exclude` and other checker diagnostics but share
+the same missing-position symptom. Functional core, parser, IR, native-runtime,
+raw-memory, crypto, Windows, and thread-focused suites remain green. The minimized source
 `tests/regressions/open/p1_missing_semantic_position.apl` reproduces the shared
 symptom.
 
@@ -165,9 +163,9 @@ implicit-flow security.
 
 - Construction syntax and optional future struct output facilities.
 - Standard library package installation, version solving, and lockfiles.
-- Filesystem, path, system, wall-clock time, text, formatting, containers,
-  networking, foreign, build, threads, Linux, and the remaining Windows layer;
-  expansion of the existing math, console, random, timer, and datetime modules.
+- Path, system, wall-clock time, text, formatting, containers, networking,
+  foreign, build, Linux, and the remaining Windows layer; expansion of the
+  existing math, console, random, timer, and datetime modules.
 - Native object emission, platform linking, packaging, and freestanding/OS
   profiles.
 

@@ -6,8 +6,11 @@ preserved in `docs/history/APL_CONTEXT-bootstrap-2026-10-25.md`.
 
 ## Current Phase
 
-APL is in the Windows system-library phase after stabilization of classes,
-copied structures, and raw memory. The active API is now split into explicit
+APL has completed the current host-backed threads milestone after stabilization
+of classes, copied structures, raw memory, and the Windows foundation. The
+next phase is the native toolchain: typed lowering, COFF/PE linking through
+`lld-link`/`link.exe`, and a measured reduction of the Rust build/runtime
+bridge. The active Windows API remains split into explicit
 `DLLfunc` imports in `libraries/windows.apl` and APL conveniences in
 `libraries/winABS.apl`. It covers a bootstrap STATIC window, UTF-16 buffers,
 common child controls, text access with password masking checks, custom window
@@ -18,6 +21,13 @@ are now exposed through `winABS`, along with RichEdit selection/line queries,
 scroll control, event masks, Unicode search, undo/redo, and character formatting
 for editor work. Direct synchronous reentry into arbitrary APL callbacks
 remains unfinished.
+
+The thread contract is now implemented for both the Rust M:N host runtime and
+the APL-owned portable VM. Stations have exclusive ownership, guarded moves,
+parked continuations, private train baggage, explicit transfer operations, and
+spawn/join/cancel/recover controls. Native assembly lowering of train bodies is
+intentionally a later backend stage; `apl build` uses the portable IR
+host-runtime backend for these programs.
 
 The APL layer now creates `RICHEDIT50W` and supports standard selection,
 replacement, undo/redo, clipboard messages, color/background/bold/italic/

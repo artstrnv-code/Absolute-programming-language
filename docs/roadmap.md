@@ -56,10 +56,12 @@ security design task, not current APL syntax or a compiler guarantee.
 5. Improve the speed of compiled programs first. `abs build` now uses a release
    runtime; continue with typed native operations and measured inner-loop
    improvements. Keep compilation speed a separate metric.
-6. Then broaden the usable baseline with useful threads and networking,
-   reliable diagnostics, common library gaps, and project tooling. Build each
-   against the smallest needed host primitives; full Windows or Linux API
-   coverage is not a prerequisite.
+6. Then broaden the usable baseline with networking, reliable diagnostics,
+   common library gaps, and project tooling. The threads contract and its
+   current host/portable implementations are complete; future work is limited
+   to backend ports and native lowering. Build each addition against the
+   smallest needed host primitives; full Windows or Linux API coverage is not
+   a prerequisite.
 7. Add a minimal tested Linux compilation path and system layer. Explore a
    focused database library and `automod` after the shared interfaces they
    require are stable; neither needs to become a core-language feature.
@@ -120,15 +122,14 @@ compiled implementation for the operations that can be supported there. The
 exact shared and backend-specific operations are still to be designed; VM-only
 operations must be identified explicitly when compiling a program.
 
-The first host implementation of the lightweight `threads` package is now
-usable on the Rust runtime: M:N virtual trains, exclusive state-owning
-stations, a statically checked directed movement graph, FIFO admission,
-guarded entry, private initialized thread state, `join`/`cancel`/`recover`,
-and explicit snapshot or ownership transfer are covered by executable
-examples. The intrinsic API is shipped through the explicit `threads`
-contract module; a second platform does not gate this first useful
-implementation. Remaining work is the final language contract and ports to
-later backends. The full contract is recorded in `docs/threads.md`.
+The lightweight `threads` package is complete for the current host and
+portable backends: M:N virtual trains, exclusive state-owning stations, a
+statically checked directed movement graph, FIFO admission, guarded entry,
+private initialized thread state, `join`/`cancel`/`recover`, and explicit
+snapshot or ownership transfer are covered by executable examples. The
+intrinsic API is shipped through the explicit `threads` contract module. The
+remaining thread work is native lowering and later platform ports, not a new
+language contract. The full contract is recorded in `docs/threads.md`.
 
 ## Data And Object Facilities
 
