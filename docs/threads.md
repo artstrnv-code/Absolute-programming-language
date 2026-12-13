@@ -494,13 +494,46 @@ slot into a free station. An admitted APL train can move a slot into its own
 station with `threads::recover`; a depot/error-station policy remains to be
 specified.
 
+## Locked Execution Contract
+
+The following rules are now part of the thread model, rather than provisional
+implementation behaviour:
+
+- A station has one exclusive occupant. A train releases its current station
+  before it waits for another station, so it never holds one station while
+  acquiring the next one.
+- A parked train keeps its continuation and private baggage, but occupies
+  neither a native worker nor its destination station. A false guard therefore
+  cannot block a later eligible train.
+- A `when` guard is evaluated only from the requesting train's private baggage
+  and the destination station's fields. It cannot read the station being left,
+  a third station, or an external mutable capture.
+- Admission and data transfer are atomic from the program's point of view. A
+  failed guard, route check, type/secrecy check, or occupied destination leaves
+  the involved slots unchanged.
+- Station state belongs to the station; private fields and baggage belong to
+  exactly one train instance. Implicit aliases, shared mutable references, and
+  station-owned views escaping across a move are forbidden.
+- `put` never overwrites an occupied destination. An empty list (`[]`) is still
+  an occupied value; only an explicit clear/take operation makes a slot empty.
+- Each train instance is independent, including its initial private lists and
+  dictionaries. A native worker may execute at most one instance at a time;
+  changing workers does not copy or duplicate logical state.
+- The Rust host uses an M:N worker pool for concurrent admitted trains. The
+  APL-owned portable VM is cooperative and sequential, but must preserve the
+  same station, guard, ownership, and continuation semantics.
+
+These are semantic invariants for both execution backends and for future
+native lowering. Optimisations may change scheduling or representation, but
+must not weaken them.
+
 ## Unsettled Interface Decisions
 
-The final forms for station work and `copy`/`take`/`put`/`snapshot` are still
-open. The joined-train result is exposed through `threads::status(id)`; a
-depot/error-station recovery policy remains open as described above. Arbitration and starvation policy between
-unrelated incoming edges also remains to be specified. The exact list handoff
-representation and any future class/pointer transfer contract remain
+The final surface syntax for station work and `copy`/`take`/`put`/`snapshot`
+is still open. The joined-train result is currently exposed through
+`threads::status(id)`. A depot/error-station recovery policy, arbitration and
+starvation policy between unrelated incoming edges, the exact list handoff
+representation, and future class/pointer transfer contracts remain
 implementation work.
 
 ## Safety Boundary
