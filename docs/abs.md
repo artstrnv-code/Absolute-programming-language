@@ -49,8 +49,10 @@ abs build .\examples\hello.apl
 The CLI respects these standard Cargo variables. Without them, package-local
 target directories remain the default for compatibility and portability.
 
-The `appimage` name is reserved, but returns an unavailable-backend error until
-the Linux native target exists. Current Windows native builds still invoke
-the Rust/Cargo linker through `apl.exe`, so building and running require a
-local Rust toolchain. Project creation and checks do not need Cargo, except
-that library checks use the APL library builder.
+The `appimage` name is reserved, but still returns an unavailable-backend error
+until the AppImage packaging backend is implemented. The Linux ELF target now
+exists, but the current ABS package helper still uses Windows process/UI
+operations and is not yet the Linux project command. Native builds invoke the
+Rust/Cargo linker through `apl.exe`, so building and running require a local
+Rust toolchain. Project creation and checks do not need Cargo, except that
+library checks use the APL library builder.
