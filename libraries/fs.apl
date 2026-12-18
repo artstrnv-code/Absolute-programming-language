@@ -25,6 +25,14 @@ func anys Bool fs.exists(AVStr path) {
   return std::fs_exists(path)
 }
 
+func anys Bool fs.mkdir(AVStr path) {
+  return std::fs_mkdir(path)
+}
+
+func anys Bool fs.copy(AVStr source, AVStr target) {
+  return std::fs_copy(source, target)
+}
+
 func anys Bool fs.remove(AVStr path) {
   return std::fs_remove(path)
 }

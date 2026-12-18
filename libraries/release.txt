@@ -1,4 +1,4 @@
-# Standard modules shipped with the portable Windows package.
+# Standard modules shipped with the portable Windows and Linux packages.
 # Keep experimental APL sources outside this list until build-lib passes.
 bitops
 classes
@@ -6,6 +6,7 @@ console
 crypto
 datetime
 fs
+process
 math
 net
 httpA

@@ -1,28 +1,23 @@
 include >> fs
-include >> winABS
+include >> process
 
 func AVStr abs.quote(AVStr value) {
   return std::join(["\"", value, "\""], "")
 }
 
+func anys VTime abs.optional_argument(anys VTime value) {
+  if value == "__ABS_EMPTY__" {
+    return ""
+  }
+  return value
+}
+
 func AVBool abs.mkdir(AVStr path) {
-  if fs::exists(path) {
-    return true
-  }
-  VTime wide = winABS::wide_ptr(path)
-  if wide == NONE {
-    return false
-  }
-  return kernel32::CreateDirectoryW(wide, 0)
+  return fs::mkdir(path)
 }
 
 func AVBool abs.copy(AVStr source, AVStr target) {
-  VTime from = winABS::wide_ptr(source)
-  VTime to = winABS::wide_ptr(target)
-  if (from == NONE) or (to == NONE) {
-    return false
-  }
-  return kernel32::CopyFileW(from, to, false)
+  return fs::copy(source, target)
 }
 
 func AVBool abs.valid_name(AVStr name) {
@@ -86,22 +81,13 @@ func AVStr abs.stem(AVStr path) {
   return dotted[0]
 }
 
-func AVInt abs.invoke(AVStr line) {
-  ProcessHandle child = ProcessHandle()
-  if child.start("", line) != true {
+func AVInt abs.invoke(AVStr program, List arguments) {
+  VTime result = proc::run(program, arguments, "", "")
+  if (result == NONE) or (std::len(result) < 1) {
     out "ABS: could not start process\n"
     return 1
   }
-  if child.wait(4294967295) != windows::WAIT_OBJECT_0 {
-    child.close()
-    return 1
-  }
-  VTime code = child.exit_code()
-  child.close()
-  if code == NONE {
-    return 1
-  }
-  return std::int(code)
+  return std::int(result[0])
 }
 
 # Native APL currently treats a plain std::main return as success. ERR carries
@@ -201,7 +187,7 @@ func AVInt abs.build(AVStr compiler, AVStr path, AVStr kind, AVBool release) {
   }
   if kind == "library" {
     VTime library_target = std::join(["dist/", name, ".aplmod"], "")
-    AVInt library_status = abs.invoke(std::join([abs.quote(compiler), " build-lib ", abs.quote(path), " ", abs.quote(library_target)], ""))
+    AVInt library_status = abs.invoke(compiler, ["build-lib", path, library_target])
     if library_status != 0 {
       return library_status
     }
@@ -230,14 +216,22 @@ func AVInt abs.build(AVStr compiler, AVStr path, AVStr kind, AVBool release) {
       return 1
     }
   }
-  VTime compile_command = " compile-auto "
+  VTime compile_command = "compile-auto"
   VTime profile = "debug"
   if release {
-    compile_command = " compile-auto-release "
+    compile_command = "compile-auto-release"
     profile = "release"
   }
-  VTime native_built = std::join([work, "/target/", profile, "/", abs.stem(path), "_compiled_native.exe"], "")
-  VTime host_built = std::join([work, "/target/", profile, "/", abs.stem(path), "_compiled.exe"], "")
+  VTime suffix = ".exe"
+  if std::windows_available() != true {
+    suffix = ""
+  }
+  VTime target_prefix = "target/"
+  if std::windows_available() != true {
+    target_prefix = "target/x86_64-unknown-linux-gnu/"
+  }
+  VTime native_built = std::join([work, "/", target_prefix, profile, "/", abs.stem(path), "_compiled_native", suffix], "")
+  VTime host_built = std::join([work, "/", target_prefix, profile, "/", abs.stem(path), "_compiled", suffix], "")
   if fs::exists(native_built) {
     if fs::remove(native_built) != true {
       out "ABS: could not clear old native executable\n"
@@ -250,7 +244,8 @@ func AVInt abs.build(AVStr compiler, AVStr path, AVStr kind, AVBool release) {
       return 1
     }
   }
-  AVInt native_status = abs.invoke(std::join([abs.quote(compiler), compile_command, abs.quote(path), " ", abs.quote(work)], ""))
+  VTime compile_args = [compile_command, path, work]
+  AVInt native_status = abs.invoke(compiler, compile_args)
   if native_status != 0 {
     return native_status
   }
@@ -258,9 +253,9 @@ func AVInt abs.build(AVStr compiler, AVStr path, AVStr kind, AVBool release) {
   if fs::exists(host_built) {
     built = host_built
   }
-  VTime exe_target = std::join(["dist/", name, ".exe"], "")
+  VTime exe_target = std::join(["dist/", name, suffix], "")
   if release != true {
-    exe_target = std::join(["build/", name, "-run.exe"], "")
+    exe_target = std::join(["build/", name, "-run", suffix], "")
   }
   if abs.copy(built, exe_target) != true {
     out "ABS: could not copy compiled executable\n"
@@ -271,9 +266,9 @@ func AVInt abs.build(AVStr compiler, AVStr path, AVStr kind, AVBool release) {
 
 AVInt std::main() {
   VTime command = input
-  VTime first = input
-  VTime second = input
-  VTime third = input
+  VTime first = abs.optional_argument(input)
+  VTime second = abs.optional_argument(input)
+  VTime third = abs.optional_argument(input)
   VTime compiler = input
   if command == "hello" {
     out "world\n"
@@ -285,7 +280,7 @@ AVInt std::main() {
   }
   if command == "version" {
     out "ABS 0.2.0-beta.1\n"
-    return std::int(abs.finish(abs.invoke(std::join([abs.quote(compiler), " version"], ""))))
+    return std::int(abs.finish(abs.invoke(compiler, ["version"])))
   }
   if command == "new" {
     return std::int(abs.finish(abs.new_project(first)))
@@ -310,7 +305,11 @@ AVInt std::main() {
     if name == "" {
       name = abs.stem(run_path)
     }
-    return std::int(abs.finish(abs.invoke(abs.quote(std::join(["build/", name, "-run.exe"], "")))))
+    VTime suffix = ".exe"
+    if std::windows_available() != true {
+      suffix = ""
+    }
+    return std::int(abs.finish(abs.invoke(std::join(["build/", name, "-run", suffix], ""), [])))
   }
   if (command == "check") or (command == "build") {
     VTime path = first
@@ -351,14 +350,14 @@ AVInt std::main() {
         return std::int(abs.finish(1))
       }
       VTime temporary = "build/abs-check.aplmod"
-      AVInt result = abs.invoke(std::join([abs.quote(compiler), " build-lib ", abs.quote(path), " ", abs.quote(temporary)], ""))
+      AVInt result = abs.invoke(compiler, ["build-lib", path, temporary])
       if fs::exists(temporary) {
         fs::remove(temporary)
       }
       return std::int(abs.finish(result))
     }
     if kind == "exe" {
-      return std::int(abs.finish(abs.invoke(std::join([abs.quote(compiler), " --check ", abs.quote(path)], ""))))
+      return std::int(abs.finish(abs.invoke(compiler, ["--check", path])))
     }
     out "ABS: unsupported check format\n"
     return std::int(abs.finish(2))

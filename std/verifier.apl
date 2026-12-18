@@ -120,11 +120,35 @@ func anys VTime verifier.builtin_arity(anys VTime name) {
   if name == "now_utc" {
     return 0
   }
-  if (((name == "fs_read") or (name == "fs_read_bytes")) or (name == "fs_exists")) or (name == "fs_remove") {
+  if name == "fs_read" {
     return 1
   }
-  if ((name == "fs_write") or (name == "fs_append")) or (name == "fs_write_bytes") {
+  if name == "fs_read_bytes" {
+    return 1
+  }
+  if name == "fs_exists" {
+    return 1
+  }
+  if name == "fs_remove" {
+    return 1
+  }
+  if name == "fs_mkdir" {
+    return 1
+  }
+  if name == "fs_write" {
     return 2
+  }
+  if name == "fs_append" {
+    return 2
+  }
+  if name == "fs_write_bytes" {
+    return 2
+  }
+  if name == "fs_copy" {
+    return 2
+  }
+  if name == "process_run" {
+    return 4
   }
   if (((name == "net_connect") or (name == "net_tls_connect")) or (name == "net_listen")) or (name == "net_send") {
     return 2

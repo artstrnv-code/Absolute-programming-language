@@ -2692,10 +2692,11 @@ impl Checker {
                 return Ok(ExpressionInfo::value(value_type, ProtectionLevel::Av));
             }
             "fs_read" | "fs_read_bytes" | "fs_write" | "fs_append" | "fs_write_bytes"
-            | "fs_exists" | "fs_remove" => {
+            | "fs_exists" | "fs_remove" | "fs_mkdir" | "fs_copy" => {
                 let expected = match name {
-                    "fs_read" | "fs_read_bytes" | "fs_exists" | "fs_remove" => 1,
+                    "fs_read" | "fs_read_bytes" | "fs_exists" | "fs_remove" | "fs_mkdir" => 1,
                     "fs_write" | "fs_append" | "fs_write_bytes" => 2,
+                    "fs_copy" => 2,
                     _ => unreachable!(),
                 };
                 if args.len() != expected {
@@ -2711,6 +2712,33 @@ impl Checker {
                     _ => ValueType::Bool,
                 };
                 return Ok(ExpressionInfo::value(value_type, ProtectionLevel::Av));
+            }
+            "process_run" => {
+                if args.len() != 4 {
+                    return Err(CheckError::WrongArgumentCount {
+                        name: name.to_owned(),
+                        expected: 4,
+                        actual: args.len(),
+                    });
+                }
+                let expected_types = [ValueType::Str, ValueType::List, ValueType::Str, ValueType::Str];
+                for (index, (argument, expected_type)) in args.iter().zip(expected_types).enumerate() {
+                    let info = self.check_expression(argument)?;
+                    let type_ok = matches!(info.value_type, DynamicType::Value(actual) if actual == expected_type)
+                        || matches!(info.value_type, DynamicType::VTime);
+                    if !type_ok {
+                        return Err(CheckError::InvalidOperation(format!(
+                            "process_run argument {} has an incompatible type",
+                            index + 1
+                        )));
+                    }
+                    if info.protection != ProtectionLevel::Av {
+                        return Err(CheckError::SecretExpressionDenied(
+                            "process_run accepts public arguments only".to_owned(),
+                        ));
+                    }
+                }
+                return Ok(ExpressionInfo::value(ValueType::List, ProtectionLevel::Av));
             }
             "sha1" | "sha256" | "sha512" | "sha3_384" => {
                 if args.len() != 1 {
@@ -3662,6 +3690,9 @@ const STANDARD_EXPORTS: &[&str] = &[
     "fs_write_bytes",
     "fs_exists",
     "fs_remove",
+    "fs_mkdir",
+    "fs_copy",
+    "process_run",
     "net_connect",
     "net_tls_connect",
     "net_listen",

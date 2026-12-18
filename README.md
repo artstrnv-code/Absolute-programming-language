@@ -20,8 +20,9 @@ enough that a task does not force the program into another language.
 
 APL is unfinished. The compiler is bootstrapped, but parts of the native
 toolchain still use Rust. Windows programs and native executables work today.
-Linux system support does not. Some diagnostics are still rough. The language
-will change.
+Linux has a working x86_64 CLI/ELF slice and portable ABS package, while the
+full Linux system layer is still ahead. Some diagnostics are still rough. The
+language will change.
 
 We keep building it because the entire stack is ours. The parser, checker,
 linker, runtime, libraries, native ABI, and development tools can change
@@ -159,8 +160,9 @@ document is intentionally more precise and less friendly than this README.
 - The native backend still represents many values through a dynamic ABI. It is
   not yet the final direct machine-code backend.
 - Linux has an initial x86_64 ELF/native path with console, filesystem, raw
-  memory, TCP, and certificate-verified TLS support. The full Linux system
-  library and native acceptance suite are still future work.
+  memory, TCP, TLS, process, and ABS project-tool support. The full Linux
+  system library, AppImage packaging, and native acceptance suite are still
+  future work.
 - There is no network package registry, version solver, or lockfile.
 - Synchronous callbacks from arbitrary native code into APL functions are not
   implemented.
@@ -174,8 +176,9 @@ small programs under `tests/regressions/open/`.
 
 ## Trying It
 
-The complete user experience currently targets 64-bit Windows. You need a
-current Rust toolchain while the final native linker still uses Cargo.
+The complete Studio experience currently targets 64-bit Windows. The CLI and
+ABS project tool also have a tested x86_64 Linux package. You need a current
+Rust toolchain while the final native linker still uses Cargo.
 
 Build a complete portable package with the CLI, Studio, compiler sources,
 standard libraries, examples, and documentation:

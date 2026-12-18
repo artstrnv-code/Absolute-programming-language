@@ -26,6 +26,7 @@ use std::{
     fs,
     io::{self, IsTerminal, Read, Write},
     net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs},
+    process::{Command, Stdio},
     ptr,
     rc::Rc,
     slice,
@@ -3269,6 +3270,29 @@ pub unsafe extern "C" fn apl_rt_builtin_fs_exists(context: *mut NativeContext, _
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_fs_mkdir(context: *mut NativeContext, _targets: *const *const AbiRecord) -> i32 {
+    builtin(context, 1, |_, args| {
+        if args[0].protection != Protection::Av {
+            return Err("refusing secret filesystem path".to_owned());
+        }
+        let path = native_str(&args[0], "fs::mkdir path")?;
+        Ok(Value::new(Data::Bool(fs::create_dir_all(path).is_ok()), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_fs_copy(context: *mut NativeContext, _targets: *const *const AbiRecord) -> i32 {
+    builtin(context, 2, |_, args| {
+        if args[0].protection != Protection::Av || args[1].protection != Protection::Av {
+            return Err("refusing secret filesystem path".to_owned());
+        }
+        let source = native_str(&args[0], "fs::copy source")?;
+        let target = native_str(&args[1], "fs::copy target")?;
+        Ok(Value::new(Data::Bool(fs::copy(source, target).is_ok()), Protection::Av))
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn apl_rt_builtin_fs_remove(context: *mut NativeContext, _targets: *const *const AbiRecord) -> i32 {
     builtin(context, 1, |_, args| {
         if args[0].protection != Protection::Av {
@@ -3276,6 +3300,54 @@ pub unsafe extern "C" fn apl_rt_builtin_fs_remove(context: *mut NativeContext, _
         }
         let path = native_str(&args[0], "fs::remove path")?;
         Ok(Value::new(Data::Bool(fs::remove_file(path).is_ok()), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_process_run(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 4, |_, args| {
+        for (index, arg) in args.iter().enumerate() {
+            if arg.protection != Protection::Av {
+                return Err(format!("refusing secret process argument {}", index + 1));
+            }
+        }
+        let program = native_str(&args[0], "process::run program")?;
+        let arguments = native_string_list(&args[1], "process::run arguments")?;
+        let input = native_str(&args[2], "process::run input")?;
+        let working_directory = native_str(&args[3], "process::run working_directory")?;
+        let mut command = Command::new(program);
+        command.args(arguments);
+        if !working_directory.is_empty() {
+            command.current_dir(working_directory);
+        }
+        if input.is_empty() {
+            command.stdin(Stdio::null());
+        } else {
+            command.stdin(Stdio::piped());
+        }
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("process::run failed to start process: {error}"))?;
+        if !input.is_empty() {
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin
+                    .write_all(input.as_bytes())
+                    .map_err(|error| format!("process::run failed to write stdin: {error}"))?;
+            }
+        }
+        let output = child
+            .wait_with_output()
+            .map_err(|error| format!("process::run failed to wait for process: {error}"))?;
+        let code = output.status.code().unwrap_or(-1) as i64;
+        Ok(Value::list(vec![
+            Value::new(Data::Int(code), Protection::Av),
+            Value::str(String::from_utf8_lossy(&output.stdout).into_owned()),
+            Value::str(String::from_utf8_lossy(&output.stderr).into_owned()),
+        ]))
     })
 }
 

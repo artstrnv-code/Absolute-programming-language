@@ -10,6 +10,7 @@ use std::{
 mod diagnostics;
 pub use diagnostics::{misspelled_declarations, render_source_diagnostic, syntax_diagnostics};
 
+// Keep the embedded standard prelude in sync with every builtin contract.
 pub const RUNTIME_PRELUDE: &str = include_str!("../../../std/runtime.apl");
 pub const LEXER_PRELUDE: &str = include_str!("../../../std/lexer.apl");
 pub const PARSER_PRELUDE: &str = include_str!("../../../std/parser.apl");
@@ -2197,15 +2198,11 @@ apl_native_runtime = {{ path = "{runtime_path}" }}
 
 fn write_native_cargo_config(package_dir: &Path, runtime_root: &Path) -> Result<(), CompileError> {
     let vendor = runtime_root.join("vendor");
-    if !vendor.is_dir() {
-        return Ok(());
-    }
-
     let cargo_dir = package_dir.join(".cargo");
     fs::create_dir_all(&cargo_dir)?;
-    fs::write(
-        cargo_dir.join("config.toml"),
-        format!(
+    let mut config = String::new();
+    if vendor.is_dir() {
+        config.push_str(&format!(
             r#"[net]
 offline = true
 
@@ -2214,9 +2211,22 @@ replace-with = "apl-vendored-sources"
 
 [source.apl-vendored-sources]
 directory = "{}"
+
 "#,
             toml_path(&vendor)
-        ),
+        ));
+    }
+    // The generated APL assembly stores absolute pointers in its read-only
+    // tables.  A non-PIE Linux executable is the correct ABI for this first
+    // native target and avoids text-relocation failures for larger programs.
+    config.push_str(
+        r#"[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-no-pie"]
+"#,
+    );
+    fs::write(
+        cargo_dir.join("config.toml"),
+        config,
     )?;
     Ok(())
 }

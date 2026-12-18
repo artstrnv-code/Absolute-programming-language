@@ -19,7 +19,11 @@ Current modules:
   and `threads::...` operations are lowered by the threaded host runtime, so
   an APL wrapper cannot accidentally shadow their scheduler semantics.
 - `fs.apl` - public text/byte reads, replacement writes, appends, existence,
-  and file removal over minimal host filesystem primitives.
+  directory creation, file copy, and file removal over portable host primitives.
+- `process.apl` - portable synchronous child-process execution through
+  `proc::run(program, arguments, input, working_directory)`, returning
+  `[exit_code, stdout, stderr]`; it is the process boundary used by the
+  cross-platform ABS tool.
 - `net.apl` - raw byte-networking contract with matching portable and native
   TCP runtime support; higher protocols remain separate work.
 - `httpA.apl` - minimal text HTTP/1.1 client layered over `net`, including

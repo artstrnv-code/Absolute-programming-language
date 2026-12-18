@@ -23,6 +23,9 @@ add(checker.STANDARD_EXPORTS, "fs_append")
 add(checker.STANDARD_EXPORTS, "fs_write_bytes")
 add(checker.STANDARD_EXPORTS, "fs_exists")
 add(checker.STANDARD_EXPORTS, "fs_remove")
+add(checker.STANDARD_EXPORTS, "fs_mkdir")
+add(checker.STANDARD_EXPORTS, "fs_copy")
+add(checker.STANDARD_EXPORTS, "process_run")
 add(checker.STANDARD_EXPORTS, "net_connect")
 add(checker.STANDARD_EXPORTS, "net_tls_connect")
 add(checker.STANDARD_EXPORTS, "net_listen")
@@ -962,11 +965,35 @@ func anys VTime checker.builtin_arity(anys VTime name) {
   if name == "now_utc" {
     return 0
   }
-  if (((name == "fs_read") or (name == "fs_read_bytes")) or (name == "fs_exists")) or (name == "fs_remove") {
+  if name == "fs_read" {
     return 1
   }
-  if ((name == "fs_write") or (name == "fs_append")) or (name == "fs_write_bytes") {
+  if name == "fs_read_bytes" {
+    return 1
+  }
+  if name == "fs_exists" {
+    return 1
+  }
+  if name == "fs_remove" {
+    return 1
+  }
+  if name == "fs_mkdir" {
+    return 1
+  }
+  if name == "fs_write" {
     return 2
+  }
+  if name == "fs_append" {
+    return 2
+  }
+  if name == "fs_write_bytes" {
+    return 2
+  }
+  if name == "fs_copy" {
+    return 2
+  }
+  if name == "process_run" {
+    return 4
   }
   if (((name == "net_connect") or (name == "net_tls_connect")) or (name == "net_listen")) or (name == "net_send") {
     return 2
@@ -1475,8 +1502,29 @@ func anys VTime checker.call_result_type(anys VTime name, anys VTime args, anys 
   if name == "fs_read_bytes" {
     return "Bytes"
   }
-  if (((((name == "fs_write") or (name == "fs_append")) or (name == "fs_write_bytes")) or (name == "fs_exists")) or (name == "fs_remove")) {
+  if name == "fs_write" {
     return "Bool"
+  }
+  if name == "fs_append" {
+    return "Bool"
+  }
+  if name == "fs_write_bytes" {
+    return "Bool"
+  }
+  if name == "fs_exists" {
+    return "Bool"
+  }
+  if name == "fs_remove" {
+    return "Bool"
+  }
+  if name == "fs_mkdir" {
+    return "Bool"
+  }
+  if name == "fs_copy" {
+    return "Bool"
+  }
+  if name == "process_run" {
+    return "List"
   }
   if name == "net_receive" {
     return "Bytes"
@@ -2643,11 +2691,35 @@ func anys VTime checker.validate_builtin_argument_types(anys VTime expression, a
   if name == "now_utc" {
     return checker.ok(names)
   }
-  if (((name == "fs_read") or (name == "fs_read_bytes")) or (name == "fs_exists")) or (name == "fs_remove") {
+  if name == "fs_read" {
     if checker.type_allows(checker.expr_type(get(args, 0), names), "Str") {
       return checker.validate_public_expression(get(args, 0), names, "fs path")
     }
-    return checker.fail(names, join([name, "(path) requires Str"], ""))
+    return checker.fail(names, "fs_read(path) requires Str")
+  }
+  if name == "fs_read_bytes" {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Str") {
+      return checker.validate_public_expression(get(args, 0), names, "fs path")
+    }
+    return checker.fail(names, "fs_read_bytes(path) requires Str")
+  }
+  if name == "fs_exists" {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Str") {
+      return checker.validate_public_expression(get(args, 0), names, "fs path")
+    }
+    return checker.fail(names, "fs_exists(path) requires Str")
+  }
+  if name == "fs_remove" {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Str") {
+      return checker.validate_public_expression(get(args, 0), names, "fs path")
+    }
+    return checker.fail(names, "fs_remove(path) requires Str")
+  }
+  if name == "fs_mkdir" {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Str") {
+      return checker.validate_public_expression(get(args, 0), names, "fs path")
+    }
+    return checker.fail(names, "fs_mkdir(path) requires Str")
   }
   if ((name == "fs_write") or (name == "fs_append")) {
     if (checker.type_allows(checker.expr_type(get(args, 0), names), "Str")) and (checker.type_allows(checker.expr_type(get(args, 1), names), "Str")) {
@@ -2660,6 +2732,18 @@ func anys VTime checker.validate_builtin_argument_types(anys VTime expression, a
       return checker.validate_public_expressions(args, names, name)
     }
     return checker.fail(names, "fs_write_bytes(path, value) requires Str and Bytes")
+  }
+  if name == "fs_copy" {
+    if (checker.type_allows(checker.expr_type(get(args, 0), names), "Str")) and (checker.type_allows(checker.expr_type(get(args, 1), names), "Str")) {
+      return checker.validate_public_expressions(args, names, name)
+    }
+    return checker.fail(names, "fs_copy(source, target) requires Str and Str")
+  }
+  if name == "process_run" {
+    if (checker.type_allows(checker.expr_type(get(args, 0), names), "Str")) and (checker.type_allows(checker.expr_type(get(args, 1), names), "List")) and (checker.type_allows(checker.expr_type(get(args, 2), names), "Str")) and (checker.type_allows(checker.expr_type(get(args, 3), names), "Str")) {
+      return checker.validate_public_expressions(args, names, name)
+    }
+    return checker.fail(names, "process_run(program, arguments, input, working_directory) requires Str, List, Str, and Str")
   }
   if name == "net_connect" {
     if (checker.type_allows(checker.expr_type(get(args, 0), names), "Str")) and (checker.type_allows(checker.expr_type(get(args, 1), names), "Int")) {

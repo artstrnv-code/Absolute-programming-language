@@ -18,6 +18,7 @@ use std::{
     fs,
     io::{Read, Write},
     net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs},
+    process::{Command, Stdio},
     sync::{atomic::{AtomicI64, Ordering}, Arc, RwLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -6105,12 +6106,72 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 let path = runtime_str(&args[0], "fs::exists path")?;
                 Ok(RuntimeValue::new(RuntimeData::Bool(fs::metadata(path).is_ok()), ProtectionLevel::Av))
             }
+            "fs_mkdir" => {
+                if args[0].effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("refusing secret filesystem path".to_owned()));
+                }
+                let path = runtime_str(&args[0], "fs::mkdir path")?;
+                Ok(RuntimeValue::new(RuntimeData::Bool(fs::create_dir_all(path).is_ok()), ProtectionLevel::Av))
+            }
+            "fs_copy" => {
+                if args[0].effective_protection() != ProtectionLevel::Av
+                    || args[1].effective_protection() != ProtectionLevel::Av
+                {
+                    return Err(RuntimeError::Message("refusing secret filesystem path".to_owned()));
+                }
+                let source = runtime_str(&args[0], "fs::copy source")?;
+                let target = runtime_str(&args[1], "fs::copy target")?;
+                Ok(RuntimeValue::new(RuntimeData::Bool(fs::copy(source, target).is_ok()), ProtectionLevel::Av))
+            }
             "fs_remove" => {
                 if args[0].effective_protection() != ProtectionLevel::Av {
                     return Err(RuntimeError::Message("refusing secret filesystem path".to_owned()));
                 }
                 let path = runtime_str(&args[0], "fs::remove path")?;
                 Ok(RuntimeValue::new(RuntimeData::Bool(fs::remove_file(path).is_ok()), ProtectionLevel::Av))
+            }
+            "process_run" => {
+                for (index, argument) in args.iter().enumerate() {
+                    if argument.effective_protection() != ProtectionLevel::Av {
+                        return Err(RuntimeError::Message(format!(
+                            "refusing secret process argument {}",
+                            index + 1
+                        )));
+                    }
+                }
+                let program = runtime_str(&args[0], "process::run program")?;
+                let arguments = runtime_string_list(&args[1], "process::run arguments")?;
+                let input = runtime_str(&args[2], "process::run input")?;
+                let working_directory = runtime_str(&args[3], "process::run working_directory")?;
+                let mut command = Command::new(program);
+                command.args(arguments);
+                if !working_directory.is_empty() {
+                    command.current_dir(working_directory);
+                }
+                if input.is_empty() {
+                    command.stdin(Stdio::null());
+                } else {
+                    command.stdin(Stdio::piped());
+                }
+                command.stdout(Stdio::piped()).stderr(Stdio::piped());
+                let mut child = command.spawn().map_err(|error| {
+                    RuntimeError::Message(format!("process::run failed to start process: {error}"))
+                })?;
+                if !input.is_empty() {
+                    if let Some(mut stdin) = child.stdin.take() {
+                        stdin.write_all(input.as_bytes()).map_err(|error| {
+                            RuntimeError::Message(format!("process::run failed to write stdin: {error}"))
+                        })?;
+                    }
+                }
+                let output = child.wait_with_output().map_err(|error| {
+                    RuntimeError::Message(format!("process::run failed to wait for process: {error}"))
+                })?;
+                Ok(RuntimeValue::list(vec![
+                    RuntimeValue::new(RuntimeData::Int(output.status.code().unwrap_or(-1) as i64), ProtectionLevel::Av),
+                    RuntimeValue::str(String::from_utf8_lossy(&output.stdout).into_owned()),
+                    RuntimeValue::str(String::from_utf8_lossy(&output.stderr).into_owned()),
+                ]))
             }
             "raw_malloc" => {
                 let size = runtime_int(&args[0], "memory::malloc size")?;

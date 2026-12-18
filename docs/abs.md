@@ -2,8 +2,9 @@
 
 `abs` is the APL-written command tool for small APL projects. The Windows
 package supplies `abs.cmd`, `abs_core.exe`, and `apl.exe` in one directory.
-The `.cmd` file passes terminal arguments to the compiled APL program; the
-project behavior lives in `tools/abs/abs.apl`.
+The Linux package supplies an executable `abs.sh`, its compiled `abs_core`,
+and the Linux `apl` compiler beside it. The launchers pass fixed input slots
+to the same APL implementation in `tools/abs/abs.apl`.
 
 Run `abs.cmd` from the package directory or add that directory to `PATH`.
 
@@ -49,10 +50,21 @@ abs build .\examples\hello.apl
 The CLI respects these standard Cargo variables. Without them, package-local
 target directories remain the default for compatibility and portability.
 
-The `appimage` name is reserved, but still returns an unavailable-backend error
-until the AppImage packaging backend is implemented. The Linux ELF target now
-exists, but the current ABS package helper still uses Windows process/UI
-operations and is not yet the Linux project command. Native builds invoke the
-Rust/Cargo linker through `apl.exe`, so building and running require a local
+On Linux, the same commands are available through `abs.sh`:
+
+```bash
+chmod +x abs.sh abs_core apl
+./abs.sh hello
+./abs.sh new hello
+cd hello
+../abs.sh check
+../abs.sh build
+./dist/hello
+```
+
+Linux `abs build` produces an ELF executable without the `.exe` suffix. The
+`appimage` name is reserved, but still returns an unavailable-backend error
+until AppImage packaging is implemented. Native builds invoke the Rust/Cargo
+linker through `apl` on both hosts, so building and running require a local
 Rust toolchain. Project creation and checks do not need Cargo, except that
 library checks use the APL library builder.

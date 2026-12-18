@@ -27,11 +27,27 @@ target/x86_64-unknown-linux-gnu/release/apl --check examples/linux_hello.apl
 ```
 
 `APL_LINUX_PROFILE=debug ./tools/build_linux.sh` selects a debug build. The
-script deliberately builds the CLI only: APL Studio is Win32-only, and the
-current `abs` package helper still contains Windows process/UI operations.
+script deliberately builds the CLI only: APL Studio is Win32-only. A Linux
+ABS package can be made by compiling `tools/abs/abs.apl` with
+`compile-auto-release`, then placing the resulting `abs_compiled_native` next
+to `tools/abs/abs.sh` as `abs_core` and placing this Linux CLI beside it as
+`apl`.
 
-The Linux runtime provides plain TCP through `net::connect` and certificate-
-verified TLS through `net::tls_connect`. Linux TLS uses Rustls with bundled
-`webpki-roots`, so an OpenSSL installation is not required for an APL binary.
+The repository automates that layout as well:
+
+```bash
+./tools/build_linux_package.sh
+cd dist/APL-linux-x64
+./abs.sh hello
+```
+
+The package builder also places the shipped `.aplmod` files in `libraries/`,
+so `abs build` can resolve standard library imports without a checkout.
+
+The Linux runtime provides plain TCP through `net::connect`, certificate-
+verified TLS through `net::tls_connect`, synchronous child processes through
+`proc::run`, and portable directory/file operations through `fs::mkdir` and
+`fs::copy`. Linux TLS uses Rustls with bundled `webpki-roots`, so an OpenSSL
+installation is not required for an APL binary.
 AppImage packaging comes after this ELF path is stable; AppImage is a
 distribution container around an ELF executable, not a separate CPU target.
