@@ -198,7 +198,7 @@ cd hello
 ..\dist\package\abs.cmd build
 ```
 
-Run `abs help` for the command list. The [ABS guide](docs/abs.md) covers
+Run `abs help` for the command list on Linux (or `abs.cmd` on Windows). The [ABS guide](docs/abs.md) covers
 project and library layouts, build formats, and current limits.
 
 For a smaller compiler-only start:

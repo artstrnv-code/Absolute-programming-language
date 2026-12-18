@@ -30,15 +30,15 @@ target/x86_64-unknown-linux-gnu/release/apl --check examples/linux_hello.apl
 script deliberately builds the CLI only: APL Studio is Win32-only. A Linux
 ABS package can be made by compiling `tools/abs/abs.apl` with
 `compile-auto-release`, then placing the resulting `abs_compiled_native` next
-to `tools/abs/abs.sh` as `abs_core` and placing this Linux CLI beside it as
-`apl`.
+to `tools/abs/abs` as `abs_core` and placing this Linux CLI beside it as
+`apl`. `abs.sh` remains a compatibility alias.
 
 The repository automates that layout as well:
 
 ```bash
 ./tools/build_linux_package.sh
 cd dist/APL-linux-x64
-./abs.sh hello
+./abs hello
 ```
 
 The package builder also places the shipped `.aplmod` and metadata files in

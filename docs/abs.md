@@ -2,7 +2,8 @@
 
 `abs` is the APL-written command tool for small APL projects. The Windows
 package supplies `abs.cmd`, `abs_core.exe`, and `apl.exe` in one directory.
-The Linux package supplies an executable `abs.sh`, its compiled `abs_core`,
+The Linux package supplies an executable `abs`, its compiled `abs_core`,
+and the compatibility alias `abs.sh`,
 and the Linux `apl` compiler beside it. The launchers pass fixed input slots
 to the same APL implementation in `tools/abs/abs.apl`.
 
@@ -50,15 +51,15 @@ abs build .\examples\hello.apl
 The CLI respects these standard Cargo variables. Without them, package-local
 target directories remain the default for compatibility and portability.
 
-On Linux, the same commands are available through `abs.sh`:
+On Linux, the same commands are available through `abs`:
 
 ```bash
-chmod +x abs.sh abs_core apl
-./abs.sh hello
-./abs.sh new hello
+chmod +x abs abs.sh abs_core apl
+./abs hello
+./abs new hello
 cd hello
-../abs.sh check
-../abs.sh build
+../abs check
+../abs build
 ./dist/hello
 ```
 
