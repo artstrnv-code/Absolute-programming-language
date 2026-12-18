@@ -112,14 +112,14 @@ dependencies without changing the global store.
 
 The first source modules are math, console, bit operations, calendar datetime,
 deterministic random operations, monotonic timers, crypto, classes, tracked raw
-memory, filesystem, the host-backed threads contract, and the initial Windows
-system module. The experimental `net` contract now has a portable host TCP
+memory, filesystem, portable `sys`/`path`, the host-backed threads contract,
+and the initial Windows system module. The experimental `net` contract now has a portable host TCP
 backend, with minimal TLS-backed `httpA` and `wssA` layers implemented above
 it. These layers intentionally omit persistent HTTP and advanced WebSocket
 frames. Other
-planned packages include path, system, wall-clock time, text, formatting,
-containers, higher-level allocators, foreign interfaces, build/packaging,
-databases, code modification, and the Linux system module.
+planned packages include wall-clock time, text, formatting, containers,
+higher-level allocators, foreign interfaces, build/packaging, databases, code
+modification, and the full Linux system module.
 
 `automod` is planned with two versions: a wider VM implementation and a
 compiled implementation for the operations that can be supported there. The

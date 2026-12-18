@@ -7,6 +7,8 @@ crypto
 datetime
 fs
 process
+sys
+path
 math
 net
 httpA

@@ -33,6 +33,7 @@ cp "$ABS_BUILD/target/$TARGET/release/abs_compiled_native" "$DIST/abs_core"
 cp "$CLI" "$DIST/apl"
 cp "$ROOT/tools/abs/abs.sh" "$DIST/abs.sh"
 cp "$CLI_LIBRARIES"/*.aplmod "$DIST/libraries/"
+cp "$ROOT/libraries"/*.metadata.toml "$DIST/libraries/"
 chmod +x "$DIST/abs_core" "$DIST/apl" "$DIST/abs.sh"
 
 printf 'APL Linux package: %s\n' "$DIST"

@@ -41,13 +41,16 @@ cd dist/APL-linux-x64
 ./abs.sh hello
 ```
 
-The package builder also places the shipped `.aplmod` files in `libraries/`,
-so `abs build` can resolve standard library imports without a checkout.
+The package builder also places the shipped `.aplmod` and metadata files in
+`libraries/`, so transitive standard-library imports (for example the `path`
+dependency on `sys` and `console`) resolve without a checkout.
 
 The Linux runtime provides plain TCP through `net::connect`, certificate-
 verified TLS through `net::tls_connect`, synchronous child processes through
 `proc::run`, and portable directory/file operations through `fs::mkdir` and
-`fs::copy`. Linux TLS uses Rustls with bundled `webpki-roots`, so an OpenSSL
-installation is not required for an APL binary.
+`fs::copy`. `sys` exposes host identity and environment information, while
+`path` provides separator-aware path manipulation. Linux TLS uses Rustls with
+bundled `webpki-roots`, so an OpenSSL installation is not required for an APL
+binary.
 AppImage packaging comes after this ELF path is stable; AppImage is a
 distribution container around an ELF executable, not a separate CPU target.

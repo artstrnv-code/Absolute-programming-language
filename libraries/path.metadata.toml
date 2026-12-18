@@ -1,0 +1,5 @@
+format = 1
+name = "path"
+namespace = "path"
+description = "Portable path joining, normalization, and component helpers."
+dependencies = ["sys", "console"]

@@ -2676,6 +2676,42 @@ impl Checker {
                 };
                 return Ok(ExpressionInfo::value(value_type, protection));
             }
+            "sys_cwd" | "sys_os" | "sys_arch" | "sys_cpu_count" | "sys_path_separator" => {
+                if !args.is_empty() {
+                    return Err(CheckError::WrongArgumentCount {
+                        name: name.to_owned(),
+                        expected: 0,
+                        actual: args.len(),
+                    });
+                }
+                let value_type = if name == "sys_cpu_count" {
+                    ValueType::Int
+                } else {
+                    ValueType::Str
+                };
+                return Ok(ExpressionInfo::value(value_type, ProtectionLevel::Av));
+            }
+            "sys_env" => {
+                if args.len() != 1 {
+                    return Err(CheckError::WrongArgumentCount {
+                        name: name.to_owned(),
+                        expected: 1,
+                        actual: args.len(),
+                    });
+                }
+                let info = self.check_expression(&args[0])?;
+                if !matches!(info.value_type, DynamicType::Value(ValueType::Str) | DynamicType::VTime) {
+                    return Err(CheckError::InvalidOperation(
+                        "sys::env(name) requires Str".to_owned(),
+                    ));
+                }
+                if info.protection != ProtectionLevel::Av {
+                    return Err(CheckError::SecretExpressionDenied(
+                        "sys::env accepts a public name only".to_owned(),
+                    ));
+                }
+                return Ok(ExpressionInfo::value(ValueType::Str, ProtectionLevel::Av));
+            }
             "timer_start" | "timer_stop" | "timer_elapsed" | "now_utc" => {
                 if !args.is_empty() {
                     return Err(CheckError::WrongArgumentCount {
@@ -3683,6 +3719,12 @@ const STANDARD_EXPORTS: &[&str] = &[
     "timer_stop",
     "timer_elapsed",
     "now_utc",
+    "sys_cwd",
+    "sys_env",
+    "sys_os",
+    "sys_arch",
+    "sys_cpu_count",
+    "sys_path_separator",
     "fs_read",
     "fs_read_bytes",
     "fs_write",

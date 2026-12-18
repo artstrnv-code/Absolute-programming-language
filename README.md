@@ -149,7 +149,8 @@ APL currently has:
   native build, and a source debugger.
 
 The standard library currently includes math, console, bit operations,
-datetime, random, timers, cryptography, classes, raw memory, and Windows.
+datetime, random, timers, cryptography, classes, raw memory, filesystem,
+process, `sys`, `path`, and Windows.
 
 See [the implementation status](docs/status.md) for the exact boundary. That
 document is intentionally more precise and less friendly than this README.

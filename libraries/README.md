@@ -24,6 +24,10 @@ Current modules:
   `proc::run(program, arguments, input, working_directory)`, returning
   `[exit_code, stdout, stderr]`; it is the process boundary used by the
   cross-platform ABS tool.
+- `sys.apl` - current directory, public environment lookup, operating system,
+  architecture, CPU count, and host path separator.
+- `path.apl` - platform-aware path normalization, joining, basename/dirname,
+  extension, and stem helpers; it depends on `sys` and `console`.
 - `net.apl` - raw byte-networking contract with matching portable and native
   TCP runtime support; higher protocols remain separate work.
 - `httpA.apl` - minimal text HTTP/1.1 client layered over `net`, including

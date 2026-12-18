@@ -1665,6 +1665,75 @@ pub unsafe extern "C" fn apl_rt_builtin_windows_available(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_sys_cwd(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 0, |_, _| {
+        let path = env::current_dir()
+            .map_err(|error| format!("sys::cwd failed: {error}"))?
+            .to_string_lossy()
+            .into_owned();
+        Ok(Value::str(path))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_sys_env(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 1, |_, args| {
+        if args[0].protection != Protection::Av {
+            return Err("refusing secret environment variable name".to_owned());
+        }
+        let name = native_str(&args[0], "sys::env name")?;
+        Ok(env::var(name)
+            .map(Value::str)
+            .unwrap_or_else(|_| Value::none(Protection::Av)))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_sys_os(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 0, |_, _| Ok(Value::str(env::consts::OS.to_owned())))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_sys_arch(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 0, |_, _| Ok(Value::str(env::consts::ARCH.to_owned())))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_sys_cpu_count(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 0, |_, _| {
+        let count = std::thread::available_parallelism()
+            .map(|value| value.get() as i64)
+            .unwrap_or(1);
+        Ok(Value::new(Data::Int(count), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_sys_path_separator(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 0, |_, _| {
+        Ok(Value::str(std::path::MAIN_SEPARATOR.to_string()))
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn apl_rt_builtin_windows_load_library(
     context: *mut NativeContext,
     _targets: *const *const AbiRecord,

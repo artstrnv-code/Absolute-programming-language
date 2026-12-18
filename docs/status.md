@@ -157,8 +157,9 @@ Updated: 2026-12-18.
   `target/<triple>/...`. Linux native smoke tests cover console, filesystem,
   raw memory/allocations, TCP, certificate-verified TLS through Rustls with
   bundled `webpki-roots`, and synchronous child processes. The Linux package
-  builder ships the APL CLI, standard modules, and the APL-written ABS tool;
-  `abs build` produces runnable ELF files. Windows `native-tls`/OpenSSL
+  builder ships the APL CLI, standard modules (including `sys` and `path`),
+  metadata, and the APL-written ABS tool; `abs build` produces runnable ELF
+  files. Windows `native-tls`/OpenSSL
   dependencies are not pulled into the Linux target. A full Linux release
   build still requires a Linux Rust/Cargo toolchain; AppImage packaging is not
   included yet.

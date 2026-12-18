@@ -15,6 +15,7 @@ use native_tls::{TlsConnector, TlsStream};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    env,
     fs,
     io::{Read, Write},
     net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs},
@@ -4840,6 +4841,34 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 RuntimeData::Bool(self.windows.available()),
                 ProtectionLevel::Av,
             )),
+            "sys_cwd" => Ok(RuntimeValue::str(
+                env::current_dir()
+                    .map_err(|error| RuntimeError::Message(format!("sys::cwd failed: {error}")))?
+                    .to_string_lossy()
+                    .into_owned(),
+            )),
+            "sys_env" => {
+                if args[0].protection != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message(
+                        "refusing secret environment variable name".to_owned(),
+                    ));
+                }
+                let name = runtime_str(&args[0], "sys::env name")?;
+                Ok(env::var(name)
+                    .map(RuntimeValue::str)
+                    .unwrap_or_else(|_| RuntimeValue::none(ProtectionLevel::Av)))
+            }
+            "sys_os" => Ok(RuntimeValue::str(env::consts::OS.to_owned())),
+            "sys_arch" => Ok(RuntimeValue::str(env::consts::ARCH.to_owned())),
+            "sys_cpu_count" => Ok(RuntimeValue::new(
+                RuntimeData::Int(
+                    std::thread::available_parallelism()
+                        .map(|value| value.get() as i64)
+                        .unwrap_or(1),
+                ),
+                ProtectionLevel::Av,
+            )),
+            "sys_path_separator" => Ok(RuntimeValue::str(std::path::MAIN_SEPARATOR.to_string())),
             "windows_load_library" => {
                 let name = runtime_str(&args[0], "windows::load_library name")?;
                 let library = self

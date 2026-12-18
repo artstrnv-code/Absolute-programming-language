@@ -1,0 +1,5 @@
+format = 1
+name = "sys"
+namespace = "sys"
+description = "Portable current-directory, environment, host, and CPU information."
+dependencies = []

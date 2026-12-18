@@ -150,6 +150,24 @@ func anys VTime verifier.builtin_arity(anys VTime name) {
   if name == "process_run" {
     return 4
   }
+  if name == "sys_cwd" {
+    return 0
+  }
+  if name == "sys_env" {
+    return 1
+  }
+  if name == "sys_os" {
+    return 0
+  }
+  if name == "sys_arch" {
+    return 0
+  }
+  if name == "sys_cpu_count" {
+    return 0
+  }
+  if name == "sys_path_separator" {
+    return 0
+  }
   if (((name == "net_connect") or (name == "net_tls_connect")) or (name == "net_listen")) or (name == "net_send") {
     return 2
   }

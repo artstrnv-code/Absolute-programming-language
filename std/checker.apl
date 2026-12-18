@@ -26,6 +26,12 @@ add(checker.STANDARD_EXPORTS, "fs_remove")
 add(checker.STANDARD_EXPORTS, "fs_mkdir")
 add(checker.STANDARD_EXPORTS, "fs_copy")
 add(checker.STANDARD_EXPORTS, "process_run")
+add(checker.STANDARD_EXPORTS, "sys_cwd")
+add(checker.STANDARD_EXPORTS, "sys_env")
+add(checker.STANDARD_EXPORTS, "sys_os")
+add(checker.STANDARD_EXPORTS, "sys_arch")
+add(checker.STANDARD_EXPORTS, "sys_cpu_count")
+add(checker.STANDARD_EXPORTS, "sys_path_separator")
 add(checker.STANDARD_EXPORTS, "net_connect")
 add(checker.STANDARD_EXPORTS, "net_tls_connect")
 add(checker.STANDARD_EXPORTS, "net_listen")
@@ -995,6 +1001,24 @@ func anys VTime checker.builtin_arity(anys VTime name) {
   if name == "process_run" {
     return 4
   }
+  if name == "sys_cwd" {
+    return 0
+  }
+  if name == "sys_env" {
+    return 1
+  }
+  if name == "sys_os" {
+    return 0
+  }
+  if name == "sys_arch" {
+    return 0
+  }
+  if name == "sys_cpu_count" {
+    return 0
+  }
+  if name == "sys_path_separator" {
+    return 0
+  }
   if (((name == "net_connect") or (name == "net_tls_connect")) or (name == "net_listen")) or (name == "net_send") {
     return 2
   }
@@ -1525,6 +1549,24 @@ func anys VTime checker.call_result_type(anys VTime name, anys VTime args, anys 
   }
   if name == "process_run" {
     return "List"
+  }
+  if name == "sys_cpu_count" {
+    return "Int"
+  }
+  if name == "sys_cwd" {
+    return "Str"
+  }
+  if name == "sys_env" {
+    return "Str"
+  }
+  if name == "sys_os" {
+    return "Str"
+  }
+  if name == "sys_arch" {
+    return "Str"
+  }
+  if name == "sys_path_separator" {
+    return "Str"
   }
   if name == "net_receive" {
     return "Bytes"
@@ -2744,6 +2786,12 @@ func anys VTime checker.validate_builtin_argument_types(anys VTime expression, a
       return checker.validate_public_expressions(args, names, name)
     }
     return checker.fail(names, "process_run(program, arguments, input, working_directory) requires Str, List, Str, and Str")
+  }
+  if name == "sys_env" {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Str") {
+      return checker.validate_public_expression(get(args, 0), names, "sys environment name")
+    }
+    return checker.fail(names, "sys_env(name) requires Str")
   }
   if name == "net_connect" {
     if (checker.type_allows(checker.expr_type(get(args, 0), names), "Str")) and (checker.type_allows(checker.expr_type(get(args, 1), names), "Int")) {

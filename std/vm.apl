@@ -863,7 +863,10 @@ func anys VTime vm.is_builtin_call(anys VTime name) {
   if (((((name == "fs_read") or (name == "fs_read_bytes")) or (name == "fs_write")) or (name == "fs_append")) or (name == "fs_mkdir")) {
     return true
   }
-  if (((((name == "fs_write_bytes") or (name == "fs_exists")) or (name == "fs_remove")) or (name == "fs_copy")) or (name == "process_run")) {
+  if ((((((((name == "fs_write_bytes") or (name == "fs_exists")) or (name == "fs_remove")) or (name == "fs_copy")) or (name == "process_run")) or (name == "sys_cwd")) or (name == "sys_env")) or (name == "sys_os")) or (name == "sys_arch") {
+    return true
+  }
+  if ((name == "sys_cpu_count") or (name == "sys_path_separator")) {
     return true
   }
   if (((name == "net_connect") or (name == "net_tls_connect")) or (name == "net_listen")) or (name == "net_accept") {
@@ -1443,6 +1446,24 @@ func anys VTime vm.call_builtin(anys VTime name, anys VTime arg_exprs, anys VTim
   }
   if name == "process_run" {
     return vm.expr_ok(std::process_run(get(args, 0), get(args, 1), get(args, 2), get(args, 3)), env, output, "AV")
+  }
+  if name == "sys_cwd" {
+    return vm.expr_ok(std::sys_cwd(), env, output, "AV")
+  }
+  if name == "sys_env" {
+    return vm.expr_ok(std::sys_env(get(args, 0)), env, output, "AV")
+  }
+  if name == "sys_os" {
+    return vm.expr_ok(std::sys_os(), env, output, "AV")
+  }
+  if name == "sys_arch" {
+    return vm.expr_ok(std::sys_arch(), env, output, "AV")
+  }
+  if name == "sys_cpu_count" {
+    return vm.expr_ok(std::sys_cpu_count(), env, output, "AV")
+  }
+  if name == "sys_path_separator" {
+    return vm.expr_ok(std::sys_path_separator(), env, output, "AV")
   }
   if name == "net_connect" {
     return vm.expr_ok(std::net_connect(get(args, 0), get(args, 1)), env, output, "AV")
