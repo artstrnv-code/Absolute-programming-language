@@ -158,7 +158,9 @@ document is intentionally more precise and less friendly than this README.
 - Native builds still use Cargo and the Rust runtime bridge for the final link.
 - The native backend still represents many values through a dynamic ABI. It is
   not yet the final direct machine-code backend.
-- Linux does not have its system library or native acceptance path yet.
+- Linux has an initial x86_64 ELF/native path with console, filesystem, raw
+  memory, TCP, and certificate-verified TLS support. The full Linux system
+  library and native acceptance suite are still future work.
 - There is no network package registry, version solver, or lockfile.
 - Synchronous callbacks from arbitrary native code into APL functions are not
   implemented.

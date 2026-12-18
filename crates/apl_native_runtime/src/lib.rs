@@ -15,6 +15,10 @@ use apl_raw_memory::{
 use apl_windows::WindowsHost;
 #[cfg(windows)]
 use native_tls::{TlsConnector, TlsStream};
+#[cfg(target_os = "linux")]
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     env,
@@ -651,7 +655,29 @@ enum NativeNetSocket {
     Stream(TcpStream),
     #[cfg(windows)]
     TlsStream(TlsStream<TcpStream>),
+    #[cfg(target_os = "linux")]
+    TlsStream(StreamOwned<ClientConnection, TcpStream>),
     Listener(TcpListener),
+}
+
+#[cfg(target_os = "linux")]
+fn linux_tls_stream(host: &str, stream: TcpStream) -> Result<StreamOwned<ClientConnection, TcpStream>, String> {
+    let mut stream = stream;
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let server_name = rustls::pki_types::ServerName::try_from(host.to_owned())
+        .map_err(|_| format!("invalid TLS server name `{host}`"))?;
+    let mut connection = ClientConnection::new(Arc::new(config), server_name)
+        .map_err(|error| format!("TLS connector failed: {error}"))?;
+    while connection.is_handshaking() {
+        connection
+            .complete_io(&mut stream)
+            .map_err(|error| format!("TLS handshake failed: {error}"))?;
+    }
+    Ok(StreamOwned::new(connection, stream))
 }
 
 #[derive(Debug)]
@@ -685,6 +711,8 @@ impl NativeNet {
             Some(NativeNetSocket::Stream(stream)) => stream.write(payload).map_err(|error| error.to_string()),
             #[cfg(windows)]
             Some(NativeNetSocket::TlsStream(stream)) => stream.write(payload).map_err(|error| error.to_string()),
+            #[cfg(target_os = "linux")]
+            Some(NativeNetSocket::TlsStream(stream)) => stream.write(payload).map_err(|error| error.to_string()),
             Some(NativeNetSocket::Listener(_)) => Err(format!("network ID `{id}` is a listener, not a stream")),
             None => Err(format!("unknown network socket ID `{id}`")),
         }
@@ -694,6 +722,8 @@ impl NativeNet {
         match self.sockets.get_mut(&id) {
             Some(NativeNetSocket::Stream(stream)) => stream.read(buffer),
             #[cfg(windows)]
+            Some(NativeNetSocket::TlsStream(stream)) => stream.read(buffer),
+            #[cfg(target_os = "linux")]
             Some(NativeNetSocket::TlsStream(stream)) => stream.read(buffer),
             Some(NativeNetSocket::Listener(_)) => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -717,6 +747,11 @@ impl NativeNet {
                 stream.get_mut().set_read_timeout(timeout).map_err(|error| error.to_string())?;
                 stream.get_mut().set_write_timeout(timeout).map_err(|error| error.to_string())?;
             }
+            #[cfg(target_os = "linux")]
+            Some(NativeNetSocket::TlsStream(stream)) => {
+                stream.get_mut().set_read_timeout(timeout).map_err(|error| error.to_string())?;
+                stream.get_mut().set_write_timeout(timeout).map_err(|error| error.to_string())?;
+            }
             Some(NativeNetSocket::Listener(_)) => return Err(format!("network ID `{id}` is a listener, not a stream")),
             None => return Err(format!("unknown network socket ID `{id}`")),
         }
@@ -730,6 +765,10 @@ impl NativeNet {
                 return Err(format!("network ID `{id}` is a stream, not a listener"));
             }
             #[cfg(windows)]
+            Some(NativeNetSocket::TlsStream(_)) => {
+                return Err(format!("network ID `{id}` is a stream, not a listener"));
+            }
+            #[cfg(target_os = "linux")]
             Some(NativeNetSocket::TlsStream(_)) => {
                 return Err(format!("network ID `{id}` is a stream, not a listener"));
             }
@@ -2944,16 +2983,40 @@ pub unsafe extern "C" fn apl_rt_builtin_net_tls_connect(
     context: *mut NativeContext,
     _targets: *const *const AbiRecord,
 ) -> i32 {
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "linux")))]
     {
         let _ = context;
         return builtin(context, 2, |_context, _args| {
-            Err("net::tls_connect is not available in this minimal Linux runtime yet".to_owned())
+            Err("net::tls_connect is not available on this platform".to_owned())
         });
     }
 
+    #[cfg(target_os = "linux")]
+    return builtin(context, 2, |context, args| {
+        native_net_public(&args[0], "network TLS host")?;
+        native_net_public(&args[1], "network TLS port")?;
+        let host = native_str(&args[0], "net::tls_connect host")?;
+        let port = native_net_port(&args[1], "net::tls_connect port")?;
+        if port == 0 {
+            return Err("net::tls_connect port must be greater than zero".to_owned());
+        }
+        let Ok(addresses) = (host.as_str(), port).to_socket_addrs() else {
+            return Ok(Value::none(Protection::Av));
+        };
+        let Some(stream) = addresses
+            .filter_map(|address| TcpStream::connect_timeout(&address, Duration::from_secs(10)).ok())
+            .next()
+        else {
+            return Ok(Value::none(Protection::Av));
+        };
+        let _ = stream.set_nodelay(true);
+        let tls = linux_tls_stream(&host, stream)?;
+        let id = context.net.insert(NativeNetSocket::TlsStream(tls))?;
+        Ok(Value::new(Data::Int(id), Protection::Av))
+    });
+
     #[cfg(windows)]
-    builtin(context, 2, |context, args| {
+    return builtin(context, 2, |context, args| {
         native_net_public(&args[0], "network TLS host")?;
         native_net_public(&args[1], "network TLS port")?;
         let host = native_str(&args[0], "net::tls_connect host")?;
@@ -3078,6 +3141,8 @@ pub unsafe extern "C" fn apl_rt_builtin_net_close(
             NativeNetSocket::Stream(stream) => { let _ = stream.shutdown(Shutdown::Both); }
             #[cfg(windows)]
             NativeNetSocket::TlsStream(mut stream) => { let _ = stream.shutdown(); }
+            #[cfg(target_os = "linux")]
+            NativeNetSocket::TlsStream(mut stream) => { let _ = stream.get_mut().shutdown(Shutdown::Both); }
             NativeNetSocket::Listener(_) => {}
         }
         Ok(Value::new(Data::Bool(true), Protection::Av))

@@ -9,7 +9,10 @@ use apl_raw_memory::{
 };
 use apl_windows::WindowsHost;
 use apl_threads::{Continuation as TrainContinuation, Engine as TrainEngine, Guard as TrainGuard, PoolRun, PoolRunReport, TrainId, TrainState, TrainStep};
+#[cfg(windows)]
 use native_tls::{TlsConnector, TlsStream};
+#[cfg(target_os = "linux")]
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fs,
@@ -3272,8 +3275,31 @@ struct NetHost {
 
 enum NetSocket {
     Stream(TcpStream),
+    #[cfg(windows)]
     TlsStream(TlsStream<TcpStream>),
+    #[cfg(target_os = "linux")]
+    TlsStream(StreamOwned<ClientConnection, TcpStream>),
     Listener(TcpListener),
+}
+
+#[cfg(target_os = "linux")]
+fn linux_tls_stream(host: &str, stream: TcpStream) -> Result<StreamOwned<ClientConnection, TcpStream>, RuntimeError> {
+    let mut stream = stream;
+    let mut roots = RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let server_name = rustls::pki_types::ServerName::try_from(host.to_owned())
+        .map_err(|_| RuntimeError::Message(format!("invalid TLS server name `{host}`")))?;
+    let mut connection = ClientConnection::new(Arc::new(config), server_name)
+        .map_err(|error| RuntimeError::Message(format!("TLS connector failed: {error}")))?;
+    while connection.is_handshaking() {
+        connection.complete_io(&mut stream).map_err(|error| {
+            RuntimeError::Message(format!("TLS handshake failed: {error}"))
+        })?;
+    }
+    Ok(StreamOwned::new(connection, stream))
 }
 
 impl NetHost {
@@ -3296,7 +3322,15 @@ impl NetHost {
     fn listener(&self, id: i64) -> Result<&TcpListener, RuntimeError> {
         match self.sockets.get(&id) {
             Some(NetSocket::Listener(listener)) => Ok(listener),
-            Some(NetSocket::Stream(_)) | Some(NetSocket::TlsStream(_)) => Err(RuntimeError::Message(
+            Some(NetSocket::Stream(_)) => Err(RuntimeError::Message(
+                "net::accept requires a listener socket".to_owned(),
+            )),
+            #[cfg(windows)]
+            Some(NetSocket::TlsStream(_)) => Err(RuntimeError::Message(
+                "net::accept requires a listener socket".to_owned(),
+            )),
+            #[cfg(target_os = "linux")]
+            Some(NetSocket::TlsStream(_)) => Err(RuntimeError::Message(
                 "net::accept requires a listener socket".to_owned(),
             )),
             None => Err(RuntimeError::Message(format!("unknown net socket ID `{id}`"))),
@@ -3306,6 +3340,9 @@ impl NetHost {
     fn write_stream(&mut self, id: i64, payload: &[u8]) -> Result<usize, RuntimeError> {
         match self.sockets.get_mut(&id) {
             Some(NetSocket::Stream(stream)) => stream.write(payload).map_err(|error| RuntimeError::Message(error.to_string())),
+            #[cfg(windows)]
+            Some(NetSocket::TlsStream(stream)) => stream.write(payload).map_err(|error| RuntimeError::Message(error.to_string())),
+            #[cfg(target_os = "linux")]
             Some(NetSocket::TlsStream(stream)) => stream.write(payload).map_err(|error| RuntimeError::Message(error.to_string())),
             Some(NetSocket::Listener(_)) => Err(RuntimeError::Message(
                 "net operation requires a connection socket".to_owned(),
@@ -3317,6 +3354,9 @@ impl NetHost {
     fn read_stream(&mut self, id: i64, buffer: &mut [u8]) -> Result<usize, std::io::Error> {
         match self.sockets.get_mut(&id) {
             Some(NetSocket::Stream(stream)) => stream.read(buffer),
+            #[cfg(windows)]
+            Some(NetSocket::TlsStream(stream)) => stream.read(buffer),
+            #[cfg(target_os = "linux")]
             Some(NetSocket::TlsStream(stream)) => stream.read(buffer),
             Some(NetSocket::Listener(_)) => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -3335,6 +3375,12 @@ impl NetHost {
                 stream.set_read_timeout(timeout).map_err(|error| RuntimeError::Message(error.to_string()))?;
                 stream.set_write_timeout(timeout).map_err(|error| RuntimeError::Message(error.to_string()))?;
             }
+            #[cfg(windows)]
+            Some(NetSocket::TlsStream(stream)) => {
+                stream.get_mut().set_read_timeout(timeout).map_err(|error| RuntimeError::Message(error.to_string()))?;
+                stream.get_mut().set_write_timeout(timeout).map_err(|error| RuntimeError::Message(error.to_string()))?;
+            }
+            #[cfg(target_os = "linux")]
             Some(NetSocket::TlsStream(stream)) => {
                 stream.get_mut().set_read_timeout(timeout).map_err(|error| RuntimeError::Message(error.to_string()))?;
                 stream.get_mut().set_write_timeout(timeout).map_err(|error| RuntimeError::Message(error.to_string()))?;
@@ -5881,8 +5927,12 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     return Ok(RuntimeValue::none(ProtectionLevel::Av));
                 };
                 let _ = stream.set_nodelay(true);
+                #[cfg(target_os = "linux")]
+                let tls = linux_tls_stream(&host, stream)?;
+                #[cfg(windows)]
                 let connector = TlsConnector::new()
                     .map_err(|error| RuntimeError::Message(format!("TLS connector failed: {error}")))?;
+                #[cfg(windows)]
                 let tls = connector
                     .connect(host.as_str(), stream)
                     .map_err(|error| RuntimeError::Message(format!("TLS handshake failed: {error}")))?;
@@ -5956,7 +6006,10 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 };
                 match handle {
                     NetSocket::Stream(stream) => { let _ = stream.shutdown(Shutdown::Both); }
+                    #[cfg(windows)]
                     NetSocket::TlsStream(mut stream) => { let _ = stream.shutdown(); }
+                    #[cfg(target_os = "linux")]
+                    NetSocket::TlsStream(mut stream) => { let _ = stream.get_mut().shutdown(Shutdown::Both); }
                     NetSocket::Listener(_) => {}
                 }
                 Ok(RuntimeValue::new(RuntimeData::Bool(true), ProtectionLevel::Av))

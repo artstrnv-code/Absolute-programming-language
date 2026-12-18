@@ -154,9 +154,11 @@ Updated: 2026-12-18.
   HTTP/2, and WebSocket extensions remain planned.
 - The first Linux native slice now lowers to SysV/ELF for
   `x86_64-unknown-linux-gnu`; target-aware Cargo output is placed under
-  `target/<triple>/...`. The Linux runtime cross-check passes without pulling
-  Windows `native-tls`/OpenSSL dependencies. A full Linux release build still
-  requires a Linux Rust/Cargo toolchain; AppImage packaging is not included yet.
+  `target/<triple>/...`. Linux native smoke tests cover console, filesystem,
+  raw memory/allocations, TCP, and certificate-verified TLS through Rustls with
+  bundled `webpki-roots`; Windows `native-tls`/OpenSSL dependencies are not
+  pulled into the Linux target. A full Linux release build still requires a
+  Linux Rust/Cargo toolchain; AppImage packaging is not included yet.
 
 ## Open Regressions
 

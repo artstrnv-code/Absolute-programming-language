@@ -16,9 +16,10 @@ VTime reply = net::receive(socket, 4096)
 net::close(socket)
 ```
 
-For encrypted transport, use `tls_connect(host, port)`. The TLS provider checks
-the certificate chain and hostname through the operating system; failures
-return `NONE` or a runtime error, and there is no insecure bypass in APL.
+For encrypted transport, use `tls_connect(host, port)`. The provider checks the
+certificate chain and hostname. Windows uses the OS TLS provider; Linux uses
+Rustls with bundled `webpki-roots`. Failures return `NONE` or a runtime error,
+and there is no insecure bypass in APL.
 
 The listener side follows the same handle model:
 

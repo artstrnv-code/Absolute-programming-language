@@ -19,8 +19,8 @@ chmod +x target/x86_64-unknown-linux-gnu/release/linux_hello_compiled_native
 ./target/x86_64-unknown-linux-gnu/release/linux_hello_compiled_native
 ```
 
-The minimal Linux runtime intentionally reports an explicit error for
-`net::tls_connect` until a Linux TLS provider is selected. Plain TCP through
-`net::connect` is available. AppImage packaging comes after this ELF path is
-stable; AppImage is a distribution container around an ELF executable, not a
-separate CPU target.
+The Linux runtime provides plain TCP through `net::connect` and certificate-
+verified TLS through `net::tls_connect`. Linux TLS uses Rustls with bundled
+`webpki-roots`, so an OpenSSL installation is not required for an APL binary.
+AppImage packaging comes after this ELF path is stable; AppImage is a
+distribution container around an ELF executable, not a separate CPU target.

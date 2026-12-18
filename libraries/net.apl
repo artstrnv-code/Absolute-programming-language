@@ -7,7 +7,8 @@ func anys VTime net.connect(AVStr host, AVInt port) {
   return std::net_connect(host, port)
 }
 
-# TLS uses the operating-system certificate store and hostname verification.
+# TLS verifies the certificate chain and hostname. The native backend selects
+# the platform provider (Windows OS TLS, Linux Rustls with webpki-roots).
 func anys VTime net.tls_connect(AVStr host, AVInt port) {
   return std::net_tls_connect(host, port)
 }
