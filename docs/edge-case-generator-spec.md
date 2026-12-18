@@ -115,6 +115,8 @@ statement     = declaration
               | standard_mutation
               | info_assignment
               | "secretup" "(" IDENT ")"
+              | "secret" "::" "AUTO_VISIBLE_FLAG" "(" expr ")" block
+              | "TIMED_IF" expr block { "else" "if" expr block } "else" block
               | "out" expr
               | "if" expr block { "else" "if" expr block } [ "else" block ]
               | "match" expr "{" { match_case } [ default_case ] "}"
@@ -295,6 +297,23 @@ index_or_slice = expr
 - Integer overflow and integer division/remainder by zero are runtime errors.
 - `=self=` is a variable integrity predicate returning Bool.
 - Statement-form `name++` and `name--` lower to `name += 1` and `name -= 1`.
+- `secret::AUTO_VISIBLE_FLAG(asv)` is the only red-zone form. Its source must
+  be an `ASV` variable, and the block must be inside a function or thread
+  body. The body may contain only `if`/`match`/`TIMED_IF` and assignments
+  of a public Bool to `VISIBLE`; every path must assign that sink. `SASV`,
+  output, calls, loops, returns, and secret-derived values assigned to
+  `VISIBLE` are rejected. `secret::READ_VISIBLE_FLAG(asv)` returns the public
+  Bool projection after the block has run. `secretup(asv)` is rejected while
+  that projection is active; call `secret::SET_VISIBLE_NONE(asv)` first.
+  Clearing is explicit and invalidates the projection, so reading it again
+  fails until a new red-zone block assigns one. `SET_VISIBLE_NONE` accepts only
+  a named `ASV` variable and never downgrades or exposes its value.
+
+- `TIMED_IF` is explicit opt-in timing alignment inside the red zone. It
+  requires an `else` branch, evaluates every condition and every branch body
+  in a fixed order, and then selects the first matching public `VISIBLE`
+  result. Ordinary `if` and `match` remain valid red-zone control flow but are
+  not constant-time.
 
 ## 5. Types And Protection
 
@@ -324,6 +343,9 @@ absence/failure value: NONE
   `NONE`; it is a core operation and does not accept `VTime` as source.
 - `std::typeof(expression)` reports the current value's type as a string,
   including `NONE`. Its result retains the expression's effective secrecy.
+- Ordinary control flow remains public-only. Secret-dependent branching is
+  permitted only inside the red-zone form above, and only its boolean
+  `VISIBLE` projection may cross that boundary.
 - `input` is converted when assigned to a typed declaration. Failed conversion
   produces `NONE` rather than a process crash.
 

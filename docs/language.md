@@ -268,11 +268,64 @@ match count {
 Duplicate values, empty numeric ranges, and overlapping numeric ranges are
 compile errors because they would make all or part of a later pattern
 unreachable.
-Conditions in `if` and `while`, the `while` limit, `match` subjects and
-patterns, and the source of `pick` must be public. Otherwise, a program could
-reveal a secret by choosing whether to print, return, or repeat. Known secret
-expressions fail during checking; an `anys` value with a secret runtime value
-fails before control transfers in both portable and native execution.
+Conditions in ordinary `if` and `while`, the `while` limit, `match` subjects
+and patterns, and the source of `pick` must be public. Otherwise, a program
+could reveal a secret by choosing whether to print, return, or repeat. Known
+secret expressions fail during checking; an `anys` value with a secret runtime
+value fails before control transfers in both portable and native execution.
+
+The one deliberate exception is the red zone
+`secret::AUTO_VISIBLE_FLAG(asv_value) { ... }`. It may read an `ASV` value in
+`if`/`match` conditions and must assign the public boolean sink `VISIBLE` on
+every path. The sink may receive only a public boolean expression; assigning
+the secret itself, an arithmetic expression derived from it, output, calls,
+loops, returns, or other state is rejected. `SASV` values cannot enter this
+projection. Read the resulting public flag explicitly with
+`secret::READ_VISIBLE_FLAG(asv_value)`:
+
+```apl
+ASVInt token = 12
+AVInt std::main() {
+  secret::AUTO_VISIBLE_FLAG(token) {
+    if token >= 10 {
+      VISIBLE = true
+    } else {
+      VISIBLE = false
+    }
+  }
+  AVBool allowed = secret::READ_VISIBLE_FLAG(token)
+  out allowed
+  return 0
+}
+```
+
+When timing alignment is required, use the explicit `TIMED_IF` form. It must
+have an `else` branch; the runtime evaluates all conditions and all branch
+bodies in a fixed order before selecting the first matching public flag:
+
+```apl
+secret::AUTO_VISIBLE_FLAG(token) {
+  TIMED_IF (token >= 10) {
+    VISIBLE = true
+  } else {
+    VISIBLE = false
+  }
+}
+```
+
+An ordinary `if` or `match` remains a normal branch. APL does not silently
+turn it into a constant-time operation.
+
+The projection is explicit state. `secretup(token)` is rejected while a
+projection is active; clear it first with
+`secret::SET_VISIBLE_NONE(token)`. Clearing does not produce a public value,
+and a later `READ_VISIBLE_FLAG` fails until another red-zone block assigns a
+new projection. This keeps the transition to `SASV` visible in review:
+
+```apl
+secret::SET_VISIBLE_NONE(token)
+secretup(token)
+```
 Postfix `value++` and `value--` are equivalent to `value += 1` and
 `value -= 1`.
 
@@ -683,4 +736,7 @@ from left to right. An empty `target` leaves `value` unchanged.
 Protection downgrades are rejected across ordinary assignments, containers,
 function values, conversions, and mutations. `secretup` raises the protection
 of an eligible absolute variable. `info` exposes allowed type/protection
-metadata. Security primitives remain core language operations.
+metadata. Security primitives remain core language operations. `ASV` values can
+publish only the explicit boolean projection described above; `SASV` remains
+an opaque runtime-only value with no visible projection. The red-zone name is
+deliberately uppercase to make the security boundary stand out in source.

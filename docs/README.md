@@ -15,6 +15,10 @@ The active documentation is deliberately split by responsibility:
 - `windows-callbacks.md` - synchronous Win32 callback runtime design.
 - `threads.md` - experimental host-backed virtual trains, stations, graph,
   guards, ownership, and join/cancellation model.
+- `net.md` - raw TCP/TLS networking contract, host backend, and security boundary.
+- `httpA.md` - minimal HTTP/1.1 text client layered over `net`.
+- `wssA.md` - minimal WebSocket upgrade/framing layer over `net`; TLS is not
+  implemented yet.
 - `edge-case-generator-spec.md` - technical machine contract for generated tests.
 - `roadmap.md` - accepted and exploratory future design.
 - `manual/` - official Russian user guide, written as sequential chapters.

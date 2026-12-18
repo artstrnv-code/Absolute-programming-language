@@ -37,6 +37,18 @@ Other sources continue through the native compiler. The CLI exposes
 `apl compile-native-release <file> [output-directory]`; its executable is under
 `target/release/` in the generated package.
 
+For repeated native development builds, keep Cargo's cache in a stable
+directory instead of compiling the runtime from scratch for every package:
+
+```powershell
+$env:CARGO_TARGET_DIR = "D:\veles\.tmp\apl-native-target"
+$env:CARGO_BUILD_BUILD_DIR = "D:\veles\.tmp\apl-native-build"
+abs build .\examples\hello.apl
+```
+
+The CLI respects these standard Cargo variables. Without them, package-local
+target directories remain the default for compatibility and portability.
+
 The `appimage` name is reserved, but returns an unavailable-backend error until
 the Linux native target exists. Current Windows native builds still invoke
 the Rust/Cargo linker through `apl.exe`, so building and running require a

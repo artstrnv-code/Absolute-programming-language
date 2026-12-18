@@ -11,18 +11,19 @@ status document says it is implemented.
 4. Align diagnostics and remove stale compatibility behavior deliberately.
 5. Resume language growth only after the regression gate is green.
 
-The security contract still needs an explicit implicit-flow rule for `if` and
-`while` controlled by ASV/SASV values. The conservative options are rejecting
-secret predicates with observable bodies or tracking a protected program
-counter and tainting effects performed under it.
+The implicit-flow rule is now explicit: ordinary `if`, `while`, `match`, and
+`pick` control flow remains public-only. The only approved projection is the
+small `secret::AUTO_VISIBLE_FLAG(asv) { ... }` red zone, which allows only
+secret-dependent `if`/`match` decisions and a public boolean `VISIBLE` sink on
+every path. `SASV` has no visible projection.
 
 Future secret-branch work should also consider timing: equalize the execution
 of approved secret-dependent branches where a fixed-work implementation is
 possible. Merely padding branches to the same instruction count is insufficient
 because memory access, allocation, FFI, and scheduling can remain observable.
 Until a specific operation has a tested constant-time contract, reject
-secret-dependent control flow that can affect observable behavior. This is a
-security design task, not current APL syntax or a compiler guarantee.
+secret-dependent control flow outside that red zone. The red zone is a tested
+security primitive, not a general-purpose escape hatch.
 
 ## Near-Term Sequence
 
@@ -112,10 +113,13 @@ dependencies without changing the global store.
 The first source modules are math, console, bit operations, calendar datetime,
 deterministic random operations, monotonic timers, crypto, classes, tracked raw
 memory, filesystem, the host-backed threads contract, and the initial Windows
-system module. Planned packages still include path, system, wall-clock time,
-text, formatting, containers, higher-level allocators, networking, foreign
-interfaces, build/packaging, databases, code modification, and the Linux
-system module.
+system module. The experimental `net` contract now has a portable host TCP
+backend, with minimal TLS-backed `httpA` and `wssA` layers implemented above
+it. These layers intentionally omit persistent HTTP and advanced WebSocket
+frames. Other
+planned packages include path, system, wall-clock time, text, formatting,
+containers, higher-level allocators, foreign interfaces, build/packaging,
+databases, code modification, and the Linux system module.
 
 `automod` is planned with two versions: a wider VM implementation and a
 compiled implementation for the operations that can be supported there. The

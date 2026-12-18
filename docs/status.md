@@ -1,6 +1,6 @@
 # Implementation Status
 
-Updated: 2026-12-13.
+Updated: 2026-12-17.
 
 ## Implemented
 
@@ -121,9 +121,10 @@ Updated: 2026-12-13.
   corpus manifest.
 - Studio debugging currently executes the checked host runtime representation;
   named external `.aplmod` modules do not yet carry source maps for stepping.
-- The general implicit-flow policy for ordinary `if` and `while` predicates is
-  still being finalized. Thread `when` guards already have the stricter
-  public-control contract and reject ASV/SASV dependencies.
+- Ordinary `if`, `while`, `match`, `pick`, and thread guards enforce the
+  public-control contract. The only approved implicit-flow primitive is the
+  tested `secret::AUTO_VISIBLE_FLAG` red zone, which exposes only an explicit
+  public `VISIBLE` boolean; `SASV` remains opaque.
 - The Windows implementation is split between `windows` (typed DLL imports,
   constants, and capability operations) and `winABS` (APL wrappers and editable
   `WindowConfig`/`ControlConfig` classes). It includes generic child creation,
@@ -143,6 +144,14 @@ Updated: 2026-12-13.
   rectangles, ellipses, and polygons through a temporary backbuffer; polygon
   point arrays stay inside a scoped raw-memory buffer. Timed event waits let
   applications poll running processes while keeping their window responsive.
+- The `net` module now exposes raw TCP plus certificate-verified TLS handles
+  (`connect`, `tls_connect`, `listen`, `accept`, `send`, `receive`, `close`, and
+  timeout configuration). The portable and native runtimes implement the same
+  capability contract. `httpA` adds text HTTP/1.1 requests, HTTPS helpers, and
+  chunked-transfer decoding. `wssA` adds TLS Upgrade, masked frames with
+  extended lengths, continuation reassembly, automatic ping replies, and
+  explicit ping/pong/close helpers. Persistent HTTP pooling, compression,
+  HTTP/2, and WebSocket extensions remain planned.
 
 ## Open Regressions
 
@@ -156,14 +165,14 @@ raw-memory, crypto, Windows, and thread-focused suites remain green. The minimiz
 symptom.
 
 Several corpus outcomes still require an explicit language decision:
-short-circuit evaluation, out-of-range `set`, empty-string splitting, and
-implicit-flow security.
+short-circuit evaluation, out-of-range `set`, and empty-string splitting.
 
 ## Planned
 
 - Construction syntax and optional future struct output facilities.
 - Standard library package installation, version solving, and lockfiles.
-- Path, system, wall-clock time, text, formatting, containers, networking,
+- Path, system, wall-clock time, text, formatting, containers, advanced
+  networking,
   foreign, build, Linux, and the remaining Windows layer; expansion of the
   existing math, console, random, timer, and datetime modules.
 - Native object emission, platform linking, packaging, and freestanding/OS
