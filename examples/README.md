@@ -41,6 +41,7 @@ under `legacy/`.
 - `windows_rich_edit_replace_all.apl` - replace all forward whole-word matches and report the count.
 - `windows_rich_edit_ranges.apl` - bounded UTF-16 reads from RichEdit documents.
 - `windows_rich_edit_selection.apl` - safe `EN_SELCHANGE` callback data.
+- `../tools/apl_studio.apl` - the self-hosted APL Studio editor and runner.
 - `windows_rich_edit_position.apl` - convert RichEdit UTF-16 offsets to line and column.
 - `windows_lines.apl` - batch colored lines into a single backbuffer presentation.
 - `windows_ellipses.apl` - batch filled ellipses with colored outlines into one backbuffer presentation.
