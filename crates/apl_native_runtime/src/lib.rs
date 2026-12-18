@@ -13,6 +13,7 @@ use apl_raw_memory::{
     DESCRIPTOR_MAGIC,
 };
 use apl_windows::WindowsHost;
+#[cfg(windows)]
 use native_tls::{TlsConnector, TlsStream};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
@@ -648,6 +649,7 @@ struct RuntimeInput {
 #[derive(Debug)]
 enum NativeNetSocket {
     Stream(TcpStream),
+    #[cfg(windows)]
     TlsStream(TlsStream<TcpStream>),
     Listener(TcpListener),
 }
@@ -681,6 +683,7 @@ impl NativeNet {
     fn write_stream(&mut self, id: i64, payload: &[u8]) -> Result<usize, String> {
         match self.sockets.get_mut(&id) {
             Some(NativeNetSocket::Stream(stream)) => stream.write(payload).map_err(|error| error.to_string()),
+            #[cfg(windows)]
             Some(NativeNetSocket::TlsStream(stream)) => stream.write(payload).map_err(|error| error.to_string()),
             Some(NativeNetSocket::Listener(_)) => Err(format!("network ID `{id}` is a listener, not a stream")),
             None => Err(format!("unknown network socket ID `{id}`")),
@@ -690,6 +693,7 @@ impl NativeNet {
     fn read_stream(&mut self, id: i64, buffer: &mut [u8]) -> Result<usize, std::io::Error> {
         match self.sockets.get_mut(&id) {
             Some(NativeNetSocket::Stream(stream)) => stream.read(buffer),
+            #[cfg(windows)]
             Some(NativeNetSocket::TlsStream(stream)) => stream.read(buffer),
             Some(NativeNetSocket::Listener(_)) => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -708,6 +712,7 @@ impl NativeNet {
                 stream.set_read_timeout(timeout).map_err(|error| error.to_string())?;
                 stream.set_write_timeout(timeout).map_err(|error| error.to_string())?;
             }
+            #[cfg(windows)]
             Some(NativeNetSocket::TlsStream(stream)) => {
                 stream.get_mut().set_read_timeout(timeout).map_err(|error| error.to_string())?;
                 stream.get_mut().set_write_timeout(timeout).map_err(|error| error.to_string())?;
@@ -721,7 +726,11 @@ impl NativeNet {
     fn listener_accept(&mut self, id: i64) -> Result<Option<TcpStream>, String> {
         let listener = match self.sockets.get_mut(&id) {
             Some(NativeNetSocket::Listener(listener)) => listener,
-            Some(NativeNetSocket::Stream(_)) | Some(NativeNetSocket::TlsStream(_)) => {
+            Some(NativeNetSocket::Stream(_)) => {
+                return Err(format!("network ID `{id}` is a stream, not a listener"));
+            }
+            #[cfg(windows)]
+            Some(NativeNetSocket::TlsStream(_)) => {
                 return Err(format!("network ID `{id}` is a stream, not a listener"));
             }
             None => return Err(format!("unknown network listener ID `{id}`")),
@@ -2935,6 +2944,15 @@ pub unsafe extern "C" fn apl_rt_builtin_net_tls_connect(
     context: *mut NativeContext,
     _targets: *const *const AbiRecord,
 ) -> i32 {
+    #[cfg(not(windows))]
+    {
+        let _ = context;
+        return builtin(context, 2, |_context, _args| {
+            Err("net::tls_connect is not available in this minimal Linux runtime yet".to_owned())
+        });
+    }
+
+    #[cfg(windows)]
     builtin(context, 2, |context, args| {
         native_net_public(&args[0], "network TLS host")?;
         native_net_public(&args[1], "network TLS port")?;
@@ -3058,6 +3076,7 @@ pub unsafe extern "C" fn apl_rt_builtin_net_close(
         };
         match handle {
             NativeNetSocket::Stream(stream) => { let _ = stream.shutdown(Shutdown::Both); }
+            #[cfg(windows)]
             NativeNetSocket::TlsStream(mut stream) => { let _ = stream.shutdown(); }
             NativeNetSocket::Listener(_) => {}
         }

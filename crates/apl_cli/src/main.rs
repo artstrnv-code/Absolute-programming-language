@@ -1033,11 +1033,12 @@ fn finish_native_build(output: apl_compiler::NativeBuildOutput, compile: bool, r
     println!("assembly: {}", output.assembly_path.display());
     println!("manifest: {}", output.manifest_path.display());
     if compile {
-        compile_generated_package_with_profile(
+        compile_generated_package_with_profile_for_target(
             &output.package_name,
             &output.package_dir,
             &output.manifest_path,
             release,
+            &output.target,
         );
     } else {
         println!(
@@ -1057,6 +1058,22 @@ fn compile_generated_package_with_profile(
     manifest_path: &Path,
     release: bool,
 ) {
+    compile_generated_package_with_profile_for_target(
+        package_name,
+        package_dir,
+        manifest_path,
+        release,
+        "",
+    );
+}
+
+fn compile_generated_package_with_profile_for_target(
+    package_name: &str,
+    package_dir: &Path,
+    manifest_path: &Path,
+    release: bool,
+    target: &str,
+) {
     let manifest_path = manifest_path
         .canonicalize()
         .unwrap_or_else(|_| manifest_path.to_path_buf());
@@ -1075,6 +1092,9 @@ fn compile_generated_package_with_profile(
     };
     let mut command = process::Command::new("cargo");
     command.arg("build").arg("--offline");
+    if !target.is_empty() {
+        command.arg("--target").arg(target);
+    }
     if release {
         command.arg("--release");
     }
@@ -1093,9 +1113,17 @@ fn compile_generated_package_with_profile(
         process::exit(status.code().unwrap_or(1));
     }
 
-    let executable_name = format!("{}{}", package_name, env::consts::EXE_SUFFIX);
-    let executable_path = target_dir
-        .join(if release { "release" } else { "debug" })
-        .join(executable_name);
+    let executable_suffix = if target.contains("windows") {
+        ".exe"
+    } else {
+        ""
+    };
+    let executable_name = format!("{package_name}{executable_suffix}");
+    let profile_dir = if release { "release" } else { "debug" };
+    let executable_path = if target.is_empty() {
+        target_dir.join(profile_dir).join(executable_name)
+    } else {
+        target_dir.join(target).join(profile_dir).join(executable_name)
+    };
     println!("executable: {}", executable_path.display());
 }

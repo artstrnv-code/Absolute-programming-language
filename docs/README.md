@@ -16,6 +16,7 @@ The active documentation is deliberately split by responsibility:
 - `threads.md` - experimental host-backed virtual trains, stations, graph,
   guards, ownership, and join/cancellation model.
 - `net.md` - raw TCP/TLS networking contract, host backend, and security boundary.
+- `linux.md` - the minimal x86_64 Linux ELF target and Ubuntu build/run path.
 - `httpA.md` - minimal HTTP/1.1 text client layered over `net`.
 - `wssA.md` - minimal WebSocket upgrade/framing layer over `net`; TLS is not
   implemented yet.
