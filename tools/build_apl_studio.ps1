@@ -14,7 +14,10 @@ $cargoBuild = Join-Path $workspace ".tmp\apl-studio-cargo-build"
 $cargoTarget = Join-Path $workspace ".tmp\apl-studio-cargo-target"
 
 if ([string]::IsNullOrWhiteSpace($OutputPath)) {
-    $OutputPath = Join-Path (Split-Path -Parent $repo) "apl_studio_apl.exe"
+    # Keep the self-hosted Studio beside the compiler and standard modules.
+    # A detached binary cannot resolve include >> datetime (or any other
+    # installed library) when it is launched from an arbitrary directory.
+    $OutputPath = Join-Path $repo "dist\package\apl_studio.exe"
 }
 
 if (-not (Test-Path -LiteralPath $apl)) {
@@ -25,6 +28,7 @@ if (-not (Test-Path -LiteralPath $source)) {
 }
 
 New-Item -ItemType Directory -Force -Path (Join-Path $workspace ".tmp") | Out-Null
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $OutputPath) | Out-Null
 
 # Keep Cargo's build lock and target artifacts in the portable workspace.
 $env:CARGO_BUILD_BUILD_DIR = $cargoBuild

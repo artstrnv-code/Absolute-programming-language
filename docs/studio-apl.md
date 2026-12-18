@@ -20,8 +20,9 @@ Build the native binary with the portable Cargo workaround:
 powershell -ExecutionPolicy Bypass -File .\tools\build_apl_studio.ps1
 ```
 
-By default this writes `..\apl_studio_apl.exe`. Pass `-OutputPath` to place it
-inside a writable portable package directory.
+By default this writes the canonical `dist\package\apl_studio.exe`, beside
+`apl.exe` and the standard `libraries/` directory. Pass `-OutputPath` only when
+you intentionally need a separate development copy.
 
 The Rust Studio remains the bootstrap and fallback editor until this APL
 version gains the remaining product surface: richer syntax highlighting,
