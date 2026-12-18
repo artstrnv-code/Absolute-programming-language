@@ -34,6 +34,16 @@ pub enum Statement {
     FunctionDecl(FunctionDecl),
     StationDecl(StationDecl),
     ThreadDecl(ThreadDecl),
+    /// A controlled public projection of an ASV value.  The parser accepts
+    /// only the `secret::AUTO_VISIBLE_FLAG(value) { ... }` spelling; the
+    /// checker/runtime enforce the red-zone restrictions on its body.
+    SecretVisibleBlock {
+        source: Expression,
+        body: Vec<Statement>,
+    },
+    /// A branch inside a secret red zone whose conditions and bodies are
+    /// evaluated in a fixed order, independent of the selected path.
+    TimedIf(IfStatement),
     Go { destination: String, guard: Option<Expression> },
     Assignment(Assignment),
     InfoAssignment(InfoAssignment),
@@ -882,6 +892,14 @@ struct Checker {
     require_std_prefix: bool,
     checking_main: bool,
     return_contract: Option<FunctionContract>,
+    visible_projection_states: HashMap<String, VisibleProjectionState>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VisibleProjectionState {
+    Clear,
+    Active,
+    Unknown,
 }
 
 #[derive(Debug, Clone)]
@@ -1206,6 +1224,12 @@ impl Checker {
             Statement::FunctionDecl(function) => self.check_function_decl(function),
             Statement::StationDecl(station) => self.check_station_decl(station),
             Statement::ThreadDecl(thread) => self.check_thread_decl(thread),
+            Statement::SecretVisibleBlock { source, body } => {
+                self.check_secret_visible_block(source, body)
+            }
+            Statement::TimedIf(_) => Err(CheckError::InvalidOperation(
+                "TIMED_IF is only valid inside secret::AUTO_VISIBLE_FLAG".to_owned(),
+            )),
             Statement::Go { guard, .. } => {
                 if self.thread_depth == 0 {
                     return Err(CheckError::InvalidOperation("go requires a thread body".to_owned()));
@@ -1380,6 +1404,7 @@ impl Checker {
         // makes the body type-check against the complete set of slots without
         // exposing station fields to ordinary top-level code.
         let saved_symbols = std::mem::take(&mut self.symbols);
+        let saved_visible_projection_states = self.visible_projection_states.clone();
         // A train body keeps access to the program/library globals that the
         // host scheduler clones for each train.  Station fields are then
         // layered on top for the body currently being checked; a private
@@ -1403,6 +1428,7 @@ impl Checker {
         })();
 
         self.symbols = saved_symbols;
+        self.visible_projection_states = saved_visible_projection_states;
         result
     }
 
@@ -1482,6 +1508,7 @@ impl Checker {
         let enclosing_loop_depth = self.loop_depth;
         let enclosing_main = self.checking_main;
         let enclosing_return_contract = self.return_contract;
+        let enclosing_visible_projection_states = self.visible_projection_states.clone();
         self.loop_depth = 0;
         self.checking_main = function.name == "std::main";
         self.return_contract = Some(function.return_contract);
@@ -1512,6 +1539,7 @@ impl Checker {
         self.loop_depth = enclosing_loop_depth;
         self.checking_main = enclosing_main;
         self.return_contract = enclosing_return_contract;
+        self.visible_projection_states = enclosing_visible_projection_states;
         result
     }
 
@@ -1679,6 +1707,12 @@ impl Checker {
             return Err(CheckError::InvalidAssignmentTarget(name.to_owned()));
         }
 
+        if self.visible_projection_state(name) != VisibleProjectionState::Clear {
+            return Err(CheckError::InvalidOperation(format!(
+                "cannot secretup `{name}` while its visible projection is active; call secret::SET_VISIBLE_NONE first"
+            )));
+        }
+
         let Some(symbol) = self.symbols.get_mut(name) else {
             return Err(CheckError::UnknownVariable(name.to_owned()));
         };
@@ -1692,6 +1726,8 @@ impl Checker {
             VariableKind::Asv => VariableKind::Sasv,
             VariableKind::Sasv => return Err(CheckError::InvalidAssignmentTarget(name.to_owned())),
         };
+        self.visible_projection_states
+            .insert(name.to_owned(), VisibleProjectionState::Clear);
         Ok(())
     }
 
@@ -1726,13 +1762,268 @@ impl Checker {
 
     fn check_if(&mut self, if_statement: &IfStatement) -> Result<(), CheckError> {
         self.require_bool(&if_statement.condition)?;
+        let incoming = self.visible_projection_states.clone();
+        let mut exits = Vec::new();
+
+        self.visible_projection_states = incoming.clone();
         self.with_scope(|checker| checker.check_statements(&if_statement.body))?;
+        exits.push(self.visible_projection_states.clone());
         for branch in &if_statement.else_if_branches {
             self.require_bool(&branch.condition)?;
+            self.visible_projection_states = incoming.clone();
             self.with_scope(|checker| checker.check_statements(&branch.body))?;
+            exits.push(self.visible_projection_states.clone());
         }
         if let Some(body) = &if_statement.else_body {
+            self.visible_projection_states = incoming.clone();
             self.with_scope(|checker| checker.check_statements(body))?;
+            exits.push(self.visible_projection_states.clone());
+        } else {
+            // The condition may be false, so the path which skips the whole
+            // if-statement must participate in the merge.
+            exits.push(incoming);
+        }
+        self.merge_visible_projection_states(&exits);
+        Ok(())
+    }
+
+    /// Validate the deliberately tiny `secret::AUTO_VISIBLE_FLAG` red zone.
+    ///
+    /// Secret values may influence only a control-flow decision here.  The
+    /// only state which can leave the zone is the public boolean `VISIBLE`;
+    /// arbitrary statements, calls, output, loops and returns are rejected.
+    fn check_secret_visible_block(
+        &mut self,
+        source: &Expression,
+        body: &[Statement],
+    ) -> Result<(), CheckError> {
+        if self.function_depth == 0 && self.thread_depth == 0 {
+            return Err(CheckError::InvalidOperation(
+                "secret red zone must be inside a function or thread body".to_owned(),
+            ));
+        }
+        let source_info = self.check_expression(source)?;
+        if source_info.protection != ProtectionLevel::Asv {
+            return Err(CheckError::SecretExpressionDenied(
+                "secret red zone source must be ASV".to_owned(),
+            ));
+        }
+        let Some(source_name) = expression_variable_name(source) else {
+            return Err(CheckError::InvalidOperation(
+                "secret red zone source must be a variable".to_owned(),
+            ));
+        };
+        if !self.check_secret_visible_statements(body)? {
+            return Err(CheckError::InvalidOperation(
+                "secret red zone must assign VISIBLE on every path".to_owned(),
+            ));
+        }
+        self.visible_projection_states
+            .insert(source_name.to_owned(), VisibleProjectionState::Active);
+        Ok(())
+    }
+
+    /// Returns whether every path through `statements` assigns `VISIBLE`.
+    fn check_secret_visible_statements(
+        &mut self,
+        statements: &[Statement],
+    ) -> Result<bool, CheckError> {
+        let mut definitely_visible = false;
+        for statement in statements {
+            let assigned = match statement {
+                Statement::Assignment(assignment)
+                    if assignment.name == "VISIBLE"
+                        && assignment.operator == AssignmentOperator::Assign =>
+                {
+                    if !secret_visible_expression_is_pure(&assignment.value) {
+                        return Err(CheckError::InvalidOperation(
+                            "red zone expressions cannot call functions or read input".to_owned(),
+                        ));
+                    }
+                    let info = self.check_expression(&assignment.value)?;
+                    if info.protection != ProtectionLevel::Av {
+                        return Err(CheckError::SecretExpressionDenied(
+                            "VISIBLE must be assigned a public value".to_owned(),
+                        ));
+                    }
+                    if info.value_type != DynamicType::Value(ValueType::Bool)
+                        && info.value_type != DynamicType::VTime
+                    {
+                        return Err(CheckError::TypeMismatch {
+                            name: "VISIBLE".to_owned(),
+                            expected: ValueType::Bool,
+                            actual: info.reported_type(),
+                        });
+                    }
+                    true
+                }
+                Statement::Assignment(_) => {
+                    return Err(CheckError::InvalidOperation(
+                        "red zone may assign only VISIBLE".to_owned(),
+                    ));
+                }
+                Statement::If(if_statement) => {
+                    self.check_secret_visible_condition(&if_statement.condition)?;
+                    let then_visible = self.check_secret_visible_statements(&if_statement.body)?;
+                    let mut branches_visible = then_visible;
+                    for branch in &if_statement.else_if_branches {
+                        self.check_secret_visible_condition(&branch.condition)?;
+                        branches_visible &= self.check_secret_visible_statements(&branch.body)?;
+                    }
+                    let else_visible = if let Some(body) = &if_statement.else_body {
+                        self.check_secret_visible_statements(body)?
+                    } else {
+                        false
+                    };
+                    branches_visible && else_visible
+                }
+                Statement::TimedIf(if_statement) => {
+                    self.check_timed_visible_if(if_statement)?
+                }
+                Statement::Match(match_statement) => {
+                    let value = self.check_expression(&match_statement.value)?;
+                    let mut branches_visible = !match_statement.cases.is_empty();
+                    for case in &match_statement.cases {
+                        for pattern in &case.patterns {
+                            match pattern {
+                                MatchPattern::Value(pattern) => {
+                                    self.check_binary_expression(
+                                        &match_statement.value,
+                                        BinaryOperator::Equal,
+                                        pattern,
+                                    )?;
+                                }
+                                MatchPattern::InclusiveRange { start, end } => {
+                                    self.check_binary_expression(
+                                        &match_statement.value,
+                                        BinaryOperator::GreaterEqual,
+                                        start,
+                                    )?;
+                                    self.check_binary_expression(
+                                        &match_statement.value,
+                                        BinaryOperator::LessEqual,
+                                        end,
+                                    )?;
+                                }
+                            }
+                        }
+                        branches_visible &= self.check_secret_visible_statements(&case.body)?;
+                    }
+                    let default_visible = if let Some(body) = &match_statement.default_body {
+                        self.check_secret_visible_statements(body)?
+                    } else {
+                        false
+                    };
+                    let _ = value;
+                    branches_visible && default_visible
+                }
+                _ => {
+                    return Err(CheckError::InvalidOperation(
+                        "red zone permits only if/match and VISIBLE assignment".to_owned(),
+                    ));
+                }
+            };
+            definitely_visible |= assigned;
+        }
+        Ok(definitely_visible)
+    }
+
+    fn check_timed_visible_if(&mut self, if_statement: &IfStatement) -> Result<bool, CheckError> {
+        if if_statement.else_body.is_none() {
+            return Err(CheckError::InvalidOperation(
+                "TIMED_IF requires an else branch".to_owned(),
+            ));
+        }
+        self.check_timed_visible_condition(&if_statement.condition)?;
+        let mut branches_visible = self.check_timed_visible_statements(&if_statement.body)?;
+        for branch in &if_statement.else_if_branches {
+            self.check_timed_visible_condition(&branch.condition)?;
+            branches_visible &= self.check_timed_visible_statements(&branch.body)?;
+        }
+        branches_visible &= self.check_timed_visible_statements(
+            if_statement.else_body.as_deref().expect("checked above"),
+        )?;
+        Ok(branches_visible)
+    }
+
+    fn check_timed_visible_condition(&mut self, expression: &Expression) -> Result<(), CheckError> {
+        self.check_secret_visible_condition(expression)?;
+        let info = self.check_expression(expression)?;
+        if info.value_type != DynamicType::Value(ValueType::Bool) {
+            return Err(CheckError::TypeMismatch {
+                name: "TIMED_IF condition".to_owned(),
+                expected: ValueType::Bool,
+                actual: info.reported_type(),
+            });
+        }
+        Ok(())
+    }
+
+    /// TIMED_IF bodies must be data-free apart from the public VISIBLE sink;
+    /// in particular, an ordinary nested branch would reintroduce a timing
+    /// choice inside an otherwise aligned region.
+    fn check_timed_visible_statements(
+        &mut self,
+        statements: &[Statement],
+    ) -> Result<bool, CheckError> {
+        let mut definitely_visible = false;
+        for statement in statements {
+            let assigned = match statement {
+                Statement::Assignment(assignment)
+                    if assignment.name == "VISIBLE"
+                        && assignment.operator == AssignmentOperator::Assign =>
+                {
+                    if !secret_visible_expression_is_pure(&assignment.value) {
+                        return Err(CheckError::InvalidOperation(
+                            "TIMED_IF expressions cannot call functions or read input".to_owned(),
+                        ));
+                    }
+                    let info = self.check_expression(&assignment.value)?;
+                    if info.protection != ProtectionLevel::Av {
+                        return Err(CheckError::SecretExpressionDenied(
+                            "VISIBLE must be assigned a public value".to_owned(),
+                        ));
+                    }
+                    if info.value_type != DynamicType::Value(ValueType::Bool)
+                        && info.value_type != DynamicType::VTime
+                    {
+                        return Err(CheckError::TypeMismatch {
+                            name: "VISIBLE".to_owned(),
+                            expected: ValueType::Bool,
+                            actual: info.reported_type(),
+                        });
+                    }
+                    true
+                }
+                Statement::TimedIf(if_statement) => self.check_timed_visible_if(if_statement)?,
+                _ => {
+                    return Err(CheckError::InvalidOperation(
+                        "TIMED_IF branches may contain only VISIBLE assignments or nested TIMED_IF"
+                            .to_owned(),
+                    ));
+                }
+            };
+            definitely_visible |= assigned;
+        }
+        Ok(definitely_visible)
+    }
+
+    fn check_secret_visible_condition(&mut self, expression: &Expression) -> Result<(), CheckError> {
+        if !secret_visible_expression_is_pure(expression) {
+            return Err(CheckError::InvalidOperation(
+                "red zone expressions cannot call functions or read input".to_owned(),
+            ));
+        }
+        let info = self.check_expression(expression)?;
+        if !matches!(
+            info.value_type,
+            DynamicType::Value(ValueType::Bool) | DynamicType::VTime
+        ) {
+            return Err(CheckError::TypeMismatch {
+                name: "secret red zone condition".to_owned(),
+                expected: ValueType::Bool,
+                actual: info.reported_type(),
+            });
         }
         Ok(())
     }
@@ -1758,16 +2049,25 @@ impl Checker {
             }
         }
         self.require_bool(&while_statement.condition)?;
+        let incoming = self.visible_projection_states.clone();
+        let mut exits = vec![incoming.clone()];
         self.loop_depth += 1;
+        self.visible_projection_states = incoming.clone();
         let result = self.with_scope(|checker| checker.check_statements(&while_statement.body));
         self.loop_depth -= 1;
         result?;
+        exits.push(self.visible_projection_states.clone());
         if let Some(body) = &while_statement.limit_body {
+            self.visible_projection_states = incoming.clone();
             self.with_scope(|checker| checker.check_statements(body))?;
+            exits.push(self.visible_projection_states.clone());
         }
         if let Some(body) = &while_statement.else_body {
+            self.visible_projection_states = incoming.clone();
             self.with_scope(|checker| checker.check_statements(body))?;
+            exits.push(self.visible_projection_states.clone());
         }
+        self.merge_visible_projection_states(&exits);
         Ok(())
     }
 
@@ -1776,6 +2076,8 @@ impl Checker {
         if value_info.protection != ProtectionLevel::Av {
             return Err(CheckError::SecretExpressionDenied("match value".to_owned()));
         }
+        let incoming = self.visible_projection_states.clone();
+        let mut exits = Vec::new();
         let mut previous_patterns: Vec<&MatchPattern> = Vec::new();
         for case in &match_statement.cases {
             for pattern in &case.patterns {
@@ -1819,11 +2121,18 @@ impl Checker {
                     }
                 }
             }
+            self.visible_projection_states = incoming.clone();
             self.with_scope(|checker| checker.check_statements(&case.body))?;
+            exits.push(self.visible_projection_states.clone());
         }
         if let Some(body) = &match_statement.default_body {
+            self.visible_projection_states = incoming.clone();
             self.with_scope(|checker| checker.check_statements(body))?;
+            exits.push(self.visible_projection_states.clone());
+        } else {
+            exits.push(incoming);
         }
+        self.merge_visible_projection_states(&exits);
         Ok(())
     }
 
@@ -1837,6 +2146,7 @@ impl Checker {
                 pick_statement.item_name.clone(),
             ));
         }
+        let incoming = self.visible_projection_states.clone();
         let value_info = self.check_expression(&pick_statement.value)?;
         if value_info.protection != ProtectionLevel::Av {
             return Err(CheckError::SecretExpressionDenied("pick source".to_owned()));
@@ -1851,12 +2161,15 @@ impl Checker {
             )));
         }
         self.loop_depth += 1;
+        self.visible_projection_states = incoming.clone();
         let result = self.with_scope(|checker| {
             checker.declare_vtime(pick_statement.item_name.clone(), value_info.protection);
             checker.check_statements(&pick_statement.body)
         });
         self.loop_depth -= 1;
-        result
+        result?;
+        self.merge_visible_projection_states(&[incoming, self.visible_projection_states.clone()]);
+        Ok(())
     }
 
     fn require_bool(&mut self, expression: &Expression) -> Result<(), CheckError> {
@@ -2038,6 +2351,98 @@ impl Checker {
                 return Ok(ExpressionInfo {
                     value_type,
                     protection,
+                });
+            }
+            "secret.READ_VISIBLE_FLAG" => {
+                if args.len() != 1 {
+                    return Err(CheckError::WrongArgumentCount {
+                        name: name.to_owned(),
+                        expected: 1,
+                        actual: args.len(),
+                    });
+                }
+                let source = self.check_expression(&args[0])?;
+                if source.protection != ProtectionLevel::Asv {
+                    return Err(CheckError::SecretExpressionDenied(
+                        "visible projection source must be ASV".to_owned(),
+                    ));
+                }
+                if expression_variable_name(&args[0]).is_none() {
+                    return Err(CheckError::InvalidOperation(
+                        "visible projection source must be a variable".to_owned(),
+                    ));
+                }
+                return Ok(ExpressionInfo::value(ValueType::Bool, ProtectionLevel::Av));
+            }
+            "secret.SET_VISIBLE_NONE" => {
+                if args.len() != 1 {
+                    return Err(CheckError::WrongArgumentCount {
+                        name: name.to_owned(),
+                        expected: 1,
+                        actual: args.len(),
+                    });
+                }
+                let source = self.check_expression(&args[0])?;
+                if source.protection != ProtectionLevel::Asv {
+                    return Err(CheckError::SecretExpressionDenied(
+                        "visible projection source must be ASV".to_owned(),
+                    ));
+                }
+                let Some(source_name) = expression_variable_name(&args[0]) else {
+                    return Err(CheckError::InvalidOperation(
+                        "visible projection source must be a variable".to_owned(),
+                    ));
+                };
+                self.visible_projection_states
+                    .insert(source_name.to_owned(), VisibleProjectionState::Clear);
+                return Ok(ExpressionInfo::value(ValueType::Bool, ProtectionLevel::Av));
+            }
+            "net_connect" | "net_tls_connect" | "net_listen" | "net_accept" | "net_send"
+            | "net_receive" | "net_close" | "net_set_timeout" => {
+                let expected = match name {
+                    "net_connect" | "net_tls_connect" | "net_listen" | "net_send" | "net_receive" | "net_set_timeout" => 2,
+                    "net_accept" | "net_close" => 1,
+                    _ => unreachable!(),
+                };
+                if args.len() != expected {
+                    return Err(CheckError::WrongArgumentCount {
+                        name: name.to_owned(), expected, actual: args.len(),
+                    });
+                }
+                let checked = args.iter()
+                    .map(|arg| self.check_expression(arg))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let expected_types: &[ValueType] = match name {
+                    "net_connect" | "net_tls_connect" | "net_listen" => &[ValueType::Str, ValueType::Int],
+                    "net_accept" | "net_close" => &[ValueType::Int],
+                    "net_send" => &[ValueType::Int, ValueType::Bytes],
+                    "net_receive" | "net_set_timeout" => &[ValueType::Int, ValueType::Int],
+                    _ => unreachable!(),
+                };
+                for (index, (info, expected_type)) in checked.iter().zip(expected_types).enumerate() {
+                    let type_ok = matches!(&info.value_type, DynamicType::Value(actual) if actual == expected_type)
+                        || matches!(info.value_type, DynamicType::VTime);
+                    if !type_ok {
+                        return Err(CheckError::InvalidOperation(format!(
+                            "{name} argument {} has an incompatible type", index + 1
+                        )));
+                    }
+                    if info.protection != ProtectionLevel::Av {
+                        return Err(CheckError::SecretExpressionDenied(format!(
+                            "{name} accepts public arguments only"
+                        )));
+                    }
+                }
+                let value_type = match name {
+                    "net_send" => ValueType::Int,
+                    "net_receive" => ValueType::Bytes,
+                    "net_close" | "net_set_timeout" => ValueType::Bool,
+                    _ => ValueType::List,
+                };
+                return Ok(if matches!(name, "net_connect" | "net_tls_connect" | "net_listen" | "net_accept") {
+                    ExpressionInfo { value_type: DynamicType::VTime, protection: ProtectionLevel::Av }
+                } else {
+                    ExpressionInfo::value(value_type, ProtectionLevel::Av)
                 });
             }
             "windows_available"
@@ -2980,6 +3385,46 @@ impl Checker {
         result
     }
 
+    fn visible_projection_state(&self, name: &str) -> VisibleProjectionState {
+        self.visible_projection_states
+            .get(name)
+            .copied()
+            .unwrap_or(VisibleProjectionState::Clear)
+    }
+
+    fn merge_visible_projection_states(
+        &mut self,
+        states: &[HashMap<String, VisibleProjectionState>],
+    ) {
+        let names = states
+            .iter()
+            .flat_map(|state| state.keys().cloned())
+            .collect::<HashSet<_>>();
+        let mut merged = HashMap::new();
+        for name in names {
+            let first = states
+                .first()
+                .and_then(|state| state.get(&name).copied())
+                .unwrap_or(VisibleProjectionState::Clear);
+            let same = states.iter().all(|state| {
+                state
+                    .get(&name)
+                    .copied()
+                    .unwrap_or(VisibleProjectionState::Clear)
+                    == first
+            });
+            merged.insert(
+                name,
+                if same {
+                    first
+                } else {
+                    VisibleProjectionState::Unknown
+                },
+            );
+        }
+        self.visible_projection_states = merged;
+    }
+
     fn declare_vtime(&mut self, name: String, protection: ProtectionLevel) {
         self.declare_vtime_with_alias(name, protection, None);
     }
@@ -3099,6 +3544,49 @@ fn expression_variable_name(expression: &Expression) -> Option<&str> {
     }
 }
 
+fn secret_visible_expression_is_pure(expression: &Expression) -> bool {
+    match expression {
+        Expression::Literal(_)
+        | Expression::None
+        | Expression::Variable(_)
+        | Expression::SelfCheck(_) => true,
+        Expression::Input | Expression::NamedInput(_) | Expression::SecretInput => false,
+        Expression::Call { .. } => false,
+        Expression::Unpack(inner) | Expression::Grouped(inner) => {
+            secret_visible_expression_is_pure(inner)
+        }
+        Expression::ListLiteral(elements) => elements
+            .iter()
+            .all(|element| secret_visible_expression_is_pure(&element.value)),
+        Expression::Index { target, index } => {
+            secret_visible_expression_is_pure(target)
+                && secret_visible_expression_is_pure(index)
+        }
+        Expression::Slice {
+            target,
+            start,
+            end,
+            step,
+        } => {
+            secret_visible_expression_is_pure(target)
+                && start
+                    .as_deref()
+                    .is_none_or(secret_visible_expression_is_pure)
+                && end
+                    .as_deref()
+                    .is_none_or(secret_visible_expression_is_pure)
+                && step
+                    .as_deref()
+                    .is_none_or(secret_visible_expression_is_pure)
+        }
+        Expression::Unary { expression, .. } => secret_visible_expression_is_pure(expression),
+        Expression::Binary { left, right, .. } => {
+            secret_visible_expression_is_pure(left)
+                && secret_visible_expression_is_pure(right)
+        }
+    }
+}
+
 pub fn validate_variable_name(name: &str) -> Result<(), CheckError> {
     if name.is_empty()
         || is_reserved_word(name)
@@ -3174,6 +3662,14 @@ const STANDARD_EXPORTS: &[&str] = &[
     "fs_write_bytes",
     "fs_exists",
     "fs_remove",
+    "net_connect",
+    "net_tls_connect",
+    "net_listen",
+    "net_accept",
+    "net_send",
+    "net_receive",
+    "net_close",
+    "net_set_timeout",
     "sha1",
     "sha256",
     "sha512",
@@ -3452,6 +3948,10 @@ fn validate_standard_call_prefixes(
                 validate_standard_call_prefixes(&thread.fields, std_open)?;
                 validate_standard_call_prefixes(&thread.body, std_open)?;
             }
+            Statement::SecretVisibleBlock { source, body } => {
+                validate_expression_prefixes(source, std_open)?;
+                validate_standard_call_prefixes(body, std_open)?;
+            }
             Statement::Go { guard, .. } => {
                 if let Some(guard) = guard {
                     validate_expression_prefixes(guard, std_open)?;
@@ -3483,6 +3983,17 @@ fn validate_standard_call_prefixes(
                 validate_expression_prefixes(expression, std_open)?
             }
             Statement::If(if_statement) => {
+                validate_expression_prefixes(&if_statement.condition, std_open)?;
+                validate_standard_call_prefixes(&if_statement.body, std_open)?;
+                for branch in &if_statement.else_if_branches {
+                    validate_expression_prefixes(&branch.condition, std_open)?;
+                    validate_standard_call_prefixes(&branch.body, std_open)?;
+                }
+                if let Some(body) = &if_statement.else_body {
+                    validate_standard_call_prefixes(body, std_open)?;
+                }
+            }
+            Statement::TimedIf(if_statement) => {
                 validate_expression_prefixes(&if_statement.condition, std_open)?;
                 validate_standard_call_prefixes(&if_statement.body, std_open)?;
                 for branch in &if_statement.else_if_branches {

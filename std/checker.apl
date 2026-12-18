@@ -23,6 +23,14 @@ add(checker.STANDARD_EXPORTS, "fs_append")
 add(checker.STANDARD_EXPORTS, "fs_write_bytes")
 add(checker.STANDARD_EXPORTS, "fs_exists")
 add(checker.STANDARD_EXPORTS, "fs_remove")
+add(checker.STANDARD_EXPORTS, "net_connect")
+add(checker.STANDARD_EXPORTS, "net_tls_connect")
+add(checker.STANDARD_EXPORTS, "net_listen")
+add(checker.STANDARD_EXPORTS, "net_accept")
+add(checker.STANDARD_EXPORTS, "net_send")
+add(checker.STANDARD_EXPORTS, "net_receive")
+add(checker.STANDARD_EXPORTS, "net_close")
+add(checker.STANDARD_EXPORTS, "net_set_timeout")
 add(checker.STANDARD_EXPORTS, "windows_retire_handle")
 add(checker.STANDARD_EXPORTS, "windows_adopt_handle")
 add(checker.STANDARD_EXPORTS, "windows_start_interactive_process")
@@ -960,6 +968,15 @@ func anys VTime checker.builtin_arity(anys VTime name) {
   if ((name == "fs_write") or (name == "fs_append")) or (name == "fs_write_bytes") {
     return 2
   }
+  if (((name == "net_connect") or (name == "net_tls_connect")) or (name == "net_listen")) or (name == "net_send") {
+    return 2
+  }
+  if (name == "net_receive") or (name == "net_set_timeout") {
+    return 2
+  }
+  if (name == "net_accept") or (name == "net_close") {
+    return 1
+  }
   if (((name == "sha1") or (name == "sha256")) or (name == "sha512")) or (name == "sha3_384") {
     return 1
   }
@@ -1460,6 +1477,18 @@ func anys VTime checker.call_result_type(anys VTime name, anys VTime args, anys 
   }
   if (((((name == "fs_write") or (name == "fs_append")) or (name == "fs_write_bytes")) or (name == "fs_exists")) or (name == "fs_remove")) {
     return "Bool"
+  }
+  if name == "net_receive" {
+    return "Bytes"
+  }
+  if name == "net_send" {
+    return "Int"
+  }
+  if (name == "net_close") or (name == "net_set_timeout") {
+    return "Bool"
+  }
+  if (((name == "net_connect") or (name == "net_tls_connect")) or (name == "net_listen")) or (name == "net_accept") {
+    return "VTime"
   }
   if (((name == "sha1") or (name == "sha256")) or (name == "sha512")) or (name == "sha3_384") {
     return "Bytes"
@@ -2631,6 +2660,54 @@ func anys VTime checker.validate_builtin_argument_types(anys VTime expression, a
       return checker.validate_public_expressions(args, names, name)
     }
     return checker.fail(names, "fs_write_bytes(path, value) requires Str and Bytes")
+  }
+  if name == "net_connect" {
+    if (checker.type_allows(checker.expr_type(get(args, 0), names), "Str")) and (checker.type_allows(checker.expr_type(get(args, 1), names), "Int")) {
+      return checker.validate_public_expressions(args, names, name)
+    }
+    return checker.fail(names, "net_connect(host, port) requires Str and Int")
+  }
+  if name == "net_tls_connect" {
+    if (checker.type_allows(checker.expr_type(get(args, 0), names), "Str")) and (checker.type_allows(checker.expr_type(get(args, 1), names), "Int")) {
+      return checker.validate_public_expressions(args, names, name)
+    }
+    return checker.fail(names, "net_tls_connect(host, port) requires Str and Int")
+  }
+  if name == "net_listen" {
+    if (checker.type_allows(checker.expr_type(get(args, 0), names), "Str")) and (checker.type_allows(checker.expr_type(get(args, 1), names), "Int")) {
+      return checker.validate_public_expressions(args, names, name)
+    }
+    return checker.fail(names, "net_listen(host, port) requires Str and Int")
+  }
+  if name == "net_accept" {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Int") {
+      return checker.validate_public_expressions(args, names, name)
+    }
+    return checker.fail(names, "net_accept(listener) requires Int")
+  }
+  if name == "net_send" {
+    if (checker.type_allows(checker.expr_type(get(args, 0), names), "Int")) and (checker.type_allows(checker.expr_type(get(args, 1), names), "Bytes")) {
+      return checker.validate_public_expressions(args, names, name)
+    }
+    return checker.fail(names, "net_send(socket, payload) requires Int and Bytes")
+  }
+  if name == "net_receive" {
+    if (checker.type_allows(checker.expr_type(get(args, 0), names), "Int")) and (checker.type_allows(checker.expr_type(get(args, 1), names), "Int")) {
+      return checker.validate_public_expressions(args, names, name)
+    }
+    return checker.fail(names, "net_receive(socket, limit) requires Int and Int")
+  }
+  if name == "net_close" {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Int") {
+      return checker.validate_public_expression(get(args, 0), names, name)
+    }
+    return checker.fail(names, "net_close(socket) requires Int")
+  }
+  if name == "net_set_timeout" {
+    if (checker.type_allows(checker.expr_type(get(args, 0), names), "Int")) and (checker.type_allows(checker.expr_type(get(args, 1), names), "Int")) {
+      return checker.validate_public_expressions(args, names, name)
+    }
+    return checker.fail(names, "net_set_timeout(socket, milliseconds) requires Int and Int")
   }
   if (((name == "sha1") or (name == "sha256")) or (name == "sha512")) or (name == "sha3_384") {
     if checker.type_allows(checker.expr_type(get(args, 0), names), "Bytes") {

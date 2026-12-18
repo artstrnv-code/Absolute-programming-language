@@ -1566,20 +1566,27 @@ mod platform {
                 .queue
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let coalescible_mouse_move = matches!(
+            let coalescible_window_event = matches!(
                 kind,
                 CallbackKind::WindowProcedure | CallbackKind::WindowProcedureDefault
-            ) && arguments.get(1) == Some(&(i64::from(WM_MOUSEMOVE)));
-            if coalescible_mouse_move {
-                if let Some(previous) = queue.events.back_mut() {
-                    if previous.first() == arguments.first()
-                        && previous.get(1) == arguments.get(1)
-                    {
-                        // Mouse movement reports current pointer state. Keep the
-                        // newest adjacent position instead of queueing stale ones.
-                        *previous = arguments;
-                        return;
-                    }
+            ) && matches!(
+                arguments.get(1).copied(),
+                Some(message)
+                    if message == i64::from(WM_MOUSEMOVE)
+                        || message == i64::from(WM_PAINT)
+                        || message == i64::from(WM_SIZE)
+                        || message == i64::from(WM_MOVE)
+            );
+            if coalescible_window_event {
+                if let Some(previous) = queue.events.iter_mut().rev().find(|previous| {
+                    previous.first() == arguments.first() && previous.get(1) == arguments.get(1)
+                }) {
+                    // Mouse movement, repaint, move, and resize messages report
+                    // current window state. Keep only the newest pending state;
+                    // replaying stale geometry/paint notifications can otherwise
+                    // fill the bounded callback queue during a resize.
+                    *previous = arguments;
+                    return;
                 }
             }
             if queue.events.len() == CALLBACK_QUEUE_LIMIT {
@@ -4456,6 +4463,32 @@ mod tests {
         assert_eq!(unsafe { callback(std::ptr::null_mut(), 1, 2, 3) }, 0);
         assert!(host.next_callback(9001).is_err());
         host.discard_callback(replacement.identity);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn coalesces_repaint_and_geometry_callbacks_before_the_queue_limit() {
+        type Callback =
+            unsafe extern "system" fn(*mut core::ffi::c_void, u32, usize, isize) -> isize;
+
+        let mut host = WindowsHost::default();
+        let registration = host.create_callback("WNDPROC", 0).unwrap();
+        host.attach_callback(registration.identity, 9002).unwrap();
+        let callback: Callback =
+            unsafe { std::mem::transmute::<usize, Callback>(registration.address as usize) };
+
+        for size in 0..5000usize {
+            assert_eq!(
+                unsafe { callback(0x1234usize as *mut core::ffi::c_void, 0x000F, size, 0) },
+                0
+            );
+        }
+        let event = host.next_callback(9002).unwrap().expect("coalesced paint event");
+        assert_eq!(event[0], 0x1234);
+        assert_eq!(event[1], 0x000F);
+        assert_eq!(event[2], 4999);
+        assert_eq!(host.next_callback(9002).unwrap(), None);
+        assert!(host.destroy_callback(9002).unwrap());
     }
 
     #[test]

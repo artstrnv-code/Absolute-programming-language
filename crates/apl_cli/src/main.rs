@@ -6,6 +6,35 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+fn contains_secret_visible_block(statements: &[apl_core::Statement]) -> bool {
+    statements.iter().any(|statement| match statement {
+        apl_core::Statement::SecretVisibleBlock { .. } => true,
+        apl_core::Statement::FunctionDecl(function) => contains_secret_visible_block(&function.body),
+        apl_core::Statement::StationDecl(station) => station.fields.iter().any(|field|
+            contains_secret_visible_block(std::slice::from_ref(field.declaration.as_ref()))),
+        apl_core::Statement::ThreadDecl(thread) => {
+            contains_secret_visible_block(&thread.fields)
+                || contains_secret_visible_block(&thread.body)
+        }
+        apl_core::Statement::If(if_statement) => {
+            contains_secret_visible_block(&if_statement.body)
+                || if_statement.else_if_branches.iter().any(|branch| contains_secret_visible_block(&branch.body))
+                || if_statement.else_body.as_deref().is_some_and(contains_secret_visible_block)
+        }
+        apl_core::Statement::While(while_statement) => {
+            contains_secret_visible_block(&while_statement.body)
+                || while_statement.limit_body.as_deref().is_some_and(contains_secret_visible_block)
+                || while_statement.else_body.as_deref().is_some_and(contains_secret_visible_block)
+        }
+        apl_core::Statement::Match(match_statement) => {
+            match_statement.cases.iter().any(|case| contains_secret_visible_block(&case.body))
+                || match_statement.default_body.as_deref().is_some_and(contains_secret_visible_block)
+        }
+        apl_core::Statement::Pick(pick_statement) => contains_secret_visible_block(&pick_statement.body),
+        _ => false,
+    })
+}
+
 fn main() {
     let mut args = env::args().skip(1);
     let Some(mut command) = args.next() else {
@@ -55,6 +84,33 @@ fn main() {
                             Ok(report) => print_thread_report(report),
                             Err(error) => {
                                 eprintln!("thread run error: {error:?}");
+                                process::exit(1);
+                            }
+                        }
+                    }
+                    return;
+                }
+
+                if contains_secret_visible_block(&program.statements) {
+                    let checked = apl_compiler::checked_program_with_prelude(
+                        apl_compiler::STANDARD_PRELUDE,
+                        &source,
+                    )
+                    .unwrap_or_else(|error| {
+                        exit_compile_error(&command, error);
+                    });
+                    if command == "check" {
+                        println!("ok: host-runtime program");
+                    } else {
+                        let input = read_input();
+                        match apl_runtime::run_program_with_arguments(
+                            &checked,
+                            input,
+                            &input_arguments,
+                        ) {
+                            Ok(output) => print!("{}", output.stdout),
+                            Err(error) => {
+                                eprintln!("runtime error: {error:?}");
                                 process::exit(1);
                             }
                         }
@@ -529,12 +585,12 @@ fn main() {
                 });
                 let program = apl_parser::parse_program(&source)
                     .unwrap_or_else(|error| exit_compile_error("compile-auto", error.into()));
-                if program.statements.iter().any(|statement|
-                    matches!(statement, apl_core::Statement::ThreadDecl(_))) {
+                if contains_secret_visible_block(&program.statements)
+                    || program.statements.iter().any(|statement| matches!(statement, apl_core::Statement::ThreadDecl(_))) {
                     let output = apl_compiler::build_executable_package(
                         Path::new(&path), &output_dir, apl_compiler::STANDARD_PRELUDE,
                     ).unwrap_or_else(|error| exit_compile_error("compile-auto", error));
-                    println!("thread program: host runtime backend");
+                    println!("program requires host runtime backend");
                     compile_generated_package_with_profile(
                         &output.package_name, &output.package_dir, &output.manifest_path,
                         command == "compile-auto-release",
@@ -639,17 +695,17 @@ fn main() {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| default_build_dir(&path));
 
-            let is_thread_program = matches!(command.as_str(), "build" | "compile")
+            let is_host_program = matches!(command.as_str(), "build" | "compile")
                 && fs::read_to_string(&path).ok()
                     .and_then(|source| apl_parser::parse_program(&source).ok())
-                    .is_some_and(|program| program.statements.iter().any(|statement|
-                        matches!(statement, apl_core::Statement::ThreadDecl(_))));
-            if is_thread_program {
+                    .is_some_and(|program| contains_secret_visible_block(&program.statements)
+                        || program.statements.iter().any(|statement| matches!(statement, apl_core::Statement::ThreadDecl(_))));
+            if is_host_program {
                 match apl_compiler::build_executable_package(
                     Path::new(&path), &output_dir, apl_compiler::STANDARD_PRELUDE,
                 ) {
                     Ok(output) => {
-                        println!("generated: {}", output.package_dir.display());
+                        println!("generated host-runtime package: {}", output.package_dir.display());
                         println!("manifest: {}", output.manifest_path.display());
                         println!("artifact: {}", output.ir_path.display());
                         if command == "compile" {
@@ -770,9 +826,18 @@ fn run_native_interactive(path: &str, input_arguments: &[String]) -> Result<Exit
     let output =
         apl_compiler::build_native_executable_package(Path::new(path), &build_directory, target)
             .map_err(|error| format!("{error:?}"))?;
-    let cargo_target = env::temp_dir()
-        .join("apl-interactive-target")
-        .join(&output.package_name);
+    let cargo_target = env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            env::temp_dir()
+                .join("apl-interactive-target")
+                .join(&output.package_name)
+        });
+    let cargo_target = if cargo_target.is_absolute() {
+        cargo_target
+    } else {
+        output.package_dir.join(cargo_target)
+    };
     let manifest = output
         .manifest_path
         .canonicalize()
@@ -995,6 +1060,19 @@ fn compile_generated_package_with_profile(
     let manifest_path = manifest_path
         .canonicalize()
         .unwrap_or_else(|_| manifest_path.to_path_buf());
+    let target_dir = env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            manifest_path
+                .parent()
+                .expect("manifest has a parent")
+                .join("target")
+        });
+    let target_dir = if target_dir.is_absolute() {
+        target_dir
+    } else {
+        package_dir.join(target_dir)
+    };
     let mut command = process::Command::new("cargo");
     command.arg("build").arg("--offline");
     if release {
@@ -1003,7 +1081,7 @@ fn compile_generated_package_with_profile(
     let status = command
         .arg("--manifest-path")
         .arg(&manifest_path)
-        .env("CARGO_TARGET_DIR", manifest_path.parent().expect("manifest has a parent").join("target"))
+        .env("CARGO_TARGET_DIR", &target_dir)
         .current_dir(package_dir)
         .status()
         .unwrap_or_else(|error| {
@@ -1016,8 +1094,7 @@ fn compile_generated_package_with_profile(
     }
 
     let executable_name = format!("{}{}", package_name, env::consts::EXE_SUFFIX);
-    let executable_path = package_dir
-        .join("target")
+    let executable_path = target_dir
         .join(if release { "release" } else { "debug" })
         .join(executable_name);
     println!("executable: {}", executable_path.display());

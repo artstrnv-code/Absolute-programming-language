@@ -1001,6 +1001,17 @@ pub fn build_native_executable_package(
     target: &str,
 ) -> Result<NativeBuildOutput, CompileError> {
     let source = fs::read_to_string(source_path)?;
+    let parsed = apl_parser::parse_program(&source)?;
+    if parsed
+        .statements
+        .iter()
+        .any(|statement| matches!(statement, apl_core::Statement::SecretVisibleBlock { .. }))
+    {
+        return Err(CompileError::Bootstrap(
+            "secret red zones require the host runtime backend; use `compile-auto` or `build-host`"
+                .to_owned(),
+        ));
+    }
     let assembly = compile_assembly_for_source(source_path, &source, target)?;
 
     build_native_package(source_path, output_dir, target, &assembly)

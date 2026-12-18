@@ -12,3 +12,4 @@ apl_raw_memory = { path = "../apl_raw_memory" }
 apl_crypto = { path = "../apl_crypto" }
 apl_windows = { path = "../apl_windows" }
 serde_json = "1"
+native-tls = "0.2"

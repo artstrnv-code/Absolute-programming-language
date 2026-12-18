@@ -9,9 +9,12 @@ use apl_raw_memory::{
 };
 use apl_windows::WindowsHost;
 use apl_threads::{Continuation as TrainContinuation, Engine as TrainEngine, Guard as TrainGuard, PoolRun, PoolRunReport, TrainId, TrainState, TrainStep};
+use native_tls::{TlsConnector, TlsStream};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fs,
+    io::{Read, Write},
+    net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs},
     sync::{atomic::{AtomicI64, Ordering}, Arc, RwLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -1288,6 +1291,16 @@ enum StatementOp {
         cases: Vec<(Vec<CompiledMatchPattern>, BlockId)>,
         default_body: Option<BlockId>,
     },
+    SecretVisibleFlag {
+        source: CompiledExpression,
+        source_name: String,
+        body: BlockId,
+    },
+    TimedIf {
+        branches: Vec<(CompiledExpression, BlockId)>,
+        else_body: BlockId,
+    },
+    SetVisibleFlag(CompiledExpression),
     Break,
     Continue,
 }
@@ -2663,10 +2676,28 @@ impl StatementCompiler {
             Statement::FunctionDecl(_) => return Ok(Vec::new()),
             Statement::StationDecl(_) => return Err(RuntimeError::Message("station execution is not connected to the APL runtime yet".to_owned())),
             Statement::ThreadDecl(_) => return Err(RuntimeError::Message("thread execution is not connected to the APL runtime yet".to_owned())),
+            Statement::SecretVisibleBlock { source, body } => {
+                let source_name = match source {
+                    Expression::Variable(name) => name.clone(),
+                    _ => return Err(RuntimeError::Message(
+                        "secret red zone source must be a variable".to_owned(),
+                    )),
+                };
+                StatementOp::SecretVisibleFlag {
+                    source: compile_expression(source),
+                    source_name,
+                    body: self.compile_nested_block(body, path, 0)?,
+                }
+            }
             Statement::Go { destination, guard } if self.allow_train_go => StatementOp::TrainGo {
                 destination: destination.clone(), guard: guard.as_ref().map(compile_expression),
             },
             Statement::Go { .. } => return Err(RuntimeError::Message("nested go requires stackless control-flow lowering".to_owned())),
+            Statement::Assignment(assignment) if assignment.name == "VISIBLE"
+                && assignment.operator == AssignmentOperator::Assign =>
+            {
+                StatementOp::SetVisibleFlag(compile_expression(&assignment.value))
+            }
             Statement::Assignment(assignment) => StatementOp::Assignment(CompiledAssignment {
                 name: assignment.name.clone(),
                 operator: assignment.operator,
@@ -2702,6 +2733,9 @@ impl StatementCompiler {
             Statement::Return(expression) => StatementOp::Return(compile_expression(expression)),
             Statement::If(if_statement) => {
                 return self.compile_if_statement(if_statement, base_pc, path);
+            }
+            Statement::TimedIf(if_statement) => {
+                return self.compile_timed_if_statement(if_statement, path);
             }
             Statement::While(while_statement) => {
                 let mut ops = vec![
@@ -2867,6 +2901,33 @@ impl StatementCompiler {
             ops.push(StatementOp::ExecScopedBlock(body));
         }
         Ok(ops)
+    }
+
+    fn compile_timed_if_statement(
+        &mut self,
+        if_statement: &apl_core::IfStatement,
+        path: Option<&[usize]>,
+    ) -> Result<Vec<StatementOp>, RuntimeError> {
+        let Some(else_body) = if_statement.else_body.as_deref() else {
+            return Err(RuntimeError::Message("TIMED_IF requires an else branch".to_owned()));
+        };
+        let mut branches = Vec::with_capacity(if_statement.else_if_branches.len() + 1);
+        branches.push((
+            compile_expression(&if_statement.condition),
+            self.compile_nested_block(&if_statement.body, path, 0)?,
+        ));
+        for (index, branch) in if_statement.else_if_branches.iter().enumerate() {
+            branches.push((
+                compile_expression(&branch.condition),
+                self.compile_nested_block(&branch.body, path, index + 1)?,
+            ));
+        }
+        let else_block = self.compile_nested_block(
+            else_body,
+            path,
+            if_statement.else_if_branches.len() + 1,
+        )?;
+        Ok(vec![StatementOp::TimedIf { branches, else_body: else_block }])
     }
 
     fn compile_nested_block(
@@ -3169,6 +3230,7 @@ struct Runtime<'a, 'debug> {
     debug_hook: Option<&'debug mut (dyn FnMut(&DebugSnapshot) -> DebugAction + Send)>,
     call_stack: Vec<String>,
     timer: TimerState,
+    net: NetHost,
     raw_memory: RawMemoryTable,
     windows: WindowsHost,
     train_context: Option<TrainExecutionContext>,
@@ -3178,6 +3240,8 @@ struct Runtime<'a, 'debug> {
     train_recover: Option<(i64, String, String)>,
     train_cancels: Vec<i64>,
     tainted_station_ids: HashSet<TrainCompositeId>,
+    secret_visible_depth: usize,
+    secret_visible_capture: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -3192,6 +3256,96 @@ struct AbsoluteSlot {
 struct RuntimeValue {
     data: RuntimeData,
     protection: ProtectionLevel,
+    visible_flag: Option<bool>,
+}
+
+/// Host-owned TCP capabilities used by the experimental `net` module.
+///
+/// APL receives only monotonically increasing IDs. Native socket addresses and
+/// OS objects never become runtime values, matching the raw-memory capability
+/// boundary already used by the other system libraries.
+#[derive(Default)]
+struct NetHost {
+    next_id: i64,
+    sockets: HashMap<i64, NetSocket>,
+}
+
+enum NetSocket {
+    Stream(TcpStream),
+    TlsStream(TlsStream<TcpStream>),
+    Listener(TcpListener),
+}
+
+impl NetHost {
+    fn new() -> Self {
+        Self { next_id: 1, sockets: HashMap::new() }
+    }
+
+    fn insert(&mut self, socket: NetSocket) -> Result<i64, RuntimeError> {
+        let id = self.next_id;
+        self.next_id = self.next_id.checked_add(1)
+            .ok_or_else(|| RuntimeError::Message("net socket ID space exhausted".to_owned()))?;
+        self.sockets.insert(id, socket);
+        Ok(id)
+    }
+
+    fn remove(&mut self, id: i64) -> Option<NetSocket> {
+        self.sockets.remove(&id)
+    }
+
+    fn listener(&self, id: i64) -> Result<&TcpListener, RuntimeError> {
+        match self.sockets.get(&id) {
+            Some(NetSocket::Listener(listener)) => Ok(listener),
+            Some(NetSocket::Stream(_)) | Some(NetSocket::TlsStream(_)) => Err(RuntimeError::Message(
+                "net::accept requires a listener socket".to_owned(),
+            )),
+            None => Err(RuntimeError::Message(format!("unknown net socket ID `{id}`"))),
+        }
+    }
+
+    fn write_stream(&mut self, id: i64, payload: &[u8]) -> Result<usize, RuntimeError> {
+        match self.sockets.get_mut(&id) {
+            Some(NetSocket::Stream(stream)) => stream.write(payload).map_err(|error| RuntimeError::Message(error.to_string())),
+            Some(NetSocket::TlsStream(stream)) => stream.write(payload).map_err(|error| RuntimeError::Message(error.to_string())),
+            Some(NetSocket::Listener(_)) => Err(RuntimeError::Message(
+                "net operation requires a connection socket".to_owned(),
+            )),
+            None => Err(RuntimeError::Message(format!("unknown net socket ID `{id}`"))),
+        }
+    }
+
+    fn read_stream(&mut self, id: i64, buffer: &mut [u8]) -> Result<usize, std::io::Error> {
+        match self.sockets.get_mut(&id) {
+            Some(NetSocket::Stream(stream)) => stream.read(buffer),
+            Some(NetSocket::TlsStream(stream)) => stream.read(buffer),
+            Some(NetSocket::Listener(_)) => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "net operation requires a connection socket",
+            )),
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "unknown net socket ID",
+            )),
+        }
+    }
+
+    fn set_timeout(&mut self, id: i64, timeout: Option<Duration>) -> Result<(), RuntimeError> {
+        match self.sockets.get_mut(&id) {
+            Some(NetSocket::Stream(stream)) => {
+                stream.set_read_timeout(timeout).map_err(|error| RuntimeError::Message(error.to_string()))?;
+                stream.set_write_timeout(timeout).map_err(|error| RuntimeError::Message(error.to_string()))?;
+            }
+            Some(NetSocket::TlsStream(stream)) => {
+                stream.get_mut().set_read_timeout(timeout).map_err(|error| RuntimeError::Message(error.to_string()))?;
+                stream.get_mut().set_write_timeout(timeout).map_err(|error| RuntimeError::Message(error.to_string()))?;
+            }
+            Some(NetSocket::Listener(_)) => return Err(RuntimeError::Message(
+                "net operation requires a connection socket".to_owned(),
+            )),
+            None => return Err(RuntimeError::Message(format!("unknown net socket ID `{id}`"))),
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -3316,6 +3470,19 @@ fn runtime_bool_value(value: &RuntimeValue, label: &str) -> Result<bool, Runtime
         RuntimeData::Bool(value) => Ok(value),
         _ => Err(RuntimeError::Message(format!("{label} must be Bool"))),
     }
+}
+
+fn net_public(value: &RuntimeValue, label: &str) -> Result<(), RuntimeError> {
+    if value.effective_protection() != ProtectionLevel::Av {
+        return Err(RuntimeError::Message(format!("refusing secret {label}")));
+    }
+    Ok(())
+}
+
+fn net_port(value: &RuntimeValue, label: &str) -> Result<u16, RuntimeError> {
+    let port = runtime_int(value, label)?;
+    u16::try_from(port)
+        .map_err(|_| RuntimeError::Message(format!("{label} must be between 0 and 65535")))
 }
 
 fn runtime_pointer_id(table: &RawMemoryTable, value: &RuntimeValue) -> Result<i64, RuntimeError> {
@@ -3543,6 +3710,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             debug_hook: None,
             call_stack: Vec::new(),
             timer: TimerState::default(),
+            net: NetHost::new(),
             raw_memory: RawMemoryTable::new(),
             windows: WindowsHost::default(),
             train_context: None,
@@ -3552,6 +3720,8 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             train_recover: None,
             train_cancels: Vec::new(),
             tainted_station_ids: HashSet::new(),
+            secret_visible_depth: 0,
+            secret_visible_capture: None,
         }
     }
 
@@ -3739,6 +3909,24 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
         self.with_scope(|runtime| runtime.exec_active_block(block_id))
     }
 
+    /// Execute one timed branch in isolation. Red-zone bodies can only write
+    /// the VISIBLE capture, so running every branch is side-effect free apart
+    /// from the temporary capture and gives TIMED_IF a fixed work shape.
+    fn exec_timed_branch(&mut self, block_id: BlockId) -> Result<Option<bool>, RuntimeError> {
+        let previous_capture = self.secret_visible_capture.take();
+        self.secret_visible_capture = None;
+        let result = self.exec_scoped_block(block_id);
+        let capture = self.secret_visible_capture.take();
+        self.secret_visible_capture = previous_capture;
+        let flow = result?;
+        if !matches!(flow, Flow::None) {
+            return Err(RuntimeError::Message(
+                "TIMED_IF branch cannot control program flow".to_owned(),
+            ));
+        }
+        Ok(capture)
+    }
+
     fn exec_statement_op(
         &mut self,
         frame: &mut BlockFrame,
@@ -3828,6 +4016,69 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 self.exec_assignment(assignment)?;
                 Ok(Flow::None)
             }
+            StatementOp::SecretVisibleFlag { source, source_name, body } => {
+                let source_value = self.eval_expression(source)?;
+                if source_value.effective_protection() != ProtectionLevel::Asv {
+                    return Err(RuntimeError::Message(
+                        "secret red zone source must be ASV".to_owned(),
+                    ));
+                }
+                let previous_capture = self.secret_visible_capture.take();
+                self.secret_visible_depth += 1;
+                let result = self.exec_active_block(*body);
+                self.secret_visible_depth = self.secret_visible_depth.saturating_sub(1);
+                let capture = self.secret_visible_capture.take();
+                self.secret_visible_capture = previous_capture;
+                let flow = result?;
+                if !matches!(flow, Flow::None) {
+                    return Err(RuntimeError::Message(
+                        "red zone body cannot control program flow".to_owned(),
+                    ));
+                }
+                let Some(capture) = capture else {
+                    return Err(RuntimeError::Message(
+                        "secret red zone did not assign VISIBLE".to_owned(),
+                    ));
+                };
+                self.set_visible_flag(source_name, capture)?;
+                Ok(Flow::None)
+            }
+            StatementOp::SetVisibleFlag(expression) => {
+                if self.secret_visible_depth == 0 {
+                    return Err(RuntimeError::Message(
+                        "VISIBLE assignment is only valid inside a secret red zone".to_owned(),
+                    ));
+                }
+                let value = self.eval_expression(expression)?;
+                let value = self.runtime_bool(value)?;
+                self.secret_visible_capture = Some(value);
+                Ok(Flow::None)
+            }
+            StatementOp::TimedIf { branches, else_body } => {
+                let mut conditions = Vec::with_capacity(branches.len());
+                for (condition, _) in branches {
+                    // Evaluate every condition, including conditions after
+                    // the first match, so the selected secret path does not
+                    // change the amount of work performed.
+                    conditions.push(self.eval_bool(condition)?);
+                }
+                let mut captures = Vec::with_capacity(branches.len() + 1);
+                for (_, body) in branches {
+                    captures.push(self.exec_timed_branch(*body)?);
+                }
+                captures.push(self.exec_timed_branch(*else_body)?);
+                let selected = conditions
+                    .iter()
+                    .position(|matched| *matched)
+                    .unwrap_or(branches.len());
+                let Some(capture) = captures[selected] else {
+                    return Err(RuntimeError::Message(
+                        "TIMED_IF branch did not assign VISIBLE".to_owned(),
+                    ));
+                };
+                self.secret_visible_capture = Some(capture);
+                Ok(Flow::None)
+            }
             StatementOp::InfoAssignment(assignment) => {
                 let Some(slot) = self.absolute.get(&assignment.source) else {
                     return Err(RuntimeError::Message(format!(
@@ -3869,6 +4120,11 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                         "unknown absolute variable `{name}`"
                     )));
                 };
+                if slot.current.visible_flag.is_some() || slot.initial.visible_flag.is_some() {
+                    return Err(RuntimeError::Message(format!(
+                        "cannot secretup `{name}` while its visible projection is active; call secret::SET_VISIBLE_NONE first"
+                    )));
+                }
                 slot.kind = match slot.kind {
                     VariableKind::Av => VariableKind::Asv,
                     VariableKind::Asv => VariableKind::Sasv,
@@ -4073,7 +4329,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
         default_body: Option<BlockId>,
     ) -> Result<Option<BlockId>, RuntimeError> {
         let value = self.eval_expression(expression)?;
-        if value.effective_protection() != ProtectionLevel::Av {
+        if value.effective_protection() != ProtectionLevel::Av && self.secret_visible_depth == 0 {
             return Err(RuntimeError::Message("secret-dependent control flow denied".to_owned()));
         }
         for (patterns, body) in cases {
@@ -4368,6 +4624,33 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
         arg_forms: &[ExpressionForm],
     ) -> Result<RuntimeValue, RuntimeError> {
         match name {
+            "secret.READ_VISIBLE_FLAG" => {
+                let [ExpressionForm::Variable(source)] = arg_forms else {
+                    return Err(RuntimeError::Message(
+                        "secret::READ_VISIBLE_FLAG expects one named ASV variable".to_owned(),
+                    ));
+                };
+                if args.len() != 1 {
+                    return Err(RuntimeError::Message(
+                        "secret::READ_VISIBLE_FLAG expects one argument".to_owned(),
+                    ));
+                }
+                self.read_visible_flag(source)
+            }
+            "secret.SET_VISIBLE_NONE" => {
+                let [ExpressionForm::Variable(source)] = arg_forms else {
+                    return Err(RuntimeError::Message(
+                        "secret::SET_VISIBLE_NONE expects one named ASV variable".to_owned(),
+                    ));
+                };
+                if args.len() != 1 {
+                    return Err(RuntimeError::Message(
+                        "secret::SET_VISIBLE_NONE expects one argument".to_owned(),
+                    ));
+                }
+                self.clear_visible_flag(source)?;
+                Ok(RuntimeValue::new(RuntimeData::Bool(true), ProtectionLevel::Av))
+            }
             "threads.spawn" => {
                 if self.train_context.is_none() {
                     return Err(RuntimeError::Message("threads::spawn requires an admitted train".to_owned()));
@@ -5557,6 +5840,139 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     .map(|field| RuntimeValue::new(RuntimeData::Int(field), ProtectionLevel::Av))
                     .collect(),
             )),
+            "net_connect" => {
+                net_public(&args[0], "network host")?;
+                net_public(&args[1], "network port")?;
+                let host = runtime_str(&args[0], "net::connect host")?;
+                let port = net_port(&args[1], "net::connect port")?;
+                if port == 0 {
+                    return Err(RuntimeError::Message("net::connect port must be greater than zero".to_owned()));
+                }
+                let Ok(addresses) = (host.as_str(), port).to_socket_addrs() else {
+                    return Ok(RuntimeValue::none(ProtectionLevel::Av));
+                };
+                let Some(stream) = addresses
+                    .filter_map(|address| {
+                        TcpStream::connect_timeout(&address, Duration::from_secs(10)).ok()
+                    })
+                    .next()
+                else {
+                    return Ok(RuntimeValue::none(ProtectionLevel::Av));
+                };
+                let _ = stream.set_nodelay(true);
+                let id = self.net.insert(NetSocket::Stream(stream))?;
+                Ok(RuntimeValue::new(RuntimeData::Int(id), ProtectionLevel::Av))
+            }
+            "net_tls_connect" => {
+                net_public(&args[0], "network TLS host")?;
+                net_public(&args[1], "network TLS port")?;
+                let host = runtime_str(&args[0], "net::tls_connect host")?;
+                let port = net_port(&args[1], "net::tls_connect port")?;
+                if port == 0 {
+                    return Err(RuntimeError::Message("net::tls_connect port must be greater than zero".to_owned()));
+                }
+                let Ok(addresses) = (host.as_str(), port).to_socket_addrs() else {
+                    return Ok(RuntimeValue::none(ProtectionLevel::Av));
+                };
+                let Some(stream) = addresses
+                    .filter_map(|address| TcpStream::connect_timeout(&address, Duration::from_secs(10)).ok())
+                    .next()
+                else {
+                    return Ok(RuntimeValue::none(ProtectionLevel::Av));
+                };
+                let _ = stream.set_nodelay(true);
+                let connector = TlsConnector::new()
+                    .map_err(|error| RuntimeError::Message(format!("TLS connector failed: {error}")))?;
+                let tls = connector
+                    .connect(host.as_str(), stream)
+                    .map_err(|error| RuntimeError::Message(format!("TLS handshake failed: {error}")))?;
+                let id = self.net.insert(NetSocket::TlsStream(tls))?;
+                Ok(RuntimeValue::new(RuntimeData::Int(id), ProtectionLevel::Av))
+            }
+            "net_listen" => {
+                net_public(&args[0], "network host")?;
+                net_public(&args[1], "network port")?;
+                let host = runtime_str(&args[0], "net::listen host")?;
+                let port = net_port(&args[1], "net::listen port")?;
+                let Ok(listener) = TcpListener::bind((host.as_str(), port)) else {
+                    return Ok(RuntimeValue::none(ProtectionLevel::Av));
+                };
+                // A nonblocking listener makes `accept` a poll operation and
+                // prevents an APL program from hanging the whole host VM.
+                let _ = listener.set_nonblocking(true);
+                let id = self.net.insert(NetSocket::Listener(listener))?;
+                Ok(RuntimeValue::new(RuntimeData::Int(id), ProtectionLevel::Av))
+            }
+            "net_accept" => {
+                net_public(&args[0], "network listener ID")?;
+                let listener_id = runtime_int(&args[0], "net::accept listener")?;
+                let result = match self.net.listener(listener_id)?.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nodelay(true);
+                        let id = self.net.insert(NetSocket::Stream(stream))?;
+                        RuntimeValue::new(RuntimeData::Int(id), ProtectionLevel::Av)
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock =>
+                        RuntimeValue::none(ProtectionLevel::Av),
+                    Err(_) => RuntimeValue::none(ProtectionLevel::Av),
+                };
+                Ok(result)
+            }
+            "net_send" => {
+                net_public(&args[0], "network socket ID")?;
+                net_public(&args[1], "network payload")?;
+                let socket = runtime_int(&args[0], "net::send socket")?;
+                let RuntimeData::Bytes(payload) = &args[1].data else {
+                    return Err(RuntimeError::Message("net::send payload must be Bytes".to_owned()));
+                };
+                let sent = self.net.write_stream(socket, payload)
+                    .map_err(|error| RuntimeError::Message(format!("net::send failed: {error:?}")))?;
+                Ok(RuntimeValue::new(RuntimeData::Int(sent as i64), ProtectionLevel::Av))
+            }
+            "net_receive" => {
+                net_public(&args[0], "network socket ID")?;
+                net_public(&args[1], "network receive limit")?;
+                let socket = runtime_int(&args[0], "net::receive socket")?;
+                let limit = runtime_int(&args[1], "net::receive limit")?;
+                if !(0..=16 * 1024 * 1024).contains(&limit) {
+                    return Err(RuntimeError::Message("net::receive limit must be between 0 and 16777216".to_owned()));
+                }
+                let mut buffer = vec![0u8; limit as usize];
+                let received = match self.net.read_stream(socket, &mut buffer) {
+                    Ok(0) => return Ok(RuntimeValue::none(ProtectionLevel::Av)),
+                    Ok(count) => count,
+                    Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) =>
+                        return Ok(RuntimeValue::none(ProtectionLevel::Av)),
+                    Err(error) => return Err(RuntimeError::Message(format!("net::receive failed: {error}"))),
+                };
+                buffer.truncate(received);
+                Ok(RuntimeValue::new(RuntimeData::Bytes(buffer), ProtectionLevel::Av))
+            }
+            "net_close" => {
+                net_public(&args[0], "network socket ID")?;
+                let socket = runtime_int(&args[0], "net::close socket")?;
+                let Some(handle) = self.net.remove(socket) else {
+                    return Ok(RuntimeValue::new(RuntimeData::Bool(false), ProtectionLevel::Av));
+                };
+                match handle {
+                    NetSocket::Stream(stream) => { let _ = stream.shutdown(Shutdown::Both); }
+                    NetSocket::TlsStream(mut stream) => { let _ = stream.shutdown(); }
+                    NetSocket::Listener(_) => {}
+                }
+                Ok(RuntimeValue::new(RuntimeData::Bool(true), ProtectionLevel::Av))
+            }
+            "net_set_timeout" => {
+                net_public(&args[0], "network socket ID")?;
+                net_public(&args[1], "network timeout")?;
+                let socket = runtime_int(&args[0], "net::set_timeout socket")?;
+                let milliseconds = runtime_int(&args[1], "net::set_timeout milliseconds")?;
+                if milliseconds < 0 {
+                    return Err(RuntimeError::Message("net::set_timeout milliseconds must not be negative".to_owned()));
+                }
+                let timeout = (milliseconds > 0).then(|| Duration::from_millis(milliseconds as u64));
+                self.net.set_timeout(socket, timeout)?;
+                Ok(RuntimeValue::new(RuntimeData::Bool(true), ProtectionLevel::Av))
+            }
             "sha1" | "sha256" | "sha512" | "sha3_384" => {
                 let RuntimeData::Bytes(bytes) = &args[0].data else {
                     return Err(RuntimeError::Message(format!(
@@ -6377,7 +6793,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
     }
 
     fn runtime_bool(&self, value: RuntimeValue) -> Result<bool, RuntimeError> {
-        if value.effective_protection() != ProtectionLevel::Av {
+        if value.effective_protection() != ProtectionLevel::Av && self.secret_visible_depth == 0 {
             return Err(RuntimeError::Message("secret-dependent control flow denied".to_owned()));
         }
         match value.data {
@@ -6687,6 +7103,70 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
         Err(RuntimeError::Message(format!("unknown variable `{name}`")))
     }
 
+    fn clear_visible_flag(&mut self, name: &str) -> Result<(), RuntimeError> {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(slot) = scope.get_mut(name) {
+                if slot.effective_protection() != ProtectionLevel::Asv {
+                    return Err(RuntimeError::Message(
+                        "visible projection source must be ASV".to_owned(),
+                    ));
+                }
+                slot.visible_flag = None;
+                return Ok(());
+            }
+        }
+        let Some(slot) = self.absolute.get_mut(name) else {
+            return Err(RuntimeError::Message(format!("unknown variable `{name}`")));
+        };
+        if slot.current.effective_protection() != ProtectionLevel::Asv {
+            return Err(RuntimeError::Message(
+                "visible projection source must be ASV".to_owned(),
+            ));
+        }
+        slot.current.visible_flag = None;
+        slot.initial.visible_flag = None;
+        Ok(())
+    }
+
+    fn set_visible_flag(&mut self, name: &str, value: bool) -> Result<(), RuntimeError> {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(slot) = scope.get_mut(name) {
+                if slot.effective_protection() != ProtectionLevel::Asv {
+                    return Err(RuntimeError::Message(
+                        "visible projection source must be ASV".to_owned(),
+                    ));
+                }
+                slot.visible_flag = Some(value);
+                return Ok(());
+            }
+        }
+        let Some(slot) = self.absolute.get_mut(name) else {
+            return Err(RuntimeError::Message(format!("unknown variable `{name}`")));
+        };
+        if slot.current.effective_protection() != ProtectionLevel::Asv {
+            return Err(RuntimeError::Message(
+                "visible projection source must be ASV".to_owned(),
+            ));
+        }
+        slot.current.visible_flag = Some(value);
+        Ok(())
+    }
+
+    fn read_visible_flag(&self, name: &str) -> Result<RuntimeValue, RuntimeError> {
+        let value = self.lookup(name)?;
+        if value.effective_protection() != ProtectionLevel::Asv {
+            return Err(RuntimeError::Message(
+                "visible projection source must be ASV".to_owned(),
+            ));
+        }
+        let Some(flag) = value.visible_flag else {
+            return Err(RuntimeError::Message(format!(
+                "no visible projection has been assigned for `{name}`"
+            )));
+        };
+        Ok(RuntimeValue::new(RuntimeData::Bool(flag), ProtectionLevel::Av))
+    }
+
     fn lookup_absolute(&self, name: &str) -> Result<&AbsoluteSlot, RuntimeError> {
         self.absolute
             .get(name)
@@ -6819,7 +7299,7 @@ fn pop_list_value(list: &mut RuntimeValue) -> Result<RuntimeValue, RuntimeError>
 
 impl RuntimeValue {
     fn new(data: RuntimeData, protection: ProtectionLevel) -> Self {
-        Self { data, protection }
+        Self { data, protection, visible_flag: None }
     }
 
     fn none(protection: ProtectionLevel) -> Self {
@@ -6925,6 +7405,19 @@ impl RuntimeValue {
             // would turn `[65, 0]` into the seven UTF-8 bytes of that text.
             ValueType::Bytes => match &self.data {
                 RuntimeData::Bytes(value) => Some(RuntimeData::Bytes(value.clone())),
+                RuntimeData::List(values) => {
+                    let mut bytes = Vec::with_capacity(values.len());
+                    for value in values.iter() {
+                        let RuntimeData::Int(value) = &value.data else {
+                            return Self::none(protection);
+                        };
+                        let Ok(value) = u8::try_from(*value) else {
+                            return Self::none(protection);
+                        };
+                        bytes.push(value);
+                    }
+                    Some(RuntimeData::Bytes(bytes))
+                }
                 _ => Some(RuntimeData::Bytes(self.render().into_bytes())),
             },
             ValueType::Json => match &self.data {
@@ -7137,6 +7630,8 @@ fn normalize_reverse_slice_end(len: usize, end: Option<i64>) -> isize {
 mod tests {
     use super::*;
     use apl_threads::{Engine, PoolRun, Slot, TrainStep};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
 
     #[test]
     fn train_runtime_hosts_are_movable_between_workers() {
@@ -8268,6 +8763,26 @@ mod tests {
     }
 
     #[test]
+    fn net_tcp_connect_send_receive_and_close() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 4];
+            stream.read_exact(&mut request).unwrap();
+            assert_eq!(&request, b"ping");
+            stream.write_all(b"pong").unwrap();
+        });
+
+        let source = format!(
+            "AVInt std::main() {{\n  VTime socket = std::net_connect(\"127.0.0.1\", {port})\n  std::net_send(socket, std::bytes(\"ping\"))\n  VTime response = std::net_receive(socket, 4)\n  out response\n  std::net_close(socket)\n  return 0\n}}"
+        );
+        let output = run_source(&source).unwrap();
+        server.join().unwrap();
+        assert_eq!(output, "[112, 111, 110, 103]");
+    }
+
+    #[test]
     fn dictionary_reserves_preserve_base_values_and_missing_returns_none() {
         let source = r#"dict values {
   AVInt count = 2 => 3 => 4
@@ -8299,6 +8814,173 @@ out values["absent"] == NONE
         assert!(format!("{:?}", run_source(mismatch).unwrap_err()).contains("dict value type"));
         let secret = "dict values {\n  AVInt visible = 2\n  SASVStr hidden = \"secret\"\n}\nout values[\"visible\"]\nout values[\"hidden\"]\n";
         assert!(format!("{:?}", run_source(secret).unwrap_err()).contains("refusing to output secret"));
+    }
+
+    #[test]
+    fn secret_visible_red_zone_projects_only_a_public_flag() {
+        let source = r#"ASVInt token = 12
+AVInt std::main() {
+  secret::AUTO_VISIBLE_FLAG(token) {
+    if token >= 10 {
+      VISIBLE = true
+    } else {
+      VISIBLE = false
+    }
+  }
+  AVBool visible = secret::READ_VISIBLE_FLAG(token)
+  out visible
+  return 0
+}
+"#;
+        assert_eq!(run_source(source).unwrap(), "true");
+    }
+
+    #[test]
+    fn timed_if_evaluates_all_red_zone_paths_and_selects_the_matching_flag() {
+        let source = r#"ASVInt token = 12
+AVInt std::main() {
+  secret::AUTO_VISIBLE_FLAG(token) {
+    TIMED_IF (token >= 10) {
+      VISIBLE = true
+    } else {
+      VISIBLE = false
+    }
+  }
+  AVBool visible = secret::READ_VISIBLE_FLAG(token)
+  out visible
+  return 0
+}
+"#;
+        assert_eq!(run_source(source).unwrap(), "true");
+    }
+
+    #[test]
+    fn timed_if_rejects_an_ordinary_nested_branch() {
+        let source = r#"ASVInt token = 12
+AVInt std::main() {
+  secret::AUTO_VISIBLE_FLAG(token) {
+    TIMED_IF (token >= 10) {
+      if true {
+        VISIBLE = true
+      } else {
+        VISIBLE = false
+      }
+    } else {
+      VISIBLE = false
+    }
+  }
+  return 0
+}
+"#;
+        let program = apl_parser::parse_program(source).unwrap();
+        let error = validate_program(&program).unwrap_err();
+        assert!(format!("{error:?}").contains("TIMED_IF branches"));
+    }
+
+    #[test]
+    fn secretup_requires_explicit_visible_projection_clear() {
+        let active = r#"ASVInt token = 12
+AVInt std::main() {
+  secret::AUTO_VISIBLE_FLAG(token) {
+    VISIBLE = true
+  }
+  secretup(token)
+  return 0
+}
+"#;
+        let program = apl_parser::parse_program(active).unwrap();
+        let error = validate_program(&program).unwrap_err();
+        assert!(format!("{error:?}").contains("SET_VISIBLE_NONE"));
+
+        let cleared = r#"ASVInt token = 12
+AVInt std::main() {
+  secret::AUTO_VISIBLE_FLAG(token) {
+    VISIBLE = true
+  }
+  secret::SET_VISIBLE_NONE(token)
+  secretup(token)
+  return 0
+}
+"#;
+        assert_eq!(run_source(cleared).unwrap(), "");
+    }
+
+    #[test]
+    fn visible_projection_clear_rejects_read_after_clear() {
+        let source = r#"ASVInt token = 12
+AVInt std::main() {
+  secret::AUTO_VISIBLE_FLAG(token) {
+    VISIBLE = true
+  }
+  secret::SET_VISIBLE_NONE(token)
+  AVBool visible = secret::READ_VISIBLE_FLAG(token)
+  out visible
+  return 0
+}
+"#;
+        let program = apl_parser::parse_program(source).unwrap();
+        assert!(format!("{:#?}", run_program(&program, vec![]).unwrap_err())
+            .contains("no visible projection"));
+    }
+
+    #[test]
+    fn secret_visible_red_zone_allows_match_without_fallthrough() {
+        let source = r#"ASVInt token = 3
+AVInt std::main() {
+  secret::AUTO_VISIBLE_FLAG(token) {
+    match token {
+      case 1, 2 {
+        VISIBLE = false
+      }
+      case 3..9 {
+        VISIBLE = true
+      }
+      case default {
+        VISIBLE = false
+      }
+    }
+  }
+  AVBool visible = secret::READ_VISIBLE_FLAG(token)
+  out visible
+  return 0
+}
+"#;
+        assert_eq!(run_source(source).unwrap(), "true");
+    }
+
+    #[test]
+    fn secret_visible_red_zone_rejects_secret_value_projection_and_sasv() {
+        let secret_projection = r#"ASVInt token = 12
+AVInt std::main() {
+  secret::AUTO_VISIBLE_FLAG(token) {
+    VISIBLE = token
+  }
+  return 0
+}
+"#;
+        let program = apl_parser::parse_program(secret_projection).unwrap();
+        let error = validate_program(&program).unwrap_err();
+        assert!(format!("{error:?}").contains("VISIBLE must be assigned a public value"));
+
+        let sasv_source = r#"SASVInt token = 12
+AVInt std::main() {
+  secret::AUTO_VISIBLE_FLAG(token) {
+    VISIBLE = true
+  }
+  return 0
+}
+"#;
+        let program = apl_parser::parse_program(sasv_source).unwrap();
+        let error = validate_program(&program).unwrap_err();
+        assert!(format!("{error:?}").contains("source must be ASV"));
+    }
+
+    #[test]
+    fn ordinary_secret_control_flow_remains_rejected() {
+        let source = "ASVInt token = 12\nif token > 10 {\n  out \"bad\"\n}\n";
+        let program = apl_parser::parse_program(source).unwrap();
+        let error = validate_program(&program).unwrap_err();
+        assert!(matches!(error, apl_core::CheckError::SecretExpressionDenied(_)));
     }
 
     #[test]
@@ -12645,6 +13327,7 @@ out std::get(data, 0)"#;
     fn encode_decodes_utf8_bytes_and_keeps_other_conversions() {
         assert_eq!(run_source("out encode(\"Str\", bytes(\"APL\"))").unwrap(), "APL");
         assert_eq!(run_source("out encode(\"Bytes\", \"APL\")").unwrap(), "[65, 80, 76]");
+        assert_eq!(run_source("out typeof(encode(\"Bytes\", [65, 80, 76]))").unwrap(), "Bytes");
         assert_eq!(run_source("out encode(\"Int\", \"42\")").unwrap(), "42");
     }
 

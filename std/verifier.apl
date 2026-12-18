@@ -126,6 +126,15 @@ func anys VTime verifier.builtin_arity(anys VTime name) {
   if ((name == "fs_write") or (name == "fs_append")) or (name == "fs_write_bytes") {
     return 2
   }
+  if (((name == "net_connect") or (name == "net_tls_connect")) or (name == "net_listen")) or (name == "net_send") {
+    return 2
+  }
+  if (name == "net_receive") or (name == "net_set_timeout") {
+    return 2
+  }
+  if (name == "net_accept") or (name == "net_close") {
+    return 1
+  }
 
   if name == "sha1" {
 

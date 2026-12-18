@@ -188,6 +188,15 @@ impl Writer {
                 self.string(&thread.start)?;
                 self.statements(&thread.body)
             }
+            Statement::SecretVisibleBlock { source, body } => {
+                self.u8(33);
+                self.expression(source)?;
+                self.statements(body)
+            }
+            Statement::TimedIf(if_statement) => {
+                self.u8(34);
+                self.if_statement(if_statement)
+            }
             Statement::Go { destination, guard } => {
                 self.u8(31);
                 self.string(destination)?;
@@ -711,6 +720,11 @@ impl<'a> Reader<'a> {
                 start: self.string()?,
                 body: self.statements()?,
             })),
+            33 => Ok(Statement::SecretVisibleBlock {
+                source: self.expression()?,
+                body: self.statements()?,
+            }),
+            34 => Ok(Statement::TimedIf(self.if_statement()?)),
             31 => Ok(Statement::Go {
                 destination: self.string()?,
                 guard: self.option_expression()?,
@@ -1171,6 +1185,28 @@ mod tests {
                 },
             }),
             Statement::Out(Expression::Variable("x".to_owned())),
+            Statement::SecretVisibleBlock {
+                source: Expression::Variable("token".to_owned()),
+                body: vec![Statement::Assignment(Assignment {
+                    name: "VISIBLE".to_owned(),
+                    operator: AssignmentOperator::Assign,
+                    value: Expression::Literal(Value::Bool(true)),
+                })],
+            },
+            Statement::TimedIf(IfStatement {
+                condition: Expression::Literal(Value::Bool(true)),
+                body: vec![Statement::Assignment(Assignment {
+                    name: "VISIBLE".to_owned(),
+                    operator: AssignmentOperator::Assign,
+                    value: Expression::Literal(Value::Bool(true)),
+                })],
+                else_if_branches: Vec::new(),
+                else_body: Some(vec![Statement::Assignment(Assignment {
+                    name: "VISIBLE".to_owned(),
+                    operator: AssignmentOperator::Assign,
+                    value: Expression::Literal(Value::Bool(false)),
+                })]),
+            }),
         ]);
 
         let encoded = encode_program(&program).unwrap();

@@ -337,6 +337,10 @@ impl Parser<'_> {
             return Ok(Statement::Go { destination, guard });
         }
 
+        if self.looks_like_secret_visible_block() {
+            return self.parse_secret_visible_block();
+        }
+
         if self.check_keyword("class") {
             return self.parse_class_placeholder().map(Statement::FunctionDecl);
         }
@@ -357,6 +361,10 @@ impl Parser<'_> {
 
         if self.check_keyword("if") {
             return self.parse_if().map(Statement::If);
+        }
+
+        if self.check_keyword("TIMED_IF") {
+            return self.parse_timed_if().map(Statement::TimedIf);
         }
 
         if self.check_keyword("func") {
@@ -615,9 +623,65 @@ impl Parser<'_> {
     }
 
     fn looks_like_call_statement(&self) -> bool {
-        self.qualified_name_end(self.cursor).is_some_and(|end| {
+        if self.qualified_name_end(self.cursor).is_some_and(|end| {
             matches!(self.tokens.get(end), Some(Token::Symbol(Symbol::LeftParen)))
-        })
+        }) {
+            return true;
+        }
+        // `secret` is a keyword because of `secret input`, but its qualified
+        // projection helpers are ordinary call expressions as well.
+        matches!(
+            (
+                self.tokens.get(self.cursor),
+                self.tokens.get(self.cursor + 1),
+                self.tokens.get(self.cursor + 2),
+                self.tokens.get(self.cursor + 3),
+                self.tokens.get(self.cursor + 4),
+            ),
+            (
+                Some(Token::Keyword(name)),
+                Some(Token::Symbol(Symbol::Colon)),
+                Some(Token::Symbol(Symbol::Colon)),
+                Some(Token::Ident(_)),
+                Some(Token::Symbol(Symbol::LeftParen)),
+            ) if name == "secret"
+        )
+    }
+
+    fn looks_like_secret_visible_block(&self) -> bool {
+        matches!(
+            (
+                self.tokens.get(self.cursor),
+                self.tokens.get(self.cursor + 1),
+                self.tokens.get(self.cursor + 2),
+                self.tokens.get(self.cursor + 3),
+                self.tokens.get(self.cursor + 4),
+            ),
+            (
+                Some(Token::Keyword(name)),
+                Some(Token::Symbol(Symbol::Colon)),
+                Some(Token::Symbol(Symbol::Colon)),
+                Some(Token::Ident(name2)),
+                Some(Token::Symbol(Symbol::LeftParen)),
+            ) if name == "secret" && name2 == "AUTO_VISIBLE_FLAG"
+        )
+    }
+
+    fn parse_secret_visible_block(&mut self) -> Result<Statement, ParseError> {
+        self.expect_keyword("secret")?;
+        self.expect_symbol(Symbol::Colon)?;
+        self.expect_symbol(Symbol::Colon)?;
+        let kind = self.expect_name_segment()?;
+        if kind != "AUTO_VISIBLE_FLAG" {
+            return Err(self.error_at_previous(
+                "secret red zone currently supports only AUTO_VISIBLE_FLAG",
+            ));
+        }
+        self.expect_symbol(Symbol::LeftParen)?;
+        let source = self.parse_expression()?;
+        self.expect_symbol(Symbol::RightParen)?;
+        let body = self.parse_block(0)?;
+        Ok(Statement::SecretVisibleBlock { source, body })
     }
 
     fn looks_like_class_instance_decl(&self) -> bool {
@@ -1134,6 +1198,18 @@ impl Parser<'_> {
 
     fn parse_if(&mut self) -> Result<IfStatement, ParseError> {
         self.expect_keyword("if")?;
+        self.parse_if_tail()
+    }
+
+    fn parse_timed_if(&mut self) -> Result<IfStatement, ParseError> {
+        let name = self.expect_name_segment()?;
+        if name != "TIMED_IF" {
+            return Err(self.error_at_previous("expected TIMED_IF"));
+        }
+        self.parse_if_tail()
+    }
+
+    fn parse_if_tail(&mut self) -> Result<IfStatement, ParseError> {
         let condition = self.parse_expression()?;
         let body = self.parse_block(0)?;
         let mut else_if_branches = Vec::new();
@@ -1159,6 +1235,19 @@ impl Parser<'_> {
     }
 
     fn parse_block(&mut self, segment: usize) -> Result<Vec<Statement>, ParseError> {
+        // Braces are structural tokens, not statement terminators.  Permit a
+        // line break between a block header and its opening brace so these
+        // equivalent forms stay equivalent:
+        //
+        //   AVInt std::main() {
+        //   }
+        //
+        //   AVInt std::main()
+        //   {
+        //
+        // The same rule applies uniformly to functions and control-flow
+        // blocks; the body still has to start on its own line after `{`.
+        self.skip_newlines();
         self.expect_symbol(Symbol::LeftBrace)?;
         self.expect_newline("block body must start on a new line")?;
         self.skip_newlines();
@@ -1243,9 +1332,9 @@ impl Parser<'_> {
         let mut expression = self.parse_and()?;
 
         while self.eat_keyword("or") {
-            self.require_grouped_logic_operand(&expression)?;
+            self.require_grouped_logic_operand(&expression, BinaryOperator::Or)?;
             let right = self.parse_and()?;
-            self.require_grouped_logic_operand(&right)?;
+            self.require_grouped_logic_operand(&right, BinaryOperator::Or)?;
             expression = Expression::Binary {
                 left: Box::new(expression),
                 operator: BinaryOperator::Or,
@@ -1260,9 +1349,9 @@ impl Parser<'_> {
         let mut expression = self.parse_comparison()?;
 
         while self.eat_keyword("and") {
-            self.require_grouped_logic_operand(&expression)?;
+            self.require_grouped_logic_operand(&expression, BinaryOperator::And)?;
             let right = self.parse_comparison()?;
-            self.require_grouped_logic_operand(&right)?;
+            self.require_grouped_logic_operand(&right, BinaryOperator::And)?;
             expression = Expression::Binary {
                 left: Box::new(expression),
                 operator: BinaryOperator::And,
@@ -1273,13 +1362,20 @@ impl Parser<'_> {
         Ok(expression)
     }
 
-    fn require_grouped_logic_operand(&self, expression: &Expression) -> Result<(), ParseError> {
+    fn require_grouped_logic_operand(
+        &self,
+        expression: &Expression,
+        operator: BinaryOperator,
+    ) -> Result<(), ParseError> {
         match expression {
             Expression::Grouped(_)
             | Expression::Variable(_)
             | Expression::Literal(Value::Bool(_)) => Ok(()),
+            Expression::Binary { operator: nested, .. }
+                if !matches!(nested, BinaryOperator::And | BinaryOperator::Or)
+                    || *nested == operator => Ok(()),
             _ => {
-                Err(self.error("logical operands with `and`/`or` must be grouped with parentheses"))
+                Err(self.error("mixed logical operands with `and`/`or` must be grouped with parentheses"))
             }
         }
     }
@@ -1433,8 +1529,22 @@ impl Parser<'_> {
                 }
             }
             Some(Token::Keyword(value)) if value == "secret" => {
-                self.expect_keyword("input")?;
-                Ok(Expression::SecretInput)
+                if self.namespace_width_at(self.cursor).is_some() {
+                    let mut name = value;
+                    while self.eat_namespace() {
+                        name.push_str("::");
+                        name.push_str(&self.expect_name_segment()?);
+                    }
+                    self.expect_symbol(Symbol::LeftParen)?;
+                    let args = self.parse_call_args()?;
+                    Ok(Expression::Call {
+                        name: name.replace("::", "."),
+                        args,
+                    })
+                } else {
+                    self.expect_keyword("input")?;
+                    Ok(Expression::SecretInput)
+                }
             }
             Some(Token::Symbol(Symbol::LeftBracket)) => {
                 self.cursor -= 1;
@@ -2388,7 +2498,7 @@ fn parse_error_at(source: &str, offset: usize, message: impl Into<String>) -> Pa
 fn is_keyword(value: &str) -> bool {
     matches!(
         value,
-        "if" | "else"
+        "if" | "else" | "TIMED_IF"
             | "include"
             | "exclude"
             | "using"
@@ -2995,18 +3105,53 @@ AVInt std::main() {
     }
 
     #[test]
-    fn rejects_ungrouped_logical_conditions() {
+    fn rejects_ungrouped_mixed_logical_conditions() {
         let error = parse_program(
             r#"
             AVBool a = true
             AVBool b = false
-            if a == true and b == false {
+            if a and b or a {
               a = false
             }
             "#,
         )
         .unwrap_err();
 
+        assert!(error.message.contains("logical operands"));
+    }
+
+    #[test]
+    fn accepts_unparenthesized_same_operator_chains_but_not_mixed_logic() {
+        let program = parse_program(
+            r#"
+            AVBool a = true
+            AVBool b = false
+            AVBool c = true
+            if a or b or c {
+              a = false
+            }
+            if a and b and c {
+              a = true
+            }
+            if a == b or c {
+              a = false
+            }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(validate_program(&program), Ok(()));
+
+        let error = parse_program(
+            r#"
+            AVBool a = true
+            AVBool b = false
+            AVBool c = true
+            if a and b or c {
+              a = false
+            }
+            "#,
+        )
+        .unwrap_err();
         assert!(error.message.contains("logical operands"));
     }
 
@@ -3432,5 +3577,18 @@ touch(42)"#,
         ));
         let error = parse_program("AVInt main() {\n  return 0\n}").unwrap_err();
         assert!(error.message.contains("std:: prefix required for main"));
+    }
+
+    #[test]
+    fn permits_opening_block_brace_on_the_next_line() {
+        let program = parse_program(
+            "AVInt std::main()\n{\n  return 0\n}\n",
+        )
+        .unwrap();
+
+        assert!(matches!(
+            &program.statements[0],
+            Statement::FunctionDecl(function) if function.name == "std::main"
+        ));
     }
 }

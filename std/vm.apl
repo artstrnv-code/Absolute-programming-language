@@ -866,6 +866,15 @@ func anys VTime vm.is_builtin_call(anys VTime name) {
   if (((name == "fs_write_bytes") or (name == "fs_exists")) or (name == "fs_remove")) {
     return true
   }
+  if (((name == "net_connect") or (name == "net_tls_connect")) or (name == "net_listen")) or (name == "net_accept") {
+    return true
+  }
+  if (((name == "net_send") or (name == "net_receive")) or (name == "net_close")) {
+    return true
+  }
+  if name == "net_set_timeout" {
+    return true
+  }
 
   if name == "get" {
     return true
@@ -1425,6 +1434,30 @@ func anys VTime vm.call_builtin(anys VTime name, anys VTime arg_exprs, anys VTim
   }
   if name == "fs_remove" {
     return vm.expr_ok(std::fs_remove(get(args, 0)), env, output, "AV")
+  }
+  if name == "net_connect" {
+    return vm.expr_ok(std::net_connect(get(args, 0), get(args, 1)), env, output, "AV")
+  }
+  if name == "net_tls_connect" {
+    return vm.expr_ok(std::net_tls_connect(get(args, 0), get(args, 1)), env, output, "AV")
+  }
+  if name == "net_listen" {
+    return vm.expr_ok(std::net_listen(get(args, 0), get(args, 1)), env, output, "AV")
+  }
+  if name == "net_accept" {
+    return vm.expr_ok(std::net_accept(get(args, 0)), env, output, "AV")
+  }
+  if name == "net_send" {
+    return vm.expr_ok(std::net_send(get(args, 0), get(args, 1)), env, output, "AV")
+  }
+  if name == "net_receive" {
+    return vm.expr_ok(std::net_receive(get(args, 0), get(args, 1)), env, output, "AV")
+  }
+  if name == "net_close" {
+    return vm.expr_ok(std::net_close(get(args, 0)), env, output, "AV")
+  }
+  if name == "net_set_timeout" {
+    return vm.expr_ok(std::net_set_timeout(get(args, 0), get(args, 1)), env, output, "AV")
   }
   if name == "windows_available" {
     return vm.expr_ok(std::windows_available(), env, output, "AV")

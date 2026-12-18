@@ -13,12 +13,14 @@ use apl_raw_memory::{
     DESCRIPTOR_MAGIC,
 };
 use apl_windows::WindowsHost;
+use native_tls::{TlsConnector, TlsStream};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     env,
     ffi::OsStr,
     fs,
     io::{self, IsTerminal, Read, Write},
+    net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs},
     ptr,
     rc::Rc,
     slice,
@@ -334,6 +336,19 @@ impl Value {
             // `bytes([already bytes])` encode their debug representation.
             ValueType::Bytes => match &self.data {
                 Data::Bytes(value) => Some(Data::Bytes(value.clone())),
+                Data::List(values) => {
+                    let mut bytes = Vec::with_capacity(values.len());
+                    for value in values.iter() {
+                        let Data::Int(value) = &value.data else {
+                            return Self::none(protection);
+                        };
+                        let Ok(value) = u8::try_from(*value) else {
+                            return Self::none(protection);
+                        };
+                        bytes.push(value);
+                    }
+                    Some(Data::Bytes(bytes))
+                }
                 _ => Some(Data::Bytes(rendered.into_bytes())),
             },
             ValueType::Json => match &self.data {
@@ -394,6 +409,20 @@ fn native_int(value: &Value, label: &str) -> Result<i64, String> {
         Data::Int(value) => Ok(value),
         _ => Err(format!("{label} must be Int")),
     }
+}
+
+fn native_net_public(value: &Value, label: &str) -> Result<(), String> {
+    if value.effective_protection() != Protection::Av {
+        return Err(format!("refusing secret {label} in native network operation"));
+    }
+    Ok(())
+}
+
+fn native_net_port(value: &Value, label: &str) -> Result<u16, String> {
+    let port = native_int(value, label)?;
+    u16::try_from(port)
+        .ok()
+        .ok_or_else(|| format!("{label} must be between 0 and 65535"))
 }
 
 fn native_str(value: &Value, label: &str) -> Result<String, String> {
@@ -616,6 +645,99 @@ struct RuntimeInput {
     next_slot: usize,
 }
 
+#[derive(Debug)]
+enum NativeNetSocket {
+    Stream(TcpStream),
+    TlsStream(TlsStream<TcpStream>),
+    Listener(TcpListener),
+}
+
+#[derive(Debug)]
+struct NativeNet {
+    next_id: i64,
+    sockets: HashMap<i64, NativeNetSocket>,
+}
+
+impl Default for NativeNet {
+    fn default() -> Self {
+        Self {
+            next_id: 1,
+            sockets: HashMap::new(),
+        }
+    }
+}
+
+impl NativeNet {
+    fn insert(&mut self, socket: NativeNetSocket) -> Result<i64, String> {
+        let id = self.next_id;
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| "network socket ID counter overflow".to_owned())?;
+        self.sockets.insert(id, socket);
+        Ok(id)
+    }
+
+    fn write_stream(&mut self, id: i64, payload: &[u8]) -> Result<usize, String> {
+        match self.sockets.get_mut(&id) {
+            Some(NativeNetSocket::Stream(stream)) => stream.write(payload).map_err(|error| error.to_string()),
+            Some(NativeNetSocket::TlsStream(stream)) => stream.write(payload).map_err(|error| error.to_string()),
+            Some(NativeNetSocket::Listener(_)) => Err(format!("network ID `{id}` is a listener, not a stream")),
+            None => Err(format!("unknown network socket ID `{id}`")),
+        }
+    }
+
+    fn read_stream(&mut self, id: i64, buffer: &mut [u8]) -> Result<usize, std::io::Error> {
+        match self.sockets.get_mut(&id) {
+            Some(NativeNetSocket::Stream(stream)) => stream.read(buffer),
+            Some(NativeNetSocket::TlsStream(stream)) => stream.read(buffer),
+            Some(NativeNetSocket::Listener(_)) => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "network ID is a listener, not a stream",
+            )),
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "unknown network socket ID",
+            )),
+        }
+    }
+
+    fn set_timeout(&mut self, id: i64, timeout: Option<std::time::Duration>) -> Result<(), String> {
+        match self.sockets.get_mut(&id) {
+            Some(NativeNetSocket::Stream(stream)) => {
+                stream.set_read_timeout(timeout).map_err(|error| error.to_string())?;
+                stream.set_write_timeout(timeout).map_err(|error| error.to_string())?;
+            }
+            Some(NativeNetSocket::TlsStream(stream)) => {
+                stream.get_mut().set_read_timeout(timeout).map_err(|error| error.to_string())?;
+                stream.get_mut().set_write_timeout(timeout).map_err(|error| error.to_string())?;
+            }
+            Some(NativeNetSocket::Listener(_)) => return Err(format!("network ID `{id}` is a listener, not a stream")),
+            None => return Err(format!("unknown network socket ID `{id}`")),
+        }
+        Ok(())
+    }
+
+    fn listener_accept(&mut self, id: i64) -> Result<Option<TcpStream>, String> {
+        let listener = match self.sockets.get_mut(&id) {
+            Some(NativeNetSocket::Listener(listener)) => listener,
+            Some(NativeNetSocket::Stream(_)) | Some(NativeNetSocket::TlsStream(_)) => {
+                return Err(format!("network ID `{id}` is a stream, not a listener"));
+            }
+            None => return Err(format!("unknown network listener ID `{id}`")),
+        };
+        match listener.accept() {
+            Ok((stream, _)) => Ok(Some(stream)),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn remove(&mut self, id: i64) -> Option<NativeNetSocket> {
+        self.sockets.remove(&id)
+    }
+}
+
 #[derive(Default)]
 struct InputArguments {
     numbered: BTreeMap<usize, String>,
@@ -700,6 +822,7 @@ pub struct NativeContext {
     finished: bool,
     interactive_input: bool,
     timer: TimerState,
+    net: NativeNet,
     raw_memory: RawMemoryTable,
     windows: WindowsHost,
 }
@@ -731,6 +854,7 @@ impl NativeContext {
             finished: false,
             interactive_input: false,
             timer: TimerState::default(),
+            net: NativeNet::default(),
             raw_memory: RawMemoryTable::new(),
             windows: WindowsHost::default(),
         }
@@ -2779,6 +2903,189 @@ pub unsafe extern "C" fn apl_rt_builtin_windows_find_text(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_net_connect(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 2, |context, args| {
+        native_net_public(&args[0], "network host")?;
+        native_net_public(&args[1], "network port")?;
+        let host = native_str(&args[0], "net::connect host")?;
+        let port = native_net_port(&args[1], "net::connect port")?;
+        if port == 0 {
+            return Err("net::connect port must be greater than zero".to_owned());
+        }
+        let Ok(addresses) = (host.as_str(), port).to_socket_addrs() else {
+            return Ok(Value::none(Protection::Av));
+        };
+        let Some(stream) = addresses
+            .filter_map(|address| TcpStream::connect_timeout(&address, Duration::from_secs(10)).ok())
+            .next()
+        else {
+            return Ok(Value::none(Protection::Av));
+        };
+        let _ = stream.set_nodelay(true);
+        let id = context.net.insert(NativeNetSocket::Stream(stream))?;
+        Ok(Value::new(Data::Int(id), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_net_tls_connect(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 2, |context, args| {
+        native_net_public(&args[0], "network TLS host")?;
+        native_net_public(&args[1], "network TLS port")?;
+        let host = native_str(&args[0], "net::tls_connect host")?;
+        let port = native_net_port(&args[1], "net::tls_connect port")?;
+        if port == 0 {
+            return Err("net::tls_connect port must be greater than zero".to_owned());
+        }
+        let Ok(addresses) = (host.as_str(), port).to_socket_addrs() else {
+            return Ok(Value::none(Protection::Av));
+        };
+        let Some(stream) = addresses
+            .filter_map(|address| TcpStream::connect_timeout(&address, Duration::from_secs(10)).ok())
+            .next()
+        else {
+            return Ok(Value::none(Protection::Av));
+        };
+        let _ = stream.set_nodelay(true);
+        let connector = TlsConnector::new().map_err(|error| format!("TLS connector failed: {error}"))?;
+        let tls = connector
+            .connect(host.as_str(), stream)
+            .map_err(|error| format!("TLS handshake failed: {error}"))?;
+        let id = context.net.insert(NativeNetSocket::TlsStream(tls))?;
+        Ok(Value::new(Data::Int(id), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_net_listen(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 2, |context, args| {
+        native_net_public(&args[0], "network host")?;
+        native_net_public(&args[1], "network port")?;
+        let host = native_str(&args[0], "net::listen host")?;
+        let port = native_net_port(&args[1], "net::listen port")?;
+        let Ok(listener) = TcpListener::bind((host.as_str(), port)) else {
+            return Ok(Value::none(Protection::Av));
+        };
+        let _ = listener.set_nonblocking(true);
+        let id = context.net.insert(NativeNetSocket::Listener(listener))?;
+        Ok(Value::new(Data::Int(id), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_net_accept(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 1, |context, args| {
+        native_net_public(&args[0], "network listener ID")?;
+        let listener = native_int(&args[0], "net::accept listener")?;
+        let Some(stream) = context.net.listener_accept(listener)? else {
+            return Ok(Value::none(Protection::Av));
+        };
+        let _ = stream.set_nodelay(true);
+        let id = context.net.insert(NativeNetSocket::Stream(stream))?;
+        Ok(Value::new(Data::Int(id), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_net_send(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 2, |context, args| {
+        native_net_public(&args[0], "network socket ID")?;
+        native_net_public(&args[1], "network payload")?;
+        let socket = native_int(&args[0], "net::send socket")?;
+        let Data::Bytes(payload) = &args[1].data else {
+            return Err("net::send payload must be Bytes".to_owned());
+        };
+        let sent = context.net.write_stream(socket, payload)
+            .map_err(|error| format!("net::send failed: {error}"))?;
+        Ok(Value::new(Data::Int(sent as i64), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_net_receive(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 2, |context, args| {
+        native_net_public(&args[0], "network socket ID")?;
+        native_net_public(&args[1], "network receive limit")?;
+        let socket = native_int(&args[0], "net::receive socket")?;
+        let limit = native_int(&args[1], "net::receive limit")?;
+        if !(0..=16 * 1024 * 1024).contains(&limit) {
+            return Err("net::receive limit must be between 0 and 16777216".to_owned());
+        }
+        let mut buffer = vec![0u8; limit as usize];
+        let received = match context.net.read_stream(socket, &mut buffer) {
+            Ok(0) => return Ok(Value::none(Protection::Av)),
+            Ok(count) => count,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => return Ok(Value::none(Protection::Av)),
+            Err(error) => return Err(format!("net::receive failed: {error}")),
+        };
+        buffer.truncate(received);
+        Ok(Value::new(Data::Bytes(buffer), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_net_close(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 1, |context, args| {
+        native_net_public(&args[0], "network socket ID")?;
+        let socket = native_int(&args[0], "net::close socket")?;
+        let Some(handle) = context.net.remove(socket) else {
+            return Ok(Value::new(Data::Bool(false), Protection::Av));
+        };
+        match handle {
+            NativeNetSocket::Stream(stream) => { let _ = stream.shutdown(Shutdown::Both); }
+            NativeNetSocket::TlsStream(mut stream) => { let _ = stream.shutdown(); }
+            NativeNetSocket::Listener(_) => {}
+        }
+        Ok(Value::new(Data::Bool(true), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_net_set_timeout(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 2, |context, args| {
+        native_net_public(&args[0], "network socket ID")?;
+        native_net_public(&args[1], "network timeout")?;
+        let socket = native_int(&args[0], "net::set_timeout socket")?;
+        let milliseconds = native_int(&args[1], "net::set_timeout milliseconds")?;
+        if milliseconds < 0 {
+            return Err("net::set_timeout milliseconds must not be negative".to_owned());
+        }
+        let timeout = (milliseconds > 0).then(|| Duration::from_millis(milliseconds as u64));
+        context.net.set_timeout(socket, timeout)
+            .map_err(|error| format!("net::set_timeout failed: {error}"))?;
+        Ok(Value::new(Data::Bool(true), Protection::Av))
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn apl_rt_builtin_fs_read(
     context: *mut NativeContext,
     _targets: *const *const AbiRecord,
@@ -4770,6 +5077,16 @@ mod tests {
         let bytes = Value::new(Data::Bytes(b"APL".to_vec()), Protection::Av);
         let text = encode_native_value("Str", bytes).unwrap();
         assert!(matches!(text.data, Data::Str(ref value) if value.as_str() == "APL"));
+        let packed = encode_native_value(
+            "Bytes",
+            Value::list(vec![
+                Value::new(Data::Int(65), Protection::Av),
+                Value::new(Data::Int(80), Protection::Av),
+                Value::new(Data::Int(76), Protection::Av),
+            ]),
+        )
+        .unwrap();
+        assert!(matches!(packed.data, Data::Bytes(ref value) if value == b"APL"));
         let invalid = encode_native_value("utf8", Value::new(Data::Bytes(vec![0xff]), Protection::Av)).unwrap();
         assert!(matches!(invalid.data, Data::None));
     }
