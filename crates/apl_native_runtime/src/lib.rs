@@ -663,6 +663,13 @@ enum NativeNetSocket {
 #[cfg(target_os = "linux")]
 fn linux_tls_stream(host: &str, stream: TcpStream) -> Result<StreamOwned<ClientConnection, TcpStream>, String> {
     let mut stream = stream;
+    let handshake_timeout = Duration::from_secs(10);
+    stream
+        .set_read_timeout(Some(handshake_timeout))
+        .map_err(|error| format!("TLS handshake timeout setup failed: {error}"))?;
+    stream
+        .set_write_timeout(Some(handshake_timeout))
+        .map_err(|error| format!("TLS handshake timeout setup failed: {error}"))?;
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let config = ClientConfig::builder()
@@ -677,6 +684,8 @@ fn linux_tls_stream(host: &str, stream: TcpStream) -> Result<StreamOwned<ClientC
             .complete_io(&mut stream)
             .map_err(|error| format!("TLS handshake failed: {error}"))?;
     }
+    let _ = stream.set_read_timeout(None);
+    let _ = stream.set_write_timeout(None);
     Ok(StreamOwned::new(connection, stream))
 }
 
