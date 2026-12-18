@@ -10,6 +10,14 @@ if ! command -v cargo >/dev/null 2>&1; then
   exit 2
 fi
 
+if ! command -v cc >/dev/null 2>&1 \
+  && ! command -v gcc >/dev/null 2>&1 \
+  && ! command -v clang >/dev/null 2>&1; then
+  echo "APL Linux native dependencies require a C compiler (cc, gcc, or clang)." >&2
+  echo "On Ubuntu, install one with: sudo apt install build-essential" >&2
+  exit 2
+fi
+
 case "$TARGET" in
   x86_64-unknown-linux-gnu)
     ;;
