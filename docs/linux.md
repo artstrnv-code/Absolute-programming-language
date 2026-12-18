@@ -19,6 +19,17 @@ chmod +x target/x86_64-unknown-linux-gnu/release/linux_hello_compiled_native
 ./target/x86_64-unknown-linux-gnu/release/linux_hello_compiled_native
 ```
 
+To build the APL command-line compiler itself on Linux, run from the checkout:
+
+```bash
+./tools/build_linux.sh
+target/x86_64-unknown-linux-gnu/release/apl --check examples/linux_hello.apl
+```
+
+`APL_LINUX_PROFILE=debug ./tools/build_linux.sh` selects a debug build. The
+script deliberately builds the CLI only: APL Studio is Win32-only, and the
+current `abs` package helper still contains Windows process/UI operations.
+
 The Linux runtime provides plain TCP through `net::connect` and certificate-
 verified TLS through `net::tls_connect`. Linux TLS uses Rustls with bundled
 `webpki-roots`, so an OpenSSL installation is not required for an APL binary.
