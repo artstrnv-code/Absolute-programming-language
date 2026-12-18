@@ -151,9 +151,10 @@ changes, as defined by [Microsoft's `EN_SELCHANGE` reference](https://learn.micr
 retires its trampoline permanently. A DLL retaining the old address therefore
 receives zero rather than reaching freed state or a later callback. Each kind
 currently has 64 process-lifetime slots, and each live endpoint buffers at most
-4096 pending invocations before reporting overflow. Adjacent `WM_MOUSEMOVE`
-events for the same window are coalesced to the newest pointer position; button,
-keyboard, and other callback events retain their order. Callback pointers are owned
+4096 pending invocations before reporting overflow. `WM_MOUSEMOVE`, `WM_PAINT`,
+`WM_MOVE`, and `WM_SIZE` events for the same window are coalesced to the newest
+pending state, so resize/repaint storms do not fill the queue with stale geometry.
+Button, keyboard, and other callback events retain their order. Callback pointers are owned
 by the runtime and cannot be revoked through ordinary `memory::mark`.
 
 The endpoint deliberately does not reenter the APL VM. Synchronous APL-function

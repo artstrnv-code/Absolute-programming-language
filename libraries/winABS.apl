@@ -2556,7 +2556,13 @@ func AVBool winABS.edit_replace_selection(anys VTime control, AVStr text, AVBool
   if (text_address == NONE) or (text_address == 0) {
     return false
   }
-  user32::SendMessageW(control, windows.EM_REPLACESEL, can_undo, text_address)
+  # EM_REPLACESEL expects an integer wParam even though the public winABS
+  # contract intentionally exposes the option as AVBool.
+  if can_undo == true {
+    user32::SendMessageW(control, windows.EM_REPLACESEL, 1, text_address)
+  } else {
+    user32::SendMessageW(control, windows.EM_REPLACESEL, 0, text_address)
+  }
   return true
 }
 
