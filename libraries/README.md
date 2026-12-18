@@ -20,6 +20,12 @@ Current modules:
   an APL wrapper cannot accidentally shadow their scheduler semantics.
 - `fs.apl` - public text/byte reads, replacement writes, appends, existence,
   and file removal over minimal host filesystem primitives.
+- `net.apl` - raw byte-networking contract with matching portable and native
+  TCP runtime support; higher protocols remain separate work.
+- `httpA.apl` - minimal text HTTP/1.1 client layered over `net`, including
+  strict UTF-8 response decoding, chunked transfer decoding, and HTTPS helpers.
+- `wssA.apl` - TLS-backed WebSocket Upgrade/framing layer with masked client
+  frames, extended lengths, continuation reassembly, and ping/pong handling.
 - `crypto.apl` - SHA-1, SHA-2, and SHA-3 helpers over audited host primitives.
 - `classes.apl` - stable instance identities and field storage used by the
   compiler-lowered class surface.

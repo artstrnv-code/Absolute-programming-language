@@ -7,6 +7,9 @@ crypto
 datetime
 fs
 math
+net
+httpA
+wssA
 random
 raw_memory
 timer

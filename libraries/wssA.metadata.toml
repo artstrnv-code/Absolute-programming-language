@@ -1,0 +1,5 @@
+format = 1
+name = "wssA"
+namespace = "wssA"
+description = "Minimal WebSocket framing and HTTP upgrade layer over net."
+dependencies = ["net", "bitops"]

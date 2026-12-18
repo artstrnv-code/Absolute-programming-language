@@ -1,0 +1,5 @@
+format = 1
+name = "httpA"
+namespace = "httpA"
+description = "Small text HTTP/1.1 client built on the raw TCP net library."
+dependencies = ["net"]

@@ -1,0 +1,5 @@
+format = 1
+name = "net"
+namespace = "net"
+description = "Experimental raw byte TCP contract backed by the portable host runtime."
+dependencies = []
