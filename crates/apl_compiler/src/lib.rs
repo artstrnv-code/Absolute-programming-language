@@ -1931,7 +1931,7 @@ pub fn build_native_executable_package(
     if parsed
         .statements
         .iter()
-        .any(|statement| matches!(statement, apl_core::Statement::SecretVisibleBlock { .. }))
+        .any(|statement| matches!(statement, apl_core::Statement::SecretVisibleBlock { .. } | apl_core::Statement::SecretVisibleIntBlock { .. }))
     {
         return Err(CompileError::Bootstrap(
             "secret red zones require the host runtime backend; use `compile-auto` or `build-host`"
@@ -2540,7 +2540,7 @@ pub fn build_executable_package(
     let parsed = apl_parser::parse_program(&source)?;
     let program = if parsed.statements.iter().any(|statement| matches!(statement, apl_core::Statement::ThreadDecl(_))) {
         prepare_thread_program_for_source(source_path, &source)?
-    } else if source.contains("secret::AUTO_VISIBLE_FLAG") {
+    } else if source.contains("secret::AUTO_VISIBLE_FLAG") || source.contains("secret::AUTO_VISIBLE_INT") {
         // Native/host package builds must use the current Rust parser and
         // checker for the red zone as well.  The self-hosted bootstrap parser
         // bundled in the ordinary prelude predates AUTO_VISIBLE_FLAG and

@@ -8,7 +8,8 @@ use std::{
 
 fn contains_secret_visible_block(statements: &[apl_core::Statement]) -> bool {
     statements.iter().any(|statement| match statement {
-        apl_core::Statement::SecretVisibleBlock { .. } => true,
+        apl_core::Statement::SecretVisibleBlock { .. }
+        | apl_core::Statement::SecretVisibleIntBlock { .. } => true,
         apl_core::Statement::FunctionDecl(function) => contains_secret_visible_block(&function.body),
         apl_core::Statement::StationDecl(station) => station.fields.iter().any(|field|
             contains_secret_visible_block(std::slice::from_ref(field.declaration.as_ref()))),

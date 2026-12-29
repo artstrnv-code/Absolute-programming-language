@@ -663,7 +663,7 @@ impl Parser<'_> {
                 Some(Token::Symbol(Symbol::Colon)),
                 Some(Token::Ident(name2)),
                 Some(Token::Symbol(Symbol::LeftParen)),
-            ) if name == "secret" && name2 == "AUTO_VISIBLE_FLAG"
+            ) if name == "secret" && (name2 == "AUTO_VISIBLE_FLAG" || name2 == "AUTO_VISIBLE_INT")
         )
     }
 
@@ -672,16 +672,29 @@ impl Parser<'_> {
         self.expect_symbol(Symbol::Colon)?;
         self.expect_symbol(Symbol::Colon)?;
         let kind = self.expect_name_segment()?;
-        if kind != "AUTO_VISIBLE_FLAG" {
+        if kind != "AUTO_VISIBLE_FLAG" && kind != "AUTO_VISIBLE_INT" {
             return Err(self.error_at_previous(
-                "secret red zone currently supports only AUTO_VISIBLE_FLAG",
+                "secret red zone supports AUTO_VISIBLE_FLAG and AUTO_VISIBLE_INT",
             ));
         }
         self.expect_symbol(Symbol::LeftParen)?;
         let source = self.parse_expression()?;
+        let bounds = if kind == "AUTO_VISIBLE_INT" {
+            self.expect_symbol(Symbol::Comma)?;
+            let min = self.parse_expression()?;
+            self.expect_symbol(Symbol::Comma)?;
+            let max = self.parse_expression()?;
+            Some((min, max))
+        } else {
+            None
+        };
         self.expect_symbol(Symbol::RightParen)?;
         let body = self.parse_block(0)?;
-        Ok(Statement::SecretVisibleBlock { source, body })
+        if let Some((min, max)) = bounds {
+            Ok(Statement::SecretVisibleIntBlock { source, min, max, body })
+        } else {
+            Ok(Statement::SecretVisibleBlock { source, body })
+        }
     }
 
     fn looks_like_class_instance_decl(&self) -> bool {

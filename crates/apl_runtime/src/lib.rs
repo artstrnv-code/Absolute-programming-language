@@ -1369,16 +1369,18 @@ enum StatementOp {
         cases: Vec<(Vec<CompiledMatchPattern>, BlockId)>,
         default_body: Option<BlockId>,
     },
-    SecretVisibleFlag {
+    SecretVisibleProjection {
         source: CompiledExpression,
         source_name: String,
+        value_type: ValueType,
+        bounds: Option<(CompiledExpression, CompiledExpression)>,
         body: BlockId,
     },
     TimedIf {
         branches: Vec<(CompiledExpression, BlockId)>,
         else_body: BlockId,
     },
-    SetVisibleFlag(CompiledExpression),
+    SetVisibleValue(CompiledExpression),
     Break,
     Continue,
 }
@@ -2765,16 +2767,25 @@ impl StatementCompiler {
             Statement::FunctionDecl(_) => return Ok(Vec::new()),
             Statement::StationDecl(_) => return Err(RuntimeError::Message("station execution is not connected to the APL runtime yet".to_owned())),
             Statement::ThreadDecl(_) => return Err(RuntimeError::Message("thread execution is not connected to the APL runtime yet".to_owned())),
-            Statement::SecretVisibleBlock { source, body } => {
+            Statement::SecretVisibleBlock { source, body }
+            | Statement::SecretVisibleIntBlock { source, body, .. } => {
                 let source_name = match source {
                     Expression::Variable(name) => name.clone(),
                     _ => return Err(RuntimeError::Message(
                         "secret red zone source must be a variable".to_owned(),
                     )),
                 };
-                StatementOp::SecretVisibleFlag {
+                let bounds = match statement {
+                    Statement::SecretVisibleIntBlock { min, max, .. } => {
+                        Some((compile_expression(min), compile_expression(max)))
+                    }
+                    _ => None,
+                };
+                StatementOp::SecretVisibleProjection {
                     source: compile_expression(source),
                     source_name,
+                    value_type: if bounds.is_some() { ValueType::Int } else { ValueType::Bool },
+                    bounds,
                     body: self.compile_nested_block(body, path, 0)?,
                 }
             }
@@ -2785,7 +2796,7 @@ impl StatementCompiler {
             Statement::Assignment(assignment) if assignment.name == "VISIBLE"
                 && assignment.operator == AssignmentOperator::Assign =>
             {
-                StatementOp::SetVisibleFlag(compile_expression(&assignment.value))
+                StatementOp::SetVisibleValue(compile_expression(&assignment.value))
             }
             Statement::Assignment(assignment) => StatementOp::Assignment(CompiledAssignment {
                 name: assignment.name.clone(),
@@ -3348,7 +3359,15 @@ struct Runtime<'a, 'debug> {
     train_cancels: Vec<i64>,
     tainted_station_ids: HashSet<TrainCompositeId>,
     secret_visible_depth: usize,
-    secret_visible_capture: Option<bool>,
+    secret_visible_capture: Option<VisibleCapture>,
+    secret_visible_type: Option<ValueType>,
+    secret_visible_bounds: Option<(i64, i64)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VisibleCapture {
+    Flag(bool),
+    Int(i64),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -3364,6 +3383,7 @@ struct RuntimeValue {
     data: RuntimeData,
     protection: ProtectionLevel,
     visible_flag: Option<bool>,
+    visible_int: Option<i64>,
 }
 
 /// Host-owned TCP capabilities used by the experimental `net` module.
@@ -4054,6 +4074,8 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             tainted_station_ids: HashSet::new(),
             secret_visible_depth: 0,
             secret_visible_capture: None,
+            secret_visible_type: None,
+            secret_visible_bounds: None,
         }
     }
 
@@ -4244,7 +4266,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
     /// Execute one timed branch in isolation. Red-zone bodies can only write
     /// the VISIBLE capture, so running every branch is side-effect free apart
     /// from the temporary capture and gives TIMED_IF a fixed work shape.
-    fn exec_timed_branch(&mut self, block_id: BlockId) -> Result<Option<bool>, RuntimeError> {
+    fn exec_timed_branch(&mut self, block_id: BlockId) -> Result<Option<VisibleCapture>, RuntimeError> {
         let previous_capture = self.secret_visible_capture.take();
         self.secret_visible_capture = None;
         let result = self.exec_scoped_block(block_id);
@@ -4348,19 +4370,38 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 self.exec_assignment(assignment)?;
                 Ok(Flow::None)
             }
-            StatementOp::SecretVisibleFlag { source, source_name, body } => {
+            StatementOp::SecretVisibleProjection { source, source_name, value_type, bounds, body } => {
                 let source_value = self.eval_expression(source)?;
                 if source_value.effective_protection() != ProtectionLevel::Asv {
                     return Err(RuntimeError::Message(
                         "secret red zone source must be ASV".to_owned(),
                     ));
                 }
+                let active_bounds = if let Some((min, max)) = bounds {
+                    let min = self.eval_expression(min)?;
+                    let max = self.eval_expression(max)?;
+                    if min.effective_protection() != ProtectionLevel::Av || max.effective_protection() != ProtectionLevel::Av {
+                        return Err(RuntimeError::Message("AUTO_VISIBLE_INT bounds must be public".to_owned()));
+                    }
+                    let min = runtime_int(&min, "AUTO_VISIBLE_INT min")?;
+                    let max = runtime_int(&max, "AUTO_VISIBLE_INT max")?;
+                    if min > max {
+                        return Err(RuntimeError::Message("AUTO_VISIBLE_INT min must not exceed max".to_owned()));
+                    }
+                    Some((min, max))
+                } else {
+                    None
+                };
                 let previous_capture = self.secret_visible_capture.take();
+                let previous_type = self.secret_visible_type.replace(*value_type);
+                let previous_bounds = std::mem::replace(&mut self.secret_visible_bounds, active_bounds);
                 self.secret_visible_depth += 1;
                 let result = self.exec_active_block(*body);
                 self.secret_visible_depth = self.secret_visible_depth.saturating_sub(1);
                 let capture = self.secret_visible_capture.take();
                 self.secret_visible_capture = previous_capture;
+                self.secret_visible_type = previous_type;
+                self.secret_visible_bounds = previous_bounds;
                 let flow = result?;
                 if !matches!(flow, Flow::None) {
                     return Err(RuntimeError::Message(
@@ -4372,18 +4413,35 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                         "secret red zone did not assign VISIBLE".to_owned(),
                     ));
                 };
-                self.set_visible_flag(source_name, capture)?;
+                match capture {
+                    VisibleCapture::Flag(value) if *value_type == ValueType::Bool => self.set_visible_flag(source_name, value)?,
+                    VisibleCapture::Int(value) if *value_type == ValueType::Int => self.set_visible_int(source_name, value)?,
+                    _ => return Err(RuntimeError::Message("visible projection has the wrong type".to_owned())),
+                }
                 Ok(Flow::None)
             }
-            StatementOp::SetVisibleFlag(expression) => {
+            StatementOp::SetVisibleValue(expression) => {
                 if self.secret_visible_depth == 0 {
                     return Err(RuntimeError::Message(
                         "VISIBLE assignment is only valid inside a secret red zone".to_owned(),
                     ));
                 }
                 let value = self.eval_expression(expression)?;
-                let value = self.runtime_bool(value)?;
-                self.secret_visible_capture = Some(value);
+                if value.effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("VISIBLE must be assigned a public value".to_owned()));
+                }
+                self.secret_visible_capture = Some(match self.secret_visible_type {
+                    Some(ValueType::Bool) => VisibleCapture::Flag(runtime_bool_value(&value, "VISIBLE")?),
+                    Some(ValueType::Int) => {
+                        let number = runtime_int(&value, "VISIBLE")?;
+                        let (min, max) = self.secret_visible_bounds.ok_or_else(|| RuntimeError::Message("AUTO_VISIBLE_INT has no range".to_owned()))?;
+                        if number < min || number > max {
+                            return Err(RuntimeError::Message("VISIBLE integer is outside the declared range".to_owned()));
+                        }
+                        VisibleCapture::Int(number)
+                    }
+                    _ => return Err(RuntimeError::Message("VISIBLE assignment is outside a secret red zone".to_owned())),
+                });
                 Ok(Flow::None)
             }
             StatementOp::TimedIf { branches, else_body } => {
@@ -4460,7 +4518,8 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                         "unknown absolute variable `{name}`"
                     )));
                 };
-                if slot.current.visible_flag.is_some() || slot.initial.visible_flag.is_some() {
+                if slot.current.visible_flag.is_some() || slot.initial.visible_flag.is_some()
+                    || slot.current.visible_int.is_some() || slot.initial.visible_int.is_some() {
                     return Err(RuntimeError::Message(format!(
                         "cannot secretup `{name}` while its visible projection is active; call secret::SET_VISIBLE_NONE first"
                     )));
@@ -4964,18 +5023,22 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
         arg_forms: &[ExpressionForm],
     ) -> Result<RuntimeValue, RuntimeError> {
         match name {
-            "secret.READ_VISIBLE_FLAG" => {
+            "secret.READ_VISIBLE_FLAG" | "secret.READ_VISIBLE_INT" => {
                 let [ExpressionForm::Variable(source)] = arg_forms else {
                     return Err(RuntimeError::Message(
-                        "secret::READ_VISIBLE_FLAG expects one named ASV variable".to_owned(),
+                        "visible projection reader expects one named ASV variable".to_owned(),
                     ));
                 };
                 if args.len() != 1 {
                     return Err(RuntimeError::Message(
-                        "secret::READ_VISIBLE_FLAG expects one argument".to_owned(),
+                        "visible projection reader expects one argument".to_owned(),
                     ));
                 }
-                self.read_visible_flag(source)
+                if name == "secret.READ_VISIBLE_INT" {
+                    self.read_visible_int(source)
+                } else {
+                    self.read_visible_flag(source)
+                }
             }
             "secret.SET_VISIBLE_NONE" => {
                 let [ExpressionForm::Variable(source)] = arg_forms else {
@@ -7755,6 +7818,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     ));
                 }
                 slot.visible_flag = None;
+                slot.visible_int = None;
                 return Ok(());
             }
         }
@@ -7767,7 +7831,9 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             ));
         }
         slot.current.visible_flag = None;
+        slot.current.visible_int = None;
         slot.initial.visible_flag = None;
+        slot.initial.visible_int = None;
         Ok(())
     }
 
@@ -7780,6 +7846,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     ));
                 }
                 slot.visible_flag = Some(value);
+                slot.visible_int = None;
                 return Ok(());
             }
         }
@@ -7792,6 +7859,29 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             ));
         }
         slot.current.visible_flag = Some(value);
+        slot.current.visible_int = None;
+        Ok(())
+    }
+
+    fn set_visible_int(&mut self, name: &str, value: i64) -> Result<(), RuntimeError> {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(slot) = scope.get_mut(name) {
+                if slot.effective_protection() != ProtectionLevel::Asv {
+                    return Err(RuntimeError::Message("visible projection source must be ASV".to_owned()));
+                }
+                slot.visible_flag = None;
+                slot.visible_int = Some(value);
+                return Ok(());
+            }
+        }
+        let Some(slot) = self.absolute.get_mut(name) else {
+            return Err(RuntimeError::Message(format!("unknown variable `{name}`")));
+        };
+        if slot.current.effective_protection() != ProtectionLevel::Asv {
+            return Err(RuntimeError::Message("visible projection source must be ASV".to_owned()));
+        }
+        slot.current.visible_flag = None;
+        slot.current.visible_int = Some(value);
         Ok(())
     }
 
@@ -7808,6 +7898,17 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             )));
         };
         Ok(RuntimeValue::new(RuntimeData::Bool(flag), ProtectionLevel::Av))
+    }
+
+    fn read_visible_int(&self, name: &str) -> Result<RuntimeValue, RuntimeError> {
+        let value = self.lookup(name)?;
+        if value.effective_protection() != ProtectionLevel::Asv {
+            return Err(RuntimeError::Message("visible projection source must be ASV".to_owned()));
+        }
+        let Some(number) = value.visible_int else {
+            return Err(RuntimeError::Message(format!("no visible integer projection has been assigned for `{name}`")));
+        };
+        Ok(RuntimeValue::new(RuntimeData::Int(number), ProtectionLevel::Av))
     }
 
     fn lookup_absolute(&self, name: &str) -> Result<&AbsoluteSlot, RuntimeError> {
@@ -7942,7 +8043,7 @@ fn pop_list_value(list: &mut RuntimeValue) -> Result<RuntimeValue, RuntimeError>
 
 impl RuntimeValue {
     fn new(data: RuntimeData, protection: ProtectionLevel) -> Self {
-        Self { data, protection, visible_flag: None }
+        Self { data, protection, visible_flag: None, visible_int: None }
     }
 
     fn none(protection: ProtectionLevel) -> Self {
@@ -9476,6 +9577,49 @@ AVInt std::main() {
 }
 "#;
         assert_eq!(run_source(source).unwrap(), "true");
+    }
+
+    #[test]
+    fn visible_integer_uses_inclusive_static_bounds_and_timed_selection() {
+        let source = r#"ASVInt token = 12
+AVInt std::main() {
+  secret::AUTO_VISIBLE_INT(token, 0, 2) {
+    TIMED_IF (token >= 10) {
+      VISIBLE = 2
+    } else {
+      VISIBLE = 0
+    }
+  }
+  out secret::READ_VISIBLE_INT(token)
+  secret::SET_VISIBLE_NONE(token)
+  secretup(token)
+  return 0
+}"#;
+        assert_eq!(run_source(source).unwrap(), "2");
+    }
+
+    #[test]
+    fn visible_integer_rejects_unbounded_or_secret_assignments() {
+        for source in [
+            "ASVInt token = 12\nAVInt min = 0\nAVInt std::main() {\n  secret::AUTO_VISIBLE_INT(token, min, 2) {\n    VISIBLE = 1\n  }\n  return 0\n}",
+            "ASVInt token = 12\nAVInt std::main() {\n  secret::AUTO_VISIBLE_INT(token, 3, 2) {\n    VISIBLE = 2\n  }\n  return 0\n}",
+            "ASVInt token = 12\nAVInt std::main() {\n  secret::AUTO_VISIBLE_INT(token, 0, 2) {\n    VISIBLE = 3\n  }\n  return 0\n}",
+            "ASVInt token = 12\nAVInt std::main() {\n  secret::AUTO_VISIBLE_INT(token, 0, 12) {\n    VISIBLE = token\n  }\n  return 0\n}",
+            "ASVInt token = 12\nAVInt std::main() {\n  secret::AUTO_VISIBLE_INT(token, 0, 2) {\n    VISIBLE = 1\n  }\n  out secret::READ_VISIBLE_FLAG(token)\n  return 0\n}",
+            "ASVInt token = 12\nAVInt std::main() {\n  secret::AUTO_VISIBLE_INT(token, 0, 2) {\n    VISIBLE = 1\n  }\n  secretup(token)\n  return 0\n}",
+        ] {
+            let program = apl_parser::parse_program(source).unwrap();
+            assert!(validate_program(&program).is_err(), "unexpectedly accepted: {source}");
+        }
+        let dynamic = r#"ASVInt token = 12
+AVInt public_value = 3
+AVInt std::main() {
+  secret::AUTO_VISIBLE_INT(token, 0, 2) {
+    VISIBLE = public_value
+  }
+  return 0
+}"#;
+        assert!(format!("{:?}", run_source(dynamic).unwrap_err()).contains("outside the declared range"));
     }
 
     #[test]

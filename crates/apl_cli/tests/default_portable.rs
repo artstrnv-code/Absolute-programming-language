@@ -267,6 +267,35 @@ AVInt std::main() {
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "alpha:version");
 }
 
+#[test]
+#[cfg(all(target_arch = "x86_64", any(target_os = "windows", target_os = "linux")))]
+fn bounded_visible_int_matches_portable_and_compiled_execution() {
+    let project = TestProject::new();
+    let source = project.path("visible_int.apl");
+    let package = project.path("visible_int_package");
+    fs::write(&source, include_str!("../../../examples/visible_int.apl")).unwrap();
+
+    let portable = apl().arg("run").arg(&source).output().unwrap();
+    assert!(portable.status.success(), "{}", String::from_utf8_lossy(&portable.stderr));
+    assert_eq!(String::from_utf8(portable.stdout).unwrap(), "2");
+
+    let compiled = apl()
+        .arg("compile-auto")
+        .arg(&source)
+        .arg(&package)
+        .env("CARGO_TARGET_DIR", project.path("cargo-cache"))
+        .output()
+        .unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let executable = package.join("target/debug").join(format!(
+        "visible_int_compiled{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    let output = Command::new(executable).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "2");
+}
+
 impl TestProject {
     fn new() -> Self {
         let unique = SystemTime::now()

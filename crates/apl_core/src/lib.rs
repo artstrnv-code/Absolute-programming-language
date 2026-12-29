@@ -41,6 +41,14 @@ pub enum Statement {
         source: Expression,
         body: Vec<Statement>,
     },
+    /// An integer projection with compile-time bounds. Only public values
+    /// selected by control flow may leave the red zone.
+    SecretVisibleIntBlock {
+        source: Expression,
+        min: Expression,
+        max: Expression,
+        body: Vec<Statement>,
+    },
     /// A branch inside a secret red zone whose conditions and bodies are
     /// evaluated in a fixed order, independent of the selected path.
     TimedIf(IfStatement),
@@ -903,7 +911,8 @@ struct Checker {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VisibleProjectionState {
     Clear,
-    Active,
+    ActiveFlag,
+    ActiveInt,
     Unknown,
 }
 
@@ -1232,10 +1241,22 @@ impl Checker {
             Statement::StationDecl(station) => self.check_station_decl(station),
             Statement::ThreadDecl(thread) => self.check_thread_decl(thread),
             Statement::SecretVisibleBlock { source, body } => {
-                self.check_secret_visible_block(source, body)
+                self.check_secret_visible_block(source, body, ValueType::Bool, None)
+            }
+            Statement::SecretVisibleIntBlock { source, min, max, body } => {
+                let Some(min) = integer_literal_value(min) else {
+                    return Err(CheckError::InvalidOperation("AUTO_VISIBLE_INT bounds must be integer literals".to_owned()));
+                };
+                let Some(max) = integer_literal_value(max) else {
+                    return Err(CheckError::InvalidOperation("AUTO_VISIBLE_INT bounds must be integer literals".to_owned()));
+                };
+                if min > max {
+                    return Err(CheckError::InvalidOperation("AUTO_VISIBLE_INT min must not exceed max".to_owned()));
+                }
+                self.check_secret_visible_block(source, body, ValueType::Int, Some((min, max)))
             }
             Statement::TimedIf(_) => Err(CheckError::InvalidOperation(
-                "TIMED_IF is only valid inside secret::AUTO_VISIBLE_FLAG".to_owned(),
+                "TIMED_IF is only valid inside a secret red zone".to_owned(),
             )),
             Statement::Go { guard, .. } => {
                 if self.thread_depth == 0 {
@@ -1816,6 +1837,8 @@ impl Checker {
         &mut self,
         source: &Expression,
         body: &[Statement],
+        value_type: ValueType,
+        bounds: Option<(i64, i64)>,
     ) -> Result<(), CheckError> {
         if self.function_depth == 0 && self.thread_depth == 0 {
             return Err(CheckError::InvalidOperation(
@@ -1833,13 +1856,17 @@ impl Checker {
                 "secret red zone source must be a variable".to_owned(),
             ));
         };
-        if !self.check_secret_visible_statements(body)? {
+        if !self.check_secret_visible_statements(body, value_type, bounds)? {
             return Err(CheckError::InvalidOperation(
                 "secret red zone must assign VISIBLE on every path".to_owned(),
             ));
         }
         self.visible_projection_states
-            .insert(source_name.to_owned(), VisibleProjectionState::Active);
+            .insert(source_name.to_owned(), if value_type == ValueType::Int {
+                VisibleProjectionState::ActiveInt
+            } else {
+                VisibleProjectionState::ActiveFlag
+            });
         Ok(())
     }
 
@@ -1847,6 +1874,8 @@ impl Checker {
     fn check_secret_visible_statements(
         &mut self,
         statements: &[Statement],
+        value_type: ValueType,
+        bounds: Option<(i64, i64)>,
     ) -> Result<bool, CheckError> {
         let mut definitely_visible = false;
         for statement in statements {
@@ -1866,14 +1895,21 @@ impl Checker {
                             "VISIBLE must be assigned a public value".to_owned(),
                         ));
                     }
-                    if info.value_type != DynamicType::Value(ValueType::Bool)
+                    if info.value_type != DynamicType::Value(value_type)
                         && info.value_type != DynamicType::VTime
                     {
                         return Err(CheckError::TypeMismatch {
                             name: "VISIBLE".to_owned(),
-                            expected: ValueType::Bool,
+                            expected: value_type,
                             actual: info.reported_type(),
                         });
+                    }
+                    if let Some((min, max)) = bounds {
+                        if let Some(value) = integer_literal_value(&assignment.value) {
+                            if value < min || value > max {
+                                return Err(CheckError::InvalidOperation("VISIBLE integer is outside the declared range".to_owned()));
+                            }
+                        }
                     }
                     true
                 }
@@ -1884,21 +1920,21 @@ impl Checker {
                 }
                 Statement::If(if_statement) => {
                     self.check_secret_visible_condition(&if_statement.condition)?;
-                    let then_visible = self.check_secret_visible_statements(&if_statement.body)?;
+                    let then_visible = self.check_secret_visible_statements(&if_statement.body, value_type, bounds)?;
                     let mut branches_visible = then_visible;
                     for branch in &if_statement.else_if_branches {
                         self.check_secret_visible_condition(&branch.condition)?;
-                        branches_visible &= self.check_secret_visible_statements(&branch.body)?;
+                        branches_visible &= self.check_secret_visible_statements(&branch.body, value_type, bounds)?;
                     }
                     let else_visible = if let Some(body) = &if_statement.else_body {
-                        self.check_secret_visible_statements(body)?
+                        self.check_secret_visible_statements(body, value_type, bounds)?
                     } else {
                         false
                     };
                     branches_visible && else_visible
                 }
                 Statement::TimedIf(if_statement) => {
-                    self.check_timed_visible_if(if_statement)?
+                    self.check_timed_visible_if(if_statement, value_type, bounds)?
                 }
                 Statement::Match(match_statement) => {
                     let value = self.check_expression(&match_statement.value)?;
@@ -1927,10 +1963,10 @@ impl Checker {
                                 }
                             }
                         }
-                        branches_visible &= self.check_secret_visible_statements(&case.body)?;
+                        branches_visible &= self.check_secret_visible_statements(&case.body, value_type, bounds)?;
                     }
                     let default_visible = if let Some(body) = &match_statement.default_body {
-                        self.check_secret_visible_statements(body)?
+                        self.check_secret_visible_statements(body, value_type, bounds)?
                     } else {
                         false
                     };
@@ -1939,7 +1975,7 @@ impl Checker {
                 }
                 _ => {
                     return Err(CheckError::InvalidOperation(
-                        "red zone permits only if/match and VISIBLE assignment".to_owned(),
+                        "red zone permits only if/match/TIMED_IF and VISIBLE assignment".to_owned(),
                     ));
                 }
             };
@@ -1948,20 +1984,22 @@ impl Checker {
         Ok(definitely_visible)
     }
 
-    fn check_timed_visible_if(&mut self, if_statement: &IfStatement) -> Result<bool, CheckError> {
+    fn check_timed_visible_if(&mut self, if_statement: &IfStatement, value_type: ValueType, bounds: Option<(i64, i64)>) -> Result<bool, CheckError> {
         if if_statement.else_body.is_none() {
             return Err(CheckError::InvalidOperation(
                 "TIMED_IF requires an else branch".to_owned(),
             ));
         }
         self.check_timed_visible_condition(&if_statement.condition)?;
-        let mut branches_visible = self.check_timed_visible_statements(&if_statement.body)?;
+        let mut branches_visible = self.check_timed_visible_statements(&if_statement.body, value_type, bounds)?;
         for branch in &if_statement.else_if_branches {
             self.check_timed_visible_condition(&branch.condition)?;
-            branches_visible &= self.check_timed_visible_statements(&branch.body)?;
+            branches_visible &= self.check_timed_visible_statements(&branch.body, value_type, bounds)?;
         }
         branches_visible &= self.check_timed_visible_statements(
             if_statement.else_body.as_deref().expect("checked above"),
+            value_type,
+            bounds,
         )?;
         Ok(branches_visible)
     }
@@ -1985,6 +2023,8 @@ impl Checker {
     fn check_timed_visible_statements(
         &mut self,
         statements: &[Statement],
+        value_type: ValueType,
+        bounds: Option<(i64, i64)>,
     ) -> Result<bool, CheckError> {
         let mut definitely_visible = false;
         for statement in statements {
@@ -2004,18 +2044,25 @@ impl Checker {
                             "VISIBLE must be assigned a public value".to_owned(),
                         ));
                     }
-                    if info.value_type != DynamicType::Value(ValueType::Bool)
+                    if info.value_type != DynamicType::Value(value_type)
                         && info.value_type != DynamicType::VTime
                     {
                         return Err(CheckError::TypeMismatch {
                             name: "VISIBLE".to_owned(),
-                            expected: ValueType::Bool,
+                            expected: value_type,
                             actual: info.reported_type(),
                         });
                     }
+                    if let Some((min, max)) = bounds {
+                        if let Some(value) = integer_literal_value(&assignment.value) {
+                            if value < min || value > max {
+                                return Err(CheckError::InvalidOperation("VISIBLE integer is outside the declared range".to_owned()));
+                            }
+                        }
+                    }
                     true
                 }
-                Statement::TimedIf(if_statement) => self.check_timed_visible_if(if_statement)?,
+                Statement::TimedIf(if_statement) => self.check_timed_visible_if(if_statement, value_type, bounds)?,
                 _ => {
                     return Err(CheckError::InvalidOperation(
                         "TIMED_IF branches may contain only VISIBLE assignments or nested TIMED_IF"
@@ -2386,7 +2433,7 @@ impl Checker {
                     protection,
                 });
             }
-            "secret.READ_VISIBLE_FLAG" => {
+            "secret.READ_VISIBLE_FLAG" | "secret.READ_VISIBLE_INT" => {
                 if args.len() != 1 {
                     return Err(CheckError::WrongArgumentCount {
                         name: name.to_owned(),
@@ -2405,7 +2452,17 @@ impl Checker {
                         "visible projection source must be a variable".to_owned(),
                     ));
                 }
-                return Ok(ExpressionInfo::value(ValueType::Bool, ProtectionLevel::Av));
+                let expected = if name == "secret.READ_VISIBLE_INT" {
+                    VisibleProjectionState::ActiveInt
+                } else {
+                    VisibleProjectionState::ActiveFlag
+                };
+                let source_name = expression_variable_name(&args[0]).expect("checked above");
+                let state = self.visible_projection_state(source_name);
+                if matches!(state, VisibleProjectionState::ActiveInt | VisibleProjectionState::ActiveFlag) && state != expected {
+                    return Err(CheckError::InvalidOperation("visible projection reader has the wrong type".to_owned()));
+                }
+                return Ok(ExpressionInfo::value(if name == "secret.READ_VISIBLE_INT" { ValueType::Int } else { ValueType::Bool }, ProtectionLevel::Av));
             }
             "secret.SET_VISIBLE_NONE" => {
                 if args.len() != 1 {
@@ -4127,6 +4184,12 @@ fn validate_standard_call_prefixes(
                 validate_expression_prefixes(source, std_open)?;
                 validate_standard_call_prefixes(body, std_open)?;
             }
+            Statement::SecretVisibleIntBlock { source, min, max, body } => {
+                validate_expression_prefixes(source, std_open)?;
+                validate_expression_prefixes(min, std_open)?;
+                validate_expression_prefixes(max, std_open)?;
+                validate_standard_call_prefixes(body, std_open)?;
+            }
             Statement::Go { guard, .. } => {
                 if let Some(guard) = guard {
                     validate_expression_prefixes(guard, std_open)?;
@@ -4340,7 +4403,7 @@ fn collect_named_call_functions<'a>(
                 collect_named_call_functions(&thread.fields, functions);
                 collect_named_call_functions(&thread.body, functions);
             }
-            Statement::SecretVisibleBlock { body, .. } => {
+            Statement::SecretVisibleBlock { body, .. } | Statement::SecretVisibleIntBlock { body, .. } => {
                 collect_named_call_functions(body, functions);
             }
             _ => {}
@@ -4376,6 +4439,12 @@ fn validate_named_call_statement(
         }
         Statement::SecretVisibleBlock { source, body } => {
             validate(source)?;
+            body.iter().try_for_each(|item| validate_named_call_statement(item, functions))
+        }
+        Statement::SecretVisibleIntBlock { source, min, max, body } => {
+            validate(source)?;
+            validate(min)?;
+            validate(max)?;
             body.iter().try_for_each(|item| validate_named_call_statement(item, functions))
         }
         Statement::TimedIf(branches) | Statement::If(branches) => {

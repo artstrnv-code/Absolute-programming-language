@@ -274,14 +274,18 @@ could reveal a secret by choosing whether to print, return, or repeat. Known
 secret expressions fail during checking; an `anys` value with a secret runtime
 value fails before control transfers in both portable and native execution.
 
-The one deliberate exception is the red zone
-`secret::AUTO_VISIBLE_FLAG(asv_value) { ... }`. It may read an `ASV` value in
-`if`/`match` conditions and must assign the public boolean sink `VISIBLE` on
-every path. The sink may receive only a public boolean expression; assigning
-the secret itself, an arithmetic expression derived from it, output, calls,
-loops, returns, or other state is rejected. `SASV` values cannot enter this
-projection. Read the resulting public flag explicitly with
-`secret::READ_VISIBLE_FLAG(asv_value)`:
+The deliberate exceptions are the red zones
+`secret::AUTO_VISIBLE_FLAG(asv_value) { ... }` and
+`secret::AUTO_VISIBLE_INT(asv_value, min, max) { ... }`. They may read an `ASV`
+value in `if`/`match` conditions and must assign the public sink `VISIBLE` on
+every path. The flag sink takes a public Bool. The integer sink takes a public
+Int within its inclusive `[min, max]` range. Bounds must be integer literals
+known at compile time. Obvious out-of-range literals fail checking; computed
+public integers are checked at runtime. Assigning the secret itself, an
+arithmetic expression derived from it, output, calls, loops, returns, or other
+state is rejected. `SASV` values cannot enter either projection. Read the
+result explicitly with `secret::READ_VISIBLE_FLAG(asv_value)` or
+`secret::READ_VISIBLE_INT(asv_value)`:
 
 ```apl
 ASVInt token = 12
@@ -299,10 +303,27 @@ AVInt std::main() {
 }
 ```
 
+A bounded integer result works the same way:
+
+```apl
+ASVInt token = 12
+AVInt std::main() {
+  secret::AUTO_VISIBLE_INT(token, 0, 2) {
+    if token >= 10 {
+      VISIBLE = 2
+    } else {
+      VISIBLE = 0
+    }
+  }
+  out secret::READ_VISIBLE_INT(token)
+  return 0
+}
+```
+
 When timing alignment is required, use the explicit `TIMED_IF` form. It must
 have an `else` branch; the runtime evaluates all conditions and all branch
 bodies in a fixed order, scans the complete condition vector, and only then
-selects the first matching public flag:
+selects the first matching public value:
 
 This is not source-level `NOP` padding. The fixed work shape comes from running
 all allowed conditions and branch bodies; it does not promise hardware-level
@@ -324,8 +345,9 @@ turn it into a constant-time operation.
 The projection is explicit state. `secretup(token)` is rejected while a
 projection is active; clear it first with
 `secret::SET_VISIBLE_NONE(token)`. Clearing does not produce a public value,
-and a later `READ_VISIBLE_FLAG` fails until another red-zone block assigns a
-new projection. This keeps the transition to `SASV` visible in review:
+and a later `READ_VISIBLE_FLAG` or `READ_VISIBLE_INT` fails until another
+red-zone block assigns a new projection. This keeps the transition to `SASV`
+visible in review:
 
 ```apl
 secret::SET_VISIBLE_NONE(token)

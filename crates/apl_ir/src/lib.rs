@@ -193,6 +193,13 @@ impl Writer {
                 self.expression(source)?;
                 self.statements(body)
             }
+            Statement::SecretVisibleIntBlock { source, min, max, body } => {
+                self.u8(35);
+                self.expression(source)?;
+                self.expression(min)?;
+                self.expression(max)?;
+                self.statements(body)
+            }
             Statement::TimedIf(if_statement) => {
                 self.u8(34);
                 self.if_statement(if_statement)
@@ -724,6 +731,12 @@ impl<'a> Reader<'a> {
                 source: self.expression()?,
                 body: self.statements()?,
             }),
+            35 => Ok(Statement::SecretVisibleIntBlock {
+                source: self.expression()?,
+                min: self.expression()?,
+                max: self.expression()?,
+                body: self.statements()?,
+            }),
             34 => Ok(Statement::TimedIf(self.if_statement()?)),
             31 => Ok(Statement::Go {
                 destination: self.string()?,
@@ -1197,6 +1210,16 @@ mod tests {
                     name: "VISIBLE".to_owned(),
                     operator: AssignmentOperator::Assign,
                     value: Expression::Literal(Value::Bool(true)),
+                })],
+            },
+            Statement::SecretVisibleIntBlock {
+                source: Expression::Variable("token".to_owned()),
+                min: Expression::Literal(Value::Int(0)),
+                max: Expression::Literal(Value::Int(10)),
+                body: vec![Statement::Assignment(Assignment {
+                    name: "VISIBLE".to_owned(),
+                    operator: AssignmentOperator::Assign,
+                    value: Expression::Literal(Value::Int(3)),
                 })],
             },
             Statement::TimedIf(IfStatement {

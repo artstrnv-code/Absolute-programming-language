@@ -198,8 +198,9 @@ Updated: 2026-12-27.
   named external `.aplmod` modules do not yet carry source maps for stepping.
 - Ordinary `if`, `while`, `match`, `pick`, and thread guards enforce the
   public-control contract. The only approved implicit-flow primitive is the
-  tested `secret::AUTO_VISIBLE_FLAG` red zone, which exposes only an explicit
-  public `VISIBLE` boolean; `SASV` remains opaque.
+  tested `secret::AUTO_VISIBLE_FLAG` and bounded `AUTO_VISIBLE_INT` red zones,
+  which expose only an explicit public `VISIBLE` Bool or ranged Int; `SASV`
+  remains opaque.
 - The Windows implementation is split between `windows` (typed DLL imports,
   constants, and capability operations) and `winABS` (APL wrappers and editable
   `WindowConfig`/`ControlConfig` classes). It includes generic child creation,

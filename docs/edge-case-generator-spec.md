@@ -116,6 +116,7 @@ statement     = declaration
               | info_assignment
               | "secretup" "(" IDENT ")"
               | "secret" "::" "AUTO_VISIBLE_FLAG" "(" expr ")" block
+              | "secret" "::" "AUTO_VISIBLE_INT" "(" expr "," int_literal "," int_literal ")" block
               | "TIMED_IF" expr block { "else" "if" expr block } "else" block
               | "out" expr
               | "if" expr block { "else" "if" expr block } [ "else" block ]
@@ -142,6 +143,7 @@ standard_mutation = std_name("add") "(" IDENT "," list_element ")"
 info_assignment   = IDENT "," IDENT "=" "info" "(" IDENT ")" ;
 
 ASSIGN_OP     = "=" | "+=" | "-=" | "*=" | "/=" | "%=" ;
+int_literal   = [ "-" ] DIGIT { DIGIT } ;
 ABS_TYPE      = PROTECTION ("Int" | "Float" | "Bool" | "Str" | "Bytes" | "Json") ;
 PROTECTION    = "AV" | "ASV" | "SASV" ;
 SIMPLE_IDENT  = (ASCII_LETTER | "_") { ASCII_LETTER | DIGIT | "_" } ;
@@ -297,13 +299,17 @@ index_or_slice = expr
 - Integer overflow and integer division/remainder by zero are runtime errors.
 - `=self=` is a variable integrity predicate returning Bool.
 - Statement-form `name++` and `name--` lower to `name += 1` and `name -= 1`.
-- `secret::AUTO_VISIBLE_FLAG(asv)` is the only red-zone form. Its source must
-  be an `ASV` variable, and the block must be inside a function or thread
+- `secret::AUTO_VISIBLE_FLAG(asv)` and
+  `secret::AUTO_VISIBLE_INT(asv, min, max)` are the red-zone forms. Their source
+  must be an `ASV` variable, and the block must be inside a function or thread
   body. The body may contain only `if`/`match`/`TIMED_IF` and assignments
-  of a public Bool to `VISIBLE`; every path must assign that sink. `SASV`,
+  of a public Bool or Int to `VISIBLE` according to the form; every path must
+  assign that sink. Integer bounds are inclusive compile-time literals and
+  every selected value must fall within them. `SASV`,
   output, calls, loops, returns, and secret-derived values assigned to
-  `VISIBLE` are rejected. `secret::READ_VISIBLE_FLAG(asv)` returns the public
-  Bool projection after the block has run. `secretup(asv)` is rejected while
+  `VISIBLE` are rejected. `secret::READ_VISIBLE_FLAG(asv)` and
+  `secret::READ_VISIBLE_INT(asv)` return the corresponding public projection
+  after the block has run. `secretup(asv)` is rejected while
   that projection is active; call `secret::SET_VISIBLE_NONE(asv)` first.
   Clearing is explicit and invalidates the projection, so reading it again
   fails until a new red-zone block assigns one. `SET_VISIBLE_NONE` accepts only

@@ -12,10 +12,11 @@ status document says it is implemented.
 5. Resume language growth only after the regression gate is green.
 
 The implicit-flow rule is now explicit: ordinary `if`, `while`, `match`, and
-`pick` control flow remains public-only. The only approved projection is the
-small `secret::AUTO_VISIBLE_FLAG(asv) { ... }` red zone, which allows only
-secret-dependent `if`/`match` decisions and a public boolean `VISIBLE` sink on
-every path. `SASV` has no visible projection.
+`pick` control flow remains public-only. Approved projections use the small
+`secret::AUTO_VISIBLE_FLAG(asv) { ... }` and bounded
+`secret::AUTO_VISIBLE_INT(asv, min, max) { ... }` red zones. They allow only
+secret-dependent `if`/`match`/`TIMED_IF` decisions and a public `VISIBLE` sink
+on every path. `SASV` has no visible projection.
 
 Future secret-branch work should also consider timing: equalize the execution
 of approved secret-dependent branches where a fixed-work implementation is
