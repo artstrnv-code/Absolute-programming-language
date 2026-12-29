@@ -5706,6 +5706,29 @@ AVInt std::main() {
     }
 
     #[test]
+    fn user_decorator_can_repeat_target_from_its_own_loop() {
+        let source = r#"decorator repeat {
+  VTime count = 0
+  while (count < 2) (2) {
+    run(decor)
+    count++
+  }
+}
+@repeat
+func AVInt value() {
+  out "x"
+  return 7
+}
+AVInt std::main() {
+  out value()
+  return 0
+}"#;
+        let artifact = compile_linked_artifact(source).expect("repeat decorator compiles");
+        let output = run_linked_artifact(&artifact, vec![]).expect("repeat decorator runs");
+        assert_eq!(output.stdout, "xx7");
+    }
+
+    #[test]
     fn raw_memory_loop_scope_spans_iterations_and_closes_on_flow_exit() {
         let raw_memory = compile_module_artifact(include_str!("../../../libraries/raw_memory.apl"))
             .expect("raw-memory module");
