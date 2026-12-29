@@ -1151,6 +1151,7 @@ fn parse_numbered_input_arguments(arguments: &[String]) -> Result<InputArguments
 pub struct NativeContext {
     stack: Vec<Value>,
     absolute: HashMap<String, AbsoluteSlot>,
+    absolute_undo: Vec<Vec<(String, Option<AbsoluteSlot>)>>,
     lists: HashMap<String, Value>,
     scopes: Vec<HashMap<String, Value>>,
     input: RuntimeInput,
@@ -1279,6 +1280,7 @@ impl NativeContext {
         Self {
             stack: Vec::new(),
             absolute: HashMap::new(),
+            absolute_undo: vec![Vec::new()],
             lists: HashMap::new(),
             scopes: vec![HashMap::new()],
             input: RuntimeInput::new(input, arguments),
@@ -1305,6 +1307,13 @@ impl NativeContext {
         }
         for slot in self.absolute.values() {
             collect_native_pointer_roots(&slot.current, &mut roots);
+        }
+        for frame in &self.absolute_undo {
+            for (_, previous) in frame {
+                if let Some(slot) = previous {
+                    collect_native_pointer_roots(&slot.current, &mut roots);
+                }
+            }
         }
         for value in self.lists.values() {
             collect_native_pointer_roots(value, &mut roots);
@@ -1454,9 +1463,44 @@ impl NativeContext {
 
     fn declare_vtime(&mut self, name: String, value: Value) {
         if self.scopes.is_empty() {
-            self.scopes.push(HashMap::new());
+            self.push_scope();
         }
         self.scopes.last_mut().unwrap().insert(name, value.stored());
+    }
+
+    fn declare_absolute(&mut self, name: String, slot: AbsoluteSlot) {
+        let previous = self.absolute.insert(name.clone(), slot);
+        self.absolute_undo.last_mut().unwrap().push((name, previous));
+    }
+
+    fn push_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+        self.absolute_undo.push(Vec::new());
+    }
+
+    fn pop_scope(&mut self) -> Result<(), String> {
+        if self.scopes.len() <= 1 {
+            return Err("native scope stack underflow".to_owned());
+        }
+        self.scopes.pop();
+        for (name, previous) in self.absolute_undo.pop().unwrap().into_iter().rev() {
+            if let Some(slot) = previous {
+                self.absolute.insert(name, slot);
+            } else {
+                self.absolute.remove(&name);
+            }
+        }
+        Ok(())
+    }
+
+    fn truncate_scopes(&mut self, depth: usize) -> Result<(), String> {
+        if depth == 0 || depth > self.scopes.len() {
+            return Err("native scope stack underflow".to_owned());
+        }
+        while self.scopes.len() > depth {
+            self.pop_scope()?;
+        }
+        Ok(())
     }
 
     fn assign_existing(&mut self, name: &str, value: Value) -> Result<(), String> {
@@ -5020,7 +5064,7 @@ pub unsafe extern "C" fn apl_rt_declare(
             value = Value::none(protection);
         }
         value = value.with_protection(protection).stored();
-        context.absolute.insert(
+        context.declare_absolute(
             name,
             AbsoluteSlot {
                 value_type,
@@ -5446,7 +5490,7 @@ pub unsafe extern "C" fn apl_rt_return(context: *mut NativeContext, _scope_count
             .call_frames
             .pop()
             .ok_or_else(|| "return outside function".to_owned())?;
-        context.scopes.truncate(depth);
+        context.truncate_scopes(depth)?;
         if let Some(result) = context.stack.last_mut() {
             *result = result.clone().with_protection(argument_protection);
         }
@@ -5482,7 +5526,7 @@ pub unsafe extern "C" fn apl_rt_branch_false(context_ptr: *mut NativeContext) ->
 #[no_mangle]
 pub unsafe extern "C" fn apl_rt_scope_enter(context: *mut NativeContext) -> i32 {
     operation(context, |context| {
-        context.scopes.push(HashMap::new());
+        context.push_scope();
         Ok(())
     })
 }
@@ -5490,11 +5534,7 @@ pub unsafe extern "C" fn apl_rt_scope_enter(context: *mut NativeContext) -> i32 
 #[no_mangle]
 pub unsafe extern "C" fn apl_rt_scope_exit(context: *mut NativeContext) -> i32 {
     operation(context, |context| {
-        if context.scopes.len() <= 1 {
-            return Err("native scope stack underflow".to_owned());
-        }
-        context.scopes.pop();
-        Ok(())
+        context.pop_scope()
     })
 }
 
@@ -5505,8 +5545,7 @@ pub unsafe extern "C" fn apl_rt_unwind(context: *mut NativeContext, count: i64) 
         if count >= context.scopes.len() {
             return Err("native scope stack underflow".to_owned());
         }
-        context.scopes.truncate(context.scopes.len() - count);
-        Ok(())
+        context.truncate_scopes(context.scopes.len() - count)
     })
 }
 
@@ -5639,7 +5678,7 @@ pub unsafe extern "C" fn apl_rt_pick_next(
         return 1;
     };
     state.index += 1;
-    context.scopes.push(HashMap::new());
+    context.push_scope();
     context.declare_vtime(name, value);
     0
 }
@@ -5675,7 +5714,7 @@ pub unsafe extern "C" fn apl_rt_function_enter(
             .max()
             .unwrap_or(Protection::Av);
         context.call_frames.push((depth, argument_protection));
-        context.scopes.push(HashMap::new());
+        context.push_scope();
         for (index, value) in values.into_iter().enumerate() {
             let name =
                 target_name(params, index)?.ok_or_else(|| "null function parameter".to_owned())?;
@@ -5929,6 +5968,29 @@ mod tests {
         context.absolute.get_mut("x").unwrap().current = Value::none(Protection::Av);
         assert!(unsafe { apl_rt_public_int_literal_slot(&mut context, name, literal) }.is_null());
         assert_eq!(unsafe { apl_rt_public_int_compare_names(&mut context, name, other, 3) }, -2);
+    }
+
+    #[test]
+    fn typed_declarations_restore_caller_values_after_nested_scopes() {
+        let mut context = NativeContext::new(Vec::new());
+        let slot = |text: &str| AbsoluteSlot {
+            value_type: ValueType::Str,
+            protection: Protection::Av,
+            initial: Value::str(text),
+            current: Value::str(text),
+        };
+
+        context.declare_absolute("key".to_owned(), slot("alpha"));
+        context.push_scope();
+        context.declare_absolute("key".to_owned(), slot("version"));
+        context.declare_absolute("local".to_owned(), slot("only here"));
+        assert!(matches!(context.lookup("key").unwrap().data, Data::Str(ref text) if text.as_str() == "version"));
+        context.push_scope();
+        context.declare_absolute("key".to_owned(), slot("nested"));
+        assert!(matches!(context.lookup("key").unwrap().data, Data::Str(ref text) if text.as_str() == "nested"));
+        context.truncate_scopes(1).unwrap();
+        assert!(matches!(context.lookup("key").unwrap().data, Data::Str(ref text) if text.as_str() == "alpha"));
+        assert!(context.lookup("local").is_err());
     }
 
     #[test]

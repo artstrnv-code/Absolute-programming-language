@@ -223,6 +223,50 @@ AVInt std::main() {
     assert_eq!(String::from_utf8(output.stderr).unwrap(), "boom\n");
 }
 
+#[test]
+#[cfg(all(target_arch = "x86_64", any(target_os = "windows", target_os = "linux")))]
+fn native_typed_locals_survive_calls_with_matching_names() {
+    let project = TestProject::new();
+    let source = project.path("local_scopes.apl");
+    let package = project.path("native_scopes");
+    fs::write(
+        &source,
+        r#"func AVStr manifest_field() {
+  AVStr key = "version"
+  return key
+}
+AVInt std::main() {
+  AVStr key = "alpha"
+  AVStr field = manifest_field()
+  out key
+  out ":"
+  out field
+  return 0
+}"#,
+    )
+    .unwrap();
+
+    let portable = apl().arg("run").arg(&source).output().unwrap();
+    assert!(portable.status.success(), "{}", String::from_utf8_lossy(&portable.stderr));
+    assert_eq!(String::from_utf8(portable.stdout).unwrap(), "alpha:version");
+
+    let compiled = apl()
+        .arg("compile-native")
+        .arg(&source)
+        .arg(&package)
+        .env("CARGO_TARGET_DIR", project.path("cargo-cache"))
+        .output()
+        .unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let executable = package.join("target/debug").join(format!(
+        "local_scopes_compiled_native{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    let output = Command::new(executable).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "alpha:version");
+}
+
 impl TestProject {
     fn new() -> Self {
         let unique = SystemTime::now()
