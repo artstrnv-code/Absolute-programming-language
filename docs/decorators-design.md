@@ -15,9 +15,9 @@ The compiler recognizes their declared scope effect, coalesces it, and retains
 the no-escape check for marked allocations. The same effect works under a
 different decorator name when declared in source.
 
-Still to implement: resumable `runstep(decor)`, structured step
-events, and general runtime event subscriptions. The current function lowering is the first execution path;
-its wrapper does not yet provide the complete control-flow contract below.
+Still to implement: resumable `runstep(decor)`, structured step events, and
+general runtime event subscriptions. Loop decorators run their continuation
+before a return escapes the surrounding function.
 
 ## Surface
 
@@ -39,19 +39,19 @@ func anys VTime work() {
 }
 ```
 
-A decorator applies only to a function or a `while` scope. `decor` is an opaque
-handle to that invocation, rendered as the target's name for output. It cannot
-be assigned or passed to ordinary APL functions. `run(decor)` executes the
-target and yields its result. A decorated function still obeys its declared
+A decorator applies only to a function or a `while` scope. `decor` evaluates to
+the target's name as a string. `run(decor)` executes the target and yields its
+result. A decorated function still obeys its declared
 return contract. A loop decorator spans the whole loop, including all
 iterations. `continue` stays inside that scope; `break` and a surrounding
 `return` leave it.
 
 Decorator locals are created once per decorated invocation. A decorator may
 call `run(decor)` or drive that invocation with repeated `runstep(decor)` calls
-inside an explicit loop. The default
-return-value behavior, multiple `run` calls, and error unwinding still need
-explicit decisions before implementation.
+inside an explicit loop. If the decorator does not return explicitly, its
+wrapper returns the result of the last direct `run(decor)` statement,
+assignment, or declaration, or `NONE` when it never runs the target. Each
+`run(decor)` invocation runs the target again.
 
 ## Stepping
 
