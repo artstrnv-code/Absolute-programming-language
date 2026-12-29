@@ -49,7 +49,7 @@ iterations. `continue` stays inside that scope; `break` and a surrounding
 Decorator locals are created once per decorated invocation. A decorator may
 call `run(decor)` or drive that invocation with repeated `runstep(decor)` calls
 inside an explicit loop. If the decorator does not return explicitly, its
-wrapper returns the result of the last direct `run(decor)` statement,
+wrapper returns the result of the last direct `run(decor)` statement, output,
 assignment, or declaration, or `NONE` when it never runs the target. Each
 `run(decor)` invocation runs the target again.
 

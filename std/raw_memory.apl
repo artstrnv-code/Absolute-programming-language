@@ -884,7 +884,13 @@ func anys VTime rawlower.decorator_block(anys VTime statements, anys VTime inner
       continue
     }
     if kind == parser.NODE_OUT {
-      add(result, rawlower.with_source([kind, rawlower.decorator_expr(get(statement, 1), inner_name, call_args, target_name)], statement))
+      VTime output_value = get(statement, 1)
+      if rawlower.decorator_runs_target(output_value) {
+        add(result, rawlower.with_source([parser.NODE_ASSIGN, result_name, "=", rawlower.decorator_expr(output_value, inner_name, call_args, target_name)], statement))
+        add(result, rawlower.with_source([kind, [parser.EXPR_VAR, result_name]], statement))
+        continue
+      }
+      add(result, rawlower.with_source([kind, rawlower.decorator_expr(output_value, inner_name, call_args, target_name)], statement))
       continue
     }
     if kind == parser.NODE_RETURN {
