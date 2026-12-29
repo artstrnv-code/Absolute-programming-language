@@ -748,7 +748,9 @@ func anys VTime rawlower.decorator_expr(anys VTime expression, anys VTime inner_
       if len(args) == 1 {
         if parser.expr_kind(get(args, 0)) == parser.EXPR_VAR {
           if get(get(args, 0), 1) == "decor" {
-            return rawlower.call_expr(inner_name, call_args)
+            if inner_name != NONE {
+              return rawlower.call_expr(inner_name, call_args)
+            }
           }
         }
       }
@@ -839,6 +841,65 @@ func anys VTime rawlower.wrap_function_decorator(anys VTime function, anys VTime
   return rawlower.ok([inner, outer])
 }
 
+func anys VTime rawlower.loop_decorator_block(anys VTime statements, anys VTime target, anys VTime target_name) {
+  VTime result = []
+  pick(statements): statement {
+    VTime kind = parser.node_kind(statement)
+    if kind == parser.NODE_EXPR {
+      VTime expression = get(statement, 1)
+      if parser.expr_kind(expression) == parser.EXPR_CALL {
+        if get(expression, 1) == "run" {
+          VTime args = get(expression, 2)
+          if len(args) == 1 {
+            if parser.expr_kind(get(args, 0)) == parser.EXPR_VAR {
+              if get(get(args, 0), 1) == "decor" {
+                result = rawlower.append_all(result, target)
+                continue
+              }
+            }
+          }
+        }
+      }
+      add(result, rawlower.with_source([kind, rawlower.decorator_expr(expression, NONE, [], target_name)], statement))
+      continue
+    }
+    if kind == parser.NODE_OUT {
+      add(result, rawlower.with_source([kind, rawlower.decorator_expr(get(statement, 1), NONE, [], target_name)], statement))
+      continue
+    }
+    if kind == parser.NODE_VTIME_DECL {
+      add(result, rawlower.with_source([kind, get(statement, 1), rawlower.decorator_expr(get(statement, 2), NONE, [], target_name)], statement))
+      continue
+    }
+    if kind == parser.NODE_DECL {
+      add(result, rawlower.with_source([kind, get(statement, 1), get(statement, 2), rawlower.decorator_expr(get(statement, 3), NONE, [], target_name)], statement))
+      continue
+    }
+    if kind == parser.NODE_ASSIGN {
+      add(result, rawlower.with_source([kind, get(statement, 1), get(statement, 2), rawlower.decorator_expr(get(statement, 3), NONE, [], target_name)], statement))
+      continue
+    }
+    if kind == parser.NODE_IF {
+      VTime then_body = rawlower.loop_decorator_block(get(statement, 2), target, target_name)
+      VTime else_body = rawlower.loop_decorator_block(get(statement, 3), target, target_name)
+      add(result, rawlower.with_source([kind, rawlower.decorator_expr(get(statement, 1), NONE, [], target_name), then_body, else_body], statement))
+      continue
+    }
+    add(result, statement)
+  }
+  return result
+}
+
+func anys VTime rawlower.wrap_loop_decorator(anys VTime target, anys VTime decorator_name) {
+  VTime body = rawlower.decorator_body(decorator_name)
+  if body == NONE {
+    return rawlower.fail(join(["unknown decorator `", decorator_name, "`"], ""), get(target, 0))
+  }
+  VTime wrapper = rawlower.loop_decorator_block(body, target, "while")
+  VTime scope = [parser.NODE_IF, [parser.EXPR_BOOL, true], wrapper, []]
+  return rawlower.ok([scope])
+}
+
 func anys VTime rawlower.lower_attributed(anys VTime attributes, anys VTime target, anys VTime includes) {
   VTime memory_attributes = []
   VTime custom_attributes = []
@@ -864,9 +925,18 @@ func anys VTime rawlower.lower_attributed(anys VTime attributes, anys VTime targ
   VTime functions = get(lowered, 1)
   VTime index = len(custom_attributes) - 1
   while (index >= 0) (-1) {
+    if parser.node_kind(target) == parser.NODE_WHILE {
+      VTime wrapped_loop = rawlower.wrap_loop_decorator(functions, get(custom_attributes, index))
+      if get(wrapped_loop, 0) != true {
+        return wrapped_loop
+      }
+      functions = get(wrapped_loop, 1)
+      index -= 1
+      continue
+    }
     VTime current = get(functions, len(functions) - 1)
     if parser.node_kind(current) != parser.NODE_FUNC {
-      return rawlower.fail("user decorators on while are not implemented yet", target)
+      return rawlower.fail("decorator target must be a function or while", target)
     }
     VTime wrapped = rawlower.wrap_function_decorator(current, get(custom_attributes, index))
     if get(wrapped, 0) != true {

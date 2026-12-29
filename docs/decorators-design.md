@@ -1,13 +1,14 @@
 # Decorators: proposed execution contract
 
-Status: partial implementation. User-defined function decorators support
+Status: partial implementation. User-defined function and `while` decorators support
 `decorator name { ... }`, `@name`, `decor` as the decorated function name, and
 `run(decor)`. The portable linked VM and generated native executable pass the
-`examples/decorator_trace.apl` smoke test. The parser and binary IR preserve
+`examples/decorator_trace.apl` and `examples/decorator_loop.apl` smoke tests.
+The parser and binary IR preserve
 decorator declarations and applications rather than discarding them.
 
-Still to implement: user decorators on `while`, resumable `runstep(decor)`,
-`stoprun`, structured step events, imported decorator definitions, runtime
+Still to implement: resumable `runstep(decor)`, `stoprun`, structured step
+events, imported decorator definitions, runtime
 event subscriptions, and moving the three memory decorators into declarations
 in `raw_memory`. The current function lowering is the first execution path;
 its wrapper does not yet provide the complete control-flow contract below.

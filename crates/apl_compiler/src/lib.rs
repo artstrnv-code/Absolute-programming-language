@@ -5610,6 +5610,38 @@ AVInt std::main() {
     }
 
     #[test]
+    fn user_decorator_wraps_an_entire_while_scope() {
+        let source = include_str!("../../../examples/decorator_loop.apl");
+        let artifact = compile_linked_artifact(source).expect("decorated loop compiles");
+        let output = run_linked_artifact(&artifact, vec![]).expect("decorated loop runs");
+        assert_eq!(output.stdout, "begin while:21:end");
+
+        let structural_exit = r#"decorator trace_loop {
+  out "<"
+  run(decor)
+  out ">"
+}
+AVInt std::main() {
+  AVInt count = 0
+  @trace_loop
+  while (true) (4) {
+    count++
+    if count == 1 {
+      continue
+    }
+    if count == 3 {
+      break
+    }
+    out count
+  }
+  return 0
+}"#;
+        let artifact = compile_linked_artifact(structural_exit).expect("loop exits compile");
+        let output = run_linked_artifact(&artifact, vec![]).expect("loop exits run");
+        assert_eq!(output.stdout, "<2>");
+    }
+
+    #[test]
     fn raw_memory_loop_scope_spans_iterations_and_closes_on_flow_exit() {
         let raw_memory = compile_module_artifact(include_str!("../../../libraries/raw_memory.apl"))
             .expect("raw-memory module");
