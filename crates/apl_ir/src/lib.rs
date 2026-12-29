@@ -394,7 +394,7 @@ impl Writer {
                 self.u8(5);
                 self.string(name)
             }
-            Expression::Call { name, args } => {
+            Expression::Call { name, args, .. } => {
                 self.u8(6);
                 self.string(name)?;
                 self.len(args.len())?;
@@ -970,7 +970,11 @@ impl<'a> Reader<'a> {
                 for _ in 0..arg_count {
                     args.push(self.expression()?);
                 }
-                Ok(Expression::Call { name, args })
+                Ok(Expression::Call {
+                    name,
+                    arg_names: vec![None; args.len()],
+                    args,
+                })
             }
             7 => Ok(Expression::Index {
                 target: Box::new(self.expression()?),
@@ -1166,6 +1170,7 @@ mod tests {
             Statement::Expression(Expression::Call {
                 name: "apl.id".to_owned(),
                 args: vec![Expression::Literal(Value::Int(7))],
+                arg_names: vec![None],
             }),
             Statement::SetListElement {
                 list_name: "items".to_owned(),
@@ -1182,6 +1187,7 @@ mod tests {
                 initial_value: Expression::Call {
                     name: "apl.id".to_owned(),
                     args: vec![Expression::Literal(Value::Int(7))],
+                    arg_names: vec![None],
                 },
             }),
             Statement::Out(Expression::Variable("x".to_owned())),

@@ -485,6 +485,16 @@ func anys VTime parser.parse_call_args(anys VTime tokens, anys VTime index) {
       return [args, index + 1, NONE]
     }
 
+    # Named call arguments are positional annotations.  The Rust frontend
+    # validates the label against the declared parameter and the bootstrap
+    # parser erases the `name=` prefix before lowering the value expression.
+    VTime label = get(tokens, index)
+    VTime label_value = get(tokens, index + 1)
+    if (lexer.token_kind(label) == lexer.TOKEN_IDENT) and (parser.is_symbol_token(label_value, "=")) {
+      index += 2
+      token = get(tokens, index)
+    }
+
     VTime parsed_arg = parser.parse_expression(tokens, index)
     VTime arg = get(parsed_arg, 0)
 

@@ -140,6 +140,32 @@ impl RawMemoryTable {
         self.descriptor(id)
     }
 
+    /// Resize an allocation created by `memory::malloc` while keeping its
+    /// tracked identity stable. Existing bytes are preserved up to the new
+    /// size; newly allocated bytes are zero-initialized. Loaded addresses and
+    /// runtime-owned records cannot be resized because the table does not own
+    /// their storage.
+    pub fn realloc(&mut self, id: i64, size: i64) -> Result<Descriptor, String> {
+        let size = usize::try_from(size)
+            .ok()
+            .filter(|size| *size > 0)
+            .ok_or_else(|| "memory::realloc size must be a positive Int".to_owned())?;
+        let record = self.live_record_mut(id)?;
+        if record.origin != Origin::User || record.owned.is_none() {
+            return Err("memory::realloc only supports memory::malloc allocations".to_owned());
+        }
+        let old_size = record.size;
+        let mut replacement = vec![0_u8; size].into_boxed_slice();
+        if let Some(previous) = record.owned.as_ref() {
+            let copied = old_size.min(size);
+            replacement[..copied].copy_from_slice(&previous[..copied]);
+        }
+        record.address = replacement.as_mut_ptr() as usize;
+        record.size = size;
+        record.owned = Some(replacement);
+        self.descriptor(id)
+    }
+
     pub fn load(
         &mut self,
         address: i64,
@@ -1179,6 +1205,23 @@ mod tests {
         let next = table.malloc(1).unwrap();
         assert!(next.id > descriptor.id);
         assert_eq!(table.descriptor(descriptor.id).unwrap().id, descriptor.id);
+    }
+
+    #[test]
+    fn malloc_realloc_preserves_identity_and_existing_bytes() {
+        let mut table = RawMemoryTable::new();
+        let descriptor = table.malloc(4).unwrap();
+        table.write(descriptor.id, 0, &[1, 2, 3, 4]).unwrap();
+
+        let resized = table.realloc(descriptor.id, 8).unwrap();
+        assert_eq!(resized.id, descriptor.id);
+        assert_eq!(table.read(resized.id, 0, 4).unwrap(), [1, 2, 3, 4]);
+        assert_eq!(table.read(resized.id, 4, 4).unwrap(), [0, 0, 0, 0]);
+
+        let shrunk = table.realloc(resized.id, 2).unwrap();
+        assert_eq!(shrunk.id, descriptor.id);
+        assert_eq!(table.read(shrunk.id, 0, 2).unwrap(), [1, 2]);
+        assert!(table.read(shrunk.id, 2, 1).is_err());
     }
 
     #[test]

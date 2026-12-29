@@ -580,6 +580,33 @@ func anys VTime vm.functions_ok(anys VTime functions) {
   return get(functions, 3)
 }
 
+# The serialized function table deliberately remains four fields.  A running
+# VM may append a fifth, private lookup cache after verifier/linker checks have
+# completed; artifact encoding and linker transforms continue to ignore it.
+func anys VTime vm.function_index_cache(anys VTime functions) {
+  if len(functions) >= 5 {
+    return get(functions, 4)
+  }
+  return NONE
+}
+
+func anys VTime vm.prepare_function_index(anys VTime functions) {
+  VTime existing = vm.function_index_cache(functions)
+  if existing != NONE {
+    return functions
+  }
+
+  VTime index = std::dict_new([])
+  VTime names = vm.func_names(functions)
+  VTime slot = 0
+  pick(names): name {
+    std::keypl(index, name, slot)
+    slot += 1
+  }
+  add(functions, index)
+  return functions
+}
+
 func anys VTime vm.functions_fail(anys VTime functions) {
   return [vm.func_names(functions), vm.func_params(functions), vm.func_bodies(functions), false]
 }
@@ -595,6 +622,14 @@ func anys VTime vm.func_put(anys VTime functions, anys VTime name, anys VTime pa
 }
 
 func anys VTime vm.func_index(anys VTime functions, anys VTime name) {
+  VTime cached = vm.function_index_cache(functions)
+  if cached != NONE {
+    VTime indexed = std::dict_index_named(cached, name)
+    if indexed != NONE {
+      return indexed
+    }
+  }
+
   VTime names = vm.func_names(functions)
   VTime index = len(names) - 1
 
@@ -860,16 +895,25 @@ func anys VTime vm.is_builtin_call(anys VTime name) {
   if name == "now_utc" {
     return true
   }
-  if (((((name == "fs_read") or (name == "fs_read_bytes")) or (name == "fs_write")) or (name == "fs_append")) or (name == "fs_mkdir")) {
+  if name == "data_getline" {
     return true
   }
-  if ((((((((name == "fs_write_bytes") or (name == "fs_exists")) or (name == "fs_remove")) or (name == "fs_copy")) or (name == "process_run")) or (name == "sys_cwd")) or (name == "sys_env")) or (name == "sys_os")) or (name == "sys_arch") {
+  if name == "data_count" {
     return true
   }
-  if ((name == "sys_cpu_count") or (name == "sys_path_separator")) {
+  if ((((((name == "fs_read") or (name == "fs_read_bytes")) or (name == "fs_write")) or (name == "fs_append")) or (name == "fs_mkdir")) or (name == "fs_canonicalize")) {
+    return true
+  }
+  if ((((((((((((((name == "fs_write_bytes") or (name == "fs_exists")) or (name == "fs_canonicalize")) or (name == "fs_remove")) or (name == "fs_copy")) or (name == "fs_list")) or (name == "fs_is_dir")) or (name == "fs_size")) or (name == "fs_rename")) or (name == "fs_remove_all")) or (name == "process_run")) or (name == "sys_cwd")) or (name == "sys_env")) or (name == "sys_os")) or (name == "sys_arch") {
+    return true
+  }
+  if (((((name == "sys_cpu_count") or (name == "sys_path_separator")) or (name == "sys_pid")) or (name == "sys_hostname")) or (name == "sys_executable")) or (name == "sys_temp_dir") {
     return true
   }
   if (((name == "net_connect") or (name == "net_tls_connect")) or (name == "net_listen")) or (name == "net_accept") {
+    return true
+  }
+  if ((name == "net_udp_bind") or (name == "net_udp_receive_from")) or (name == "net_udp_send_to") {
     return true
   }
   if (((name == "net_send") or (name == "net_receive")) or (name == "net_close")) {
@@ -1150,6 +1194,9 @@ func anys VTime vm.call_builtin(anys VTime name, anys VTime arg_exprs, anys VTim
     if name == "raw_malloc" {
       return vm.expr_ok(raw_malloc(get(args, 0)), env, output, "AV")
     }
+    if name == "raw_realloc" {
+      return vm.expr_ok(raw_realloc(get(args, 0), get(args, 1)), env, output, "AV")
+    }
     if name == "raw_load" {
       return vm.expr_ok(raw_load(get(args, 0), get(args, 1), get(args, 2), get(args, 3)), env, output, "AV")
     }
@@ -1297,18 +1344,18 @@ func anys VTime vm.call_builtin(anys VTime name, anys VTime arg_exprs, anys VTim
   VTime args = get(args_state, 0)
 
   if name == "timer_start" {
-    return vm.expr_ok(std::timer_start(), env, output, "AV")
+    return vm.expr_ok(host::timer_start(), env, output, "AV")
   }
 
   if name == "timer_stop" {
-    return vm.expr_ok(std::timer_stop(), env, output, "AV")
+    return vm.expr_ok(host::timer_stop(), env, output, "AV")
   }
 
   if name == "timer_elapsed" {
-    return vm.expr_ok(std::timer_elapsed(), env, output, "AV")
+    return vm.expr_ok(host::timer_elapsed(), env, output, "AV")
   }
   if name == "now_utc" {
-    return vm.expr_ok(std::now_utc(), env, output, "AV")
+    return vm.expr_ok(host::now_utc(), env, output, "AV")
   }
 
   if name == "get" {
@@ -1418,76 +1465,121 @@ func anys VTime vm.call_builtin(anys VTime name, anys VTime arg_exprs, anys VTim
     return vm.expr_ok(std::sha3_384(get(args, 0)), env, output, get(get(args_state, 3), 0))
   }
   if name == "fs_read" {
-    return vm.expr_ok(std::fs_read(get(args, 0)), env, output, "AV")
+    return vm.expr_ok(host::fs_read(get(args, 0)), env, output, "AV")
+  }
+  if name == "data_getline" {
+    return vm.expr_ok(host::data_getline(get(args, 0), get(args, 1)), env, output, "AV")
+  }
+  if name == "data_count" {
+    return vm.expr_ok(host::data_count(get(args, 0)), env, output, "AV")
   }
   if name == "fs_read_bytes" {
-    return vm.expr_ok(std::fs_read_bytes(get(args, 0)), env, output, "AV")
+    return vm.expr_ok(host::fs_read_bytes(get(args, 0)), env, output, "AV")
   }
   if name == "fs_write" {
-    return vm.expr_ok(std::fs_write(get(args, 0), get(args, 1)), env, output, "AV")
+    return vm.expr_ok(host::fs_write(get(args, 0), get(args, 1)), env, output, "AV")
   }
   if name == "fs_append" {
-    return vm.expr_ok(std::fs_append(get(args, 0), get(args, 1)), env, output, "AV")
+    return vm.expr_ok(host::fs_append(get(args, 0), get(args, 1)), env, output, "AV")
   }
   if name == "fs_write_bytes" {
-    return vm.expr_ok(std::fs_write_bytes(get(args, 0), get(args, 1)), env, output, "AV")
+    return vm.expr_ok(host::fs_write_bytes(get(args, 0), get(args, 1)), env, output, "AV")
   }
   if name == "fs_exists" {
-    return vm.expr_ok(std::fs_exists(get(args, 0)), env, output, "AV")
+    return vm.expr_ok(host::fs_exists(get(args, 0)), env, output, "AV")
+  }
+  if name == "fs_canonicalize" {
+    return vm.expr_ok(host::fs_canonicalize(get(args, 0)), env, output, "AV")
   }
   if name == "fs_remove" {
-    return vm.expr_ok(std::fs_remove(get(args, 0)), env, output, "AV")
+    return vm.expr_ok(host::fs_remove(get(args, 0)), env, output, "AV")
   }
   if name == "fs_mkdir" {
-    return vm.expr_ok(std::fs_mkdir(get(args, 0)), env, output, "AV")
+    return vm.expr_ok(host::fs_mkdir(get(args, 0)), env, output, "AV")
   }
   if name == "fs_copy" {
-    return vm.expr_ok(std::fs_copy(get(args, 0), get(args, 1)), env, output, "AV")
+    return vm.expr_ok(host::fs_copy(get(args, 0), get(args, 1)), env, output, "AV")
+  }
+  if name == "fs_list" {
+    return vm.expr_ok(host::fs_list(get(args, 0)), env, output, "AV")
+  }
+  if name == "fs_is_dir" {
+    return vm.expr_ok(host::fs_is_dir(get(args, 0)), env, output, "AV")
+  }
+  if name == "fs_size" {
+    return vm.expr_ok(host::fs_size(get(args, 0)), env, output, "AV")
+  }
+  if name == "fs_rename" {
+    return vm.expr_ok(host::fs_rename(get(args, 0), get(args, 1)), env, output, "AV")
+  }
+  if name == "fs_remove_all" {
+    return vm.expr_ok(host::fs_remove_all(get(args, 0)), env, output, "AV")
   }
   if name == "process_run" {
-    return vm.expr_ok(std::process_run(get(args, 0), get(args, 1), get(args, 2), get(args, 3)), env, output, "AV")
+    return vm.expr_ok(host::process_run(get(args, 0), get(args, 1), get(args, 2), get(args, 3)), env, output, "AV")
   }
   if name == "sys_cwd" {
-    return vm.expr_ok(std::sys_cwd(), env, output, "AV")
+    return vm.expr_ok(host::cwd(), env, output, "AV")
   }
   if name == "sys_env" {
-    return vm.expr_ok(std::sys_env(get(args, 0)), env, output, "AV")
+    return vm.expr_ok(host::env(get(args, 0)), env, output, "AV")
   }
   if name == "sys_os" {
-    return vm.expr_ok(std::sys_os(), env, output, "AV")
+    return vm.expr_ok(host::os(), env, output, "AV")
   }
   if name == "sys_arch" {
-    return vm.expr_ok(std::sys_arch(), env, output, "AV")
+    return vm.expr_ok(host::arch(), env, output, "AV")
   }
   if name == "sys_cpu_count" {
-    return vm.expr_ok(std::sys_cpu_count(), env, output, "AV")
+    return vm.expr_ok(host::cpu_count(), env, output, "AV")
   }
   if name == "sys_path_separator" {
-    return vm.expr_ok(std::sys_path_separator(), env, output, "AV")
+    return vm.expr_ok(host::path_separator(), env, output, "AV")
+  }
+  if name == "sys_pid" {
+    return vm.expr_ok(host::pid(), env, output, "AV")
+  }
+  if name == "sys_hostname" {
+    return vm.expr_ok(host::hostname(), env, output, "AV")
+  }
+  if name == "sys_executable" {
+    return vm.expr_ok(host::executable(), env, output, "AV")
+  }
+  if name == "sys_temp_dir" {
+    return vm.expr_ok(host::temp_dir(), env, output, "AV")
   }
   if name == "net_connect" {
-    return vm.expr_ok(std::net_connect(get(args, 0), get(args, 1)), env, output, "AV")
+    return vm.expr_ok(host::net_connect(get(args, 0), get(args, 1)), env, output, "AV")
   }
   if name == "net_tls_connect" {
-    return vm.expr_ok(std::net_tls_connect(get(args, 0), get(args, 1)), env, output, "AV")
+    return vm.expr_ok(host::net_tls_connect(get(args, 0), get(args, 1)), env, output, "AV")
   }
   if name == "net_listen" {
-    return vm.expr_ok(std::net_listen(get(args, 0), get(args, 1)), env, output, "AV")
+    return vm.expr_ok(host::net_listen(get(args, 0), get(args, 1)), env, output, "AV")
+  }
+  if name == "net_udp_bind" {
+    return vm.expr_ok(host::net_udp_bind(get(args, 0), get(args, 1)), env, output, "AV")
   }
   if name == "net_accept" {
-    return vm.expr_ok(std::net_accept(get(args, 0)), env, output, "AV")
+    return vm.expr_ok(host::net_accept(get(args, 0)), env, output, "AV")
   }
   if name == "net_send" {
-    return vm.expr_ok(std::net_send(get(args, 0), get(args, 1)), env, output, "AV")
+    return vm.expr_ok(host::net_send(get(args, 0), get(args, 1)), env, output, "AV")
   }
   if name == "net_receive" {
-    return vm.expr_ok(std::net_receive(get(args, 0), get(args, 1)), env, output, "AV")
+    return vm.expr_ok(host::net_receive(get(args, 0), get(args, 1)), env, output, "AV")
+  }
+  if name == "net_udp_send_to" {
+    return vm.expr_ok(host::net_udp_send_to(get(args, 0), get(args, 1), get(args, 2), get(args, 3)), env, output, "AV")
+  }
+  if name == "net_udp_receive_from" {
+    return vm.expr_ok(host::net_udp_receive_from(get(args, 0), get(args, 1)), env, output, "AV")
   }
   if name == "net_close" {
-    return vm.expr_ok(std::net_close(get(args, 0)), env, output, "AV")
+    return vm.expr_ok(host::net_close(get(args, 0)), env, output, "AV")
   }
   if name == "net_set_timeout" {
-    return vm.expr_ok(std::net_set_timeout(get(args, 0), get(args, 1)), env, output, "AV")
+    return vm.expr_ok(host::net_set_timeout(get(args, 0), get(args, 1)), env, output, "AV")
   }
   if name == "windows_available" {
     return vm.expr_ok(std::windows_available(), env, output, "AV")
@@ -2543,12 +2635,17 @@ func anys VTime vm.exec_instruction(anys VTime instruction, anys VTime env, anys
 }
 
 func anys VTime vm.run_ir_state(anys VTime program, anys VTime env, anys VTime output, anys VTime functions) {
+  functions = vm.prepare_function_index(functions)
   pick(program): instruction {
     VTime state = vm.exec_instruction(instruction, env, output, functions)
     env = get(state, 1)
     output = get(state, 2)
 
     if get(state, 0) != vm.FLOW_OK {
+      if (get(state, 0) == vm.FLOW_FAIL) and (len(output) == 0) {
+        add(output, join(["vm failure at `", ir.opcode(instruction), "`"], ""))
+        state = [get(state, 0), get(state, 1), output]
+      }
       return state
     }
   }
@@ -3283,7 +3380,7 @@ func anys VTime vm.run_loaded_report(anys VTime loaded) {
   VTime functions = vm.loaded_functions(loaded)
 
   if vm.functions_ok(functions) != true {
-    return [vm.FLOW_FAIL, []]
+    return [vm.FLOW_FAIL, ["vm failure: duplicate function table"]]
   }
 
   if vm.program_has_threads(vm.loaded_program(loaded)) {
@@ -3305,7 +3402,7 @@ func anys VTime vm.run_loaded_with_input_report(anys VTime loaded, anys VTime in
   VTime functions = vm.loaded_functions(loaded)
 
   if vm.functions_ok(functions) != true {
-    return [vm.FLOW_FAIL, []]
+    return [vm.FLOW_FAIL, ["vm failure: duplicate function table"]]
   }
 
   if vm.program_has_threads(vm.loaded_program(loaded)) {
@@ -3323,7 +3420,7 @@ func anys VTime vm.run_loaded_with_bound_input_report(anys VTime loaded, anys VT
   VTime functions = vm.loaded_functions(loaded)
 
   if vm.functions_ok(functions) != true {
-    return [vm.FLOW_FAIL, []]
+    return [vm.FLOW_FAIL, ["vm failure: duplicate function table"]]
   }
 
   if vm.program_has_threads(vm.loaded_program(loaded)) {

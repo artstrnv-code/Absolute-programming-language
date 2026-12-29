@@ -27,9 +27,9 @@ func anys VTime crypto.safe_rand_int(anys VTime minimum, anys VTime maximum) {
     fail "crypto::safe_rand_int range exceeds temporary generator capacity"
   }
 
-  std::timer_start()
-  std::timer_stop()
-  VTime __crypto_seed = std::int(std::timer_elapsed() * 1000000000.0)
+  host::timer_start()
+  host::timer_stop()
+  VTime __crypto_seed = std::int(host::timer_elapsed() * 1000000000.0)
   if __crypto_seed == NONE {
     fail "crypto::safe_rand_int could not derive a temporary seed"
   }

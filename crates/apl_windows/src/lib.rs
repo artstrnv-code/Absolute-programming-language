@@ -3989,6 +3989,8 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
+    #[cfg(target_os = "linux")]
+    use std::ffi::{CStr, CString};
     use super::{CallbackKind, ProcessOutput, ProcessSnapshot};
 
     #[derive(Debug)]
@@ -4047,14 +4049,77 @@ mod platform {
         "Windows API is unavailable on this target".to_owned()
     }
 
+    #[cfg(target_os = "linux")]
+    #[link(name = "dl")]
+    unsafe extern "C" {
+        fn dlopen(name: *const std::ffi::c_char, flags: i32) -> *mut std::ffi::c_void;
+        fn dlsym(handle: *mut std::ffi::c_void, name: *const std::ffi::c_char) -> *mut std::ffi::c_void;
+        fn dlclose(handle: *mut std::ffi::c_void) -> i32;
+        fn dlerror() -> *const std::ffi::c_char;
+    }
+
+    #[cfg(target_os = "linux")]
+    fn dynamic_loader_error(operation: &str, name: &str) -> String {
+        let detail = unsafe { dlerror() };
+        if detail.is_null() {
+            return format!("{operation} failed for `{name}`");
+        }
+        let detail = unsafe { CStr::from_ptr(detail) }.to_string_lossy();
+        format!("{operation} failed for `{name}`: {detail}")
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn load_library(name: &str) -> Result<usize, String> {
+        let name = CString::new(name)
+            .map_err(|_| "Linux shared-library name contains a NUL character".to_owned())?;
+        // RTLD_NOW | RTLD_LOCAL.  These constants are stable on glibc and keep
+        // symbols private to the loaded object unless the library itself says
+        // otherwise.
+        let handle = unsafe { dlopen(name.as_ptr(), 0x2 | 0x0) };
+        if handle.is_null() {
+            return Err(dynamic_loader_error("dlopen", &name.to_string_lossy()));
+        }
+        Ok(handle as usize)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn procedure_address(module: usize, name: &str) -> Result<usize, String> {
+        let name = CString::new(name)
+            .map_err(|_| "Linux procedure name contains a NUL character".to_owned())?;
+        // Clear a stale loader error before dlsym; POSIX reports lookup errors
+        // through dlerror rather than through errno.
+        unsafe { dlerror() };
+        let address = unsafe { dlsym(module as *mut std::ffi::c_void, name.as_ptr()) };
+        let error = unsafe { dlerror() };
+        if !error.is_null() {
+            let detail = unsafe { CStr::from_ptr(error) }.to_string_lossy();
+            return Err(format!("dlsym failed for `{}`: {detail}", name.to_string_lossy()));
+        }
+        if address.is_null() {
+            return Err(format!("dlsym returned a null address for `{}`", name.to_string_lossy()));
+        }
+        Ok(address as usize)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn free_library(module: usize) -> Result<(), String> {
+        if unsafe { dlclose(module as *mut std::ffi::c_void) } != 0 {
+            return Err(dynamic_loader_error("dlclose", &module.to_string()));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "linux"))]
     pub fn load_library(_name: &str) -> Result<usize, String> {
         Err(unavailable())
     }
 
+    #[cfg(not(target_os = "linux"))]
     pub fn procedure_address(_module: usize, _name: &str) -> Result<usize, String> {
         Err(unavailable())
     }
 
+    #[cfg(not(target_os = "linux"))]
     pub fn free_library(_module: usize) -> Result<(), String> {
         Err(unavailable())
     }

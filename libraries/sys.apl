@@ -2,25 +2,41 @@
 # callers can choose whether exposing a path or environment value is suitable.
 
 func anys VTime sys.cwd() {
-  return std::sys_cwd()
+  return host::cwd()
 }
 
 func anys VTime sys.env(AVStr name) {
-  return std::sys_env(name)
+  return host::env(name)
 }
 
 func AVStr sys.os() {
-  return std::sys_os()
+  return host::os()
 }
 
 func AVStr sys.arch() {
-  return std::sys_arch()
+  return host::arch()
 }
 
 func AVInt sys.cpu_count() {
-  return std::sys_cpu_count()
+  return host::cpu_count()
+}
+
+func AVInt sys.pid() {
+  return host::pid()
+}
+
+func AVStr sys.hostname() {
+  return host::hostname()
+}
+
+func AVStr sys.executable() {
+  return host::executable()
+}
+
+func AVStr sys.temp_dir() {
+  return host::temp_dir()
 }
 
 func AVStr sys.path_separator() {
-  return std::sys_path_separator()
+  return host::path_separator()
 }

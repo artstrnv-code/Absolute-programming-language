@@ -1,0 +1,2 @@
+AVInt x = 10
+AVStr extra = "added"

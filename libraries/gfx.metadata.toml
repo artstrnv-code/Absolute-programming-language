@@ -1,0 +1,5 @@
+format = 1
+name = "gfx"
+namespace = "gfx"
+description = "Target-neutral backbuffer command buffer for simple 2D drawing."
+dependencies = []

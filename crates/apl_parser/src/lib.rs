@@ -1536,10 +1536,11 @@ impl Parser<'_> {
                         name.push_str(&self.expect_name_segment()?);
                     }
                     self.expect_symbol(Symbol::LeftParen)?;
-                    let args = self.parse_call_args()?;
+                    let (args, arg_names) = self.parse_call_args()?;
                     Ok(Expression::Call {
                         name: name.replace("::", "."),
                         args,
+                        arg_names,
                     })
                 } else {
                     self.expect_keyword("input")?;
@@ -1569,8 +1570,8 @@ impl Parser<'_> {
                 if self.eat_symbol(Symbol::SelfCheck) {
                     Ok(Expression::SelfCheck(name))
                 } else if self.eat_symbol(Symbol::LeftParen) {
-                    let args = self.parse_call_args()?;
-                    Ok(Expression::Call { name, args })
+                    let (args, arg_names) = self.parse_call_args()?;
+                    Ok(Expression::Call { name, args, arg_names })
                 } else {
                     Ok(Expression::Variable(name.replace("::", ".")))
                 }
@@ -1711,15 +1712,26 @@ impl Parser<'_> {
         Ok(ListElement { value, protection })
     }
 
-    fn parse_call_args(&mut self) -> Result<Vec<Expression>, ParseError> {
+    fn parse_call_args(&mut self) -> Result<(Vec<Expression>, Vec<Option<String>>), ParseError> {
         let mut args = Vec::new();
+        let mut arg_names = Vec::new();
 
         if self.eat_symbol(Symbol::RightParen) {
-            return Ok(args);
+            return Ok((args, arg_names));
         }
 
         loop {
+            let label = match (self.peek(), self.tokens.get(self.cursor + 1)) {
+                (Some(Token::Ident(name)), Some(Token::Symbol(Symbol::Assign))) => {
+                    let name = name.clone();
+                    self.next();
+                    self.next();
+                    Some(name)
+                }
+                _ => None,
+            };
             args.push(self.parse_expression()?);
+            arg_names.push(label);
             if self.eat_symbol(Symbol::Comma) {
                 continue;
             }
@@ -1728,7 +1740,7 @@ impl Parser<'_> {
             break;
         }
 
-        Ok(args)
+        Ok((args, arg_names))
     }
 
     fn peek_comparison_operator(&self) -> Option<BinaryOperator> {
@@ -3531,8 +3543,32 @@ touch(42)"#,
 
         assert!(matches!(
             &program.statements[1],
-            Statement::Expression(Expression::Call { name, args })
+            Statement::Expression(Expression::Call { name, args, .. })
                 if name == "touch" && args == &vec![Expression::Literal(Value::Int(42))]
+        ));
+        assert_eq!(validate_program(&program), Ok(()));
+    }
+
+    #[test]
+    fn parses_named_call_labels_without_reordering_arguments() {
+        let program = parse_program(
+            r#"func anys VTime pair(anys VTime first, anys VTime second) {
+  return first
+}
+VTime value = pair(1, second=2)"#,
+        )
+        .unwrap();
+
+        assert!(matches!(
+            &program.statements[1],
+            Statement::VTimeDecl(declaration)
+                if matches!(
+                    &declaration.initial_value,
+                    Expression::Call { name, args, arg_names }
+                        if name == "pair"
+                            && args.len() == 2
+                            && arg_names == &vec![None, Some("second".to_owned())]
+                )
         ));
         assert_eq!(validate_program(&program), Ok(()));
     }

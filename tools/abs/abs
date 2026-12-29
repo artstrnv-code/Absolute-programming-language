@@ -18,5 +18,11 @@ fi
 command="${1-}"
 first="${2-__ABS_EMPTY__}"
 second="${3-__ABS_EMPTY__}"
-third="${4-__ABS_EMPTY__}"
+shift || true
+shift || true
+shift || true
+third="$*"
+if [[ -z "$third" ]]; then
+  third="__ABS_EMPTY__"
+fi
 exec "$CORE" -1 "$command" -2 "$first" -3 "$second" -4 "$third" -5 "$APL"

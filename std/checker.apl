@@ -9,6 +9,8 @@ List checker.STATION_FIELDS = []
 AVInt checker.THREAD_DEPTH = 0
 List checker.STANDARD_EXPORTS = ["pick", "add", "set", "get", "pop", "int", "float", "bool", "str", "bytes", "json", "split", "join", "len", "contains", "ord", "char", "pow", "timer_start", "timer_stop", "timer_elapsed", "now_utc", "sha1", "sha256", "sha512", "sha3_384", "windows_available", "windows_load_library", "windows_get_procedure", "windows_call", "windows_close_library", "windows_last_error", "windows_utf16", "windows_message_box", "windows_create_window", "windows_show_window", "windows_destroy_window", "windows_run_message_loop", "windows_pump_messages", "windows_next_event", "windows_create_control", "windows_set_window_text", "windows_window_text", "windows_move_window", "windows_selection", "windows_set_selection", "windows_replace_selection", "windows_line_count", "windows_set_text_color", "windows_find_text", "windows_set_background_color", "windows_set_text_bold", "windows_can_undo", "windows_undo", "windows_can_redo", "windows_clear_history", "windows_event_mask", "windows_set_event_mask", "windows_first_visible_line", "windows_scroll_lines", "windows_focus", "windows_set_text_font", "windows_run_process", "windows_open_file_dialog", "windows_save_file_dialog", "windows_create_menu", "windows_append_menu_item", "windows_append_submenu", "windows_append_menu_separator", "windows_set_menu", "windows_set_menu_item_enabled", "windows_set_menu_item_checked", "windows_destroy_menu", "windows_wait_event", "windows_load_icon", "windows_set_window_icon", "windows_destroy_icon", "windows_set_deferred_close", "windows_create_accelerators", "windows_set_accelerators", "windows_destroy_accelerators", "windows_start_process", "windows_poll_process", "windows_wait_process", "windows_terminate_process", "windows_load_resource_icon", "windows_create_callback", "windows_next_callback", "windows_destroy_callback", "windows_set_timer", "windows_kill_timer", "windows_enable_window", "windows_invalidate_window", "windows_client_size", "windows_set_minimum_size", "del"]
 add(checker.STANDARD_EXPORTS, "encode")
+add(checker.STANDARD_EXPORTS, "raw_realloc")
+add(checker.STANDARD_EXPORTS, "fs_canonicalize")
 
 add(checker.STANDARD_EXPORTS, "dict_new")
 add(checker.STANDARD_EXPORTS, "dict_index_named")
@@ -18,6 +20,8 @@ add(checker.STANDARD_EXPORTS, "lock")
 add(checker.STANDARD_EXPORTS, "unlock")
 add(checker.STANDARD_EXPORTS, "fs_read")
 add(checker.STANDARD_EXPORTS, "fs_read_bytes")
+add(checker.STANDARD_EXPORTS, "data_getline")
+add(checker.STANDARD_EXPORTS, "data_count")
 add(checker.STANDARD_EXPORTS, "fs_write")
 add(checker.STANDARD_EXPORTS, "fs_append")
 add(checker.STANDARD_EXPORTS, "fs_write_bytes")
@@ -25,6 +29,11 @@ add(checker.STANDARD_EXPORTS, "fs_exists")
 add(checker.STANDARD_EXPORTS, "fs_remove")
 add(checker.STANDARD_EXPORTS, "fs_mkdir")
 add(checker.STANDARD_EXPORTS, "fs_copy")
+add(checker.STANDARD_EXPORTS, "fs_list")
+add(checker.STANDARD_EXPORTS, "fs_is_dir")
+add(checker.STANDARD_EXPORTS, "fs_size")
+add(checker.STANDARD_EXPORTS, "fs_rename")
+add(checker.STANDARD_EXPORTS, "fs_remove_all")
 add(checker.STANDARD_EXPORTS, "process_run")
 add(checker.STANDARD_EXPORTS, "sys_cwd")
 add(checker.STANDARD_EXPORTS, "sys_env")
@@ -32,12 +41,19 @@ add(checker.STANDARD_EXPORTS, "sys_os")
 add(checker.STANDARD_EXPORTS, "sys_arch")
 add(checker.STANDARD_EXPORTS, "sys_cpu_count")
 add(checker.STANDARD_EXPORTS, "sys_path_separator")
+add(checker.STANDARD_EXPORTS, "sys_pid")
+add(checker.STANDARD_EXPORTS, "sys_hostname")
+add(checker.STANDARD_EXPORTS, "sys_executable")
+add(checker.STANDARD_EXPORTS, "sys_temp_dir")
 add(checker.STANDARD_EXPORTS, "net_connect")
 add(checker.STANDARD_EXPORTS, "net_tls_connect")
 add(checker.STANDARD_EXPORTS, "net_listen")
+add(checker.STANDARD_EXPORTS, "net_udp_bind")
 add(checker.STANDARD_EXPORTS, "net_accept")
 add(checker.STANDARD_EXPORTS, "net_send")
 add(checker.STANDARD_EXPORTS, "net_receive")
+add(checker.STANDARD_EXPORTS, "net_udp_send_to")
+add(checker.STANDARD_EXPORTS, "net_udp_receive_from")
 add(checker.STANDARD_EXPORTS, "net_close")
 add(checker.STANDARD_EXPORTS, "net_set_timeout")
 add(checker.STANDARD_EXPORTS, "windows_retire_handle")
@@ -925,6 +941,9 @@ func anys VTime checker.builtin_arity(anys VTime name) {
   if (name == "memory.malloc") or (name == "raw_malloc") {
     return 1
   }
+  if (name == "memory.realloc") or (name == "raw_realloc") {
+    return 2
+  }
   if (name == "memory.load") or (name == "raw_load") {
     return 4
   }
@@ -971,6 +990,12 @@ func anys VTime checker.builtin_arity(anys VTime name) {
   if name == "now_utc" {
     return 0
   }
+  if name == "data_getline" {
+    return 2
+  }
+  if name == "data_count" {
+    return 1
+  }
   if name == "fs_read" {
     return 1
   }
@@ -978,6 +1003,9 @@ func anys VTime checker.builtin_arity(anys VTime name) {
     return 1
   }
   if name == "fs_exists" {
+    return 1
+  }
+  if name == "fs_canonicalize" {
     return 1
   }
   if name == "fs_remove" {
@@ -997,6 +1025,21 @@ func anys VTime checker.builtin_arity(anys VTime name) {
   }
   if name == "fs_copy" {
     return 2
+  }
+  if name == "fs_list" {
+    return 1
+  }
+  if name == "fs_is_dir" {
+    return 1
+  }
+  if name == "fs_size" {
+    return 1
+  }
+  if name == "fs_rename" {
+    return 2
+  }
+  if name == "fs_remove_all" {
+    return 1
   }
   if name == "process_run" {
     return 4
@@ -1019,7 +1062,28 @@ func anys VTime checker.builtin_arity(anys VTime name) {
   if name == "sys_path_separator" {
     return 0
   }
+  if name == "sys_pid" {
+    return 0
+  }
+  if name == "sys_hostname" {
+    return 0
+  }
+  if name == "sys_executable" {
+    return 0
+  }
+  if name == "sys_temp_dir" {
+    return 0
+  }
   if (((name == "net_connect") or (name == "net_tls_connect")) or (name == "net_listen")) or (name == "net_send") {
+    return 2
+  }
+  if name == "net_udp_bind" {
+    return 2
+  }
+  if name == "net_udp_send_to" {
+    return 4
+  }
+  if name == "net_udp_receive_from" {
     return 2
   }
   if (name == "net_receive") or (name == "net_set_timeout") {
@@ -1256,6 +1320,9 @@ func anys VTime checker.memory_runtime_name(anys VTime name) {
   if name == "memory.malloc" {
     return "raw_malloc"
   }
+  if name == "memory.realloc" {
+    return "raw_realloc"
+  }
   if name == "memory.load" {
     return "raw_load"
   }
@@ -1388,7 +1455,7 @@ func anys VTime checker.resolve_call_name(anys VTime names, anys VTime name) {
 
   if checker.is_builtin_call(name) {
     if checker.strict_std_enabled(names) {
-      if checker.is_raw_memory_runtime(name) != true {
+      if (checker.is_raw_memory_runtime(name) != true) and (checker.is_memory_builtin(name) != true) {
         if (checker.namespace_is_open(names, "std") != true) and (checker.namespace_is_open(names, "base") != true) {
           return [checker.STATUS_FAIL, join(["standard function `", name, "` requires the std:: prefix"], "")]
         }
@@ -1484,7 +1551,7 @@ func anys VTime checker.call_result_type(anys VTime name, anys VTime args, anys 
   name = checker.canonical_qualified_call(name)
   VTime runtime_name = checker.memory_runtime_name(name)
 
-  if (runtime_name == "raw_malloc") or (runtime_name == "raw_load") {
+  if ((runtime_name == "raw_malloc") or (runtime_name == "raw_realloc")) or (runtime_name == "raw_load") {
     return "List"
   }
   if ((runtime_name == "raw_mark") or (runtime_name == "raw_write")) or (runtime_name == "raw_write_le") {
@@ -1520,7 +1587,16 @@ func anys VTime checker.call_result_type(anys VTime name, anys VTime args, anys 
   if name == "now_utc" {
     return "List"
   }
+  if name == "data_getline" {
+    return "Str"
+  }
+  if name == "data_count" {
+    return "Int"
+  }
   if name == "fs_read" {
+    return "Str"
+  }
+  if name == "fs_canonicalize" {
     return "Str"
   }
   if name == "fs_read_bytes" {
@@ -1547,6 +1623,21 @@ func anys VTime checker.call_result_type(anys VTime name, anys VTime args, anys 
   if name == "fs_copy" {
     return "Bool"
   }
+  if name == "fs_list" {
+    return "List"
+  }
+  if name == "fs_is_dir" {
+    return "Bool"
+  }
+  if name == "fs_size" {
+    return "Int"
+  }
+  if name == "fs_rename" {
+    return "Bool"
+  }
+  if name == "fs_remove_all" {
+    return "Bool"
+  }
   if name == "process_run" {
     return "List"
   }
@@ -1568,6 +1659,18 @@ func anys VTime checker.call_result_type(anys VTime name, anys VTime args, anys 
   if name == "sys_path_separator" {
     return "Str"
   }
+  if name == "sys_pid" {
+    return "Int"
+  }
+  if name == "sys_hostname" {
+    return "Str"
+  }
+  if name == "sys_executable" {
+    return "Str"
+  }
+  if name == "sys_temp_dir" {
+    return "Str"
+  }
   if name == "net_receive" {
     return "Bytes"
   }
@@ -1579,6 +1682,15 @@ func anys VTime checker.call_result_type(anys VTime name, anys VTime args, anys 
   }
   if (((name == "net_connect") or (name == "net_tls_connect")) or (name == "net_listen")) or (name == "net_accept") {
     return "VTime"
+  }
+  if name == "net_udp_bind" {
+    return "VTime"
+  }
+  if name == "net_udp_send_to" {
+    return "Int"
+  }
+  if name == "net_udp_receive_from" {
+    return "List"
   }
   if (((name == "sha1") or (name == "sha256")) or (name == "sha512")) or (name == "sha3_384") {
     return "Bytes"
@@ -2035,10 +2147,16 @@ func anys VTime checker.call_result_protection(anys VTime name, anys VTime args,
     # Lists/dictionaries carry protection per selected element.  The runtime
     # checks that element after lookup; propagating the aggregate container's
     # maximum here would reject a public item merely because another item is
-    # secret.  The index expression itself still contributes its label.
+    # secret.  The index and optional fallback still contribute their labels:
+    # a secret fallback must never become printable merely because the selected
+    # element happens to be public.
     VTime first_type = checker.expr_type(get(args, 0), names)
     if (checker.type_allows(first_type, "List")) or (checker.type_allows(first_type, "Dict")) {
-      return checker.expr_protection(get(args, 1), names)
+      VTime protection = checker.expr_protection(get(args, 1), names)
+      if len(args) == 3 {
+        protection = checker.max_protection(protection, checker.expr_protection(get(args, 2), names))
+      }
+      return protection
     }
     return checker.max_expr_protection(args, names)
   }
@@ -2645,6 +2763,12 @@ func anys VTime checker.validate_builtin_argument_types(anys VTime expression, a
     }
     return checker.fail(names, "memory::malloc(size) requires Int")
   }
+  if name == "raw_realloc" {
+    if checker.type_allows(checker.expr_type(get(args, 1), names), "Int") {
+      return checker.validate_public_expressions(args, names, "memory::realloc")
+    }
+    return checker.fail(names, "memory::realloc(pointer, size) requires an Int size")
+  }
   if name == "raw_load" {
     if (checker.type_allows(checker.expr_type(get(args, 0), names), "Int")) and (checker.type_allows(checker.expr_type(get(args, 1), names), "Int")) {
       if checker.type_allows(checker.expr_type(get(args, 2), names), "Str") {
@@ -2733,6 +2857,21 @@ func anys VTime checker.validate_builtin_argument_types(anys VTime expression, a
   if name == "now_utc" {
     return checker.ok(names)
   }
+  if name == "data_getline" {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Int") != true {
+      return checker.fail(names, "data_getline(index, path) requires Int index")
+    }
+    if checker.type_allows(checker.expr_type(get(args, 1), names), "Str") {
+      return checker.validate_public_expression(get(args, 1), names, "APD path")
+    }
+    return checker.fail(names, "data_getline(index, path) requires Str path")
+  }
+  if name == "data_count" {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Str") {
+      return checker.validate_public_expression(get(args, 0), names, "APD path")
+    }
+    return checker.fail(names, "data_count(path) requires Str")
+  }
   if name == "fs_read" {
     if checker.type_allows(checker.expr_type(get(args, 0), names), "Str") {
       return checker.validate_public_expression(get(args, 0), names, "fs path")
@@ -2750,6 +2889,12 @@ func anys VTime checker.validate_builtin_argument_types(anys VTime expression, a
       return checker.validate_public_expression(get(args, 0), names, "fs path")
     }
     return checker.fail(names, "fs_exists(path) requires Str")
+  }
+  if name == "fs_canonicalize" {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Str") {
+      return checker.validate_public_expression(get(args, 0), names, "fs path")
+    }
+    return checker.fail(names, "fs_canonicalize(path) requires Str")
   }
   if name == "fs_remove" {
     if checker.type_allows(checker.expr_type(get(args, 0), names), "Str") {
@@ -2781,6 +2926,24 @@ func anys VTime checker.validate_builtin_argument_types(anys VTime expression, a
     }
     return checker.fail(names, "fs_copy(source, target) requires Str and Str")
   }
+  if ((name == "fs_list") or (name == "fs_is_dir")) or (name == "fs_size") {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Str") {
+      return checker.validate_public_expression(get(args, 0), names, "fs path")
+    }
+    return checker.fail(names, join([name, "(path) requires Str"], ""))
+  }
+  if name == "fs_remove_all" {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Str") {
+      return checker.validate_public_expression(get(args, 0), names, "fs path")
+    }
+    return checker.fail(names, "fs_remove_all(path) requires Str")
+  }
+  if name == "fs_rename" {
+    if (checker.type_allows(checker.expr_type(get(args, 0), names), "Str")) and (checker.type_allows(checker.expr_type(get(args, 1), names), "Str")) {
+      return checker.validate_public_expressions(args, names, name)
+    }
+    return checker.fail(names, "fs_rename(source, target) requires Str and Str")
+  }
   if name == "process_run" {
     if (checker.type_allows(checker.expr_type(get(args, 0), names), "Str")) and (checker.type_allows(checker.expr_type(get(args, 1), names), "List")) and (checker.type_allows(checker.expr_type(get(args, 2), names), "Str")) and (checker.type_allows(checker.expr_type(get(args, 3), names), "Str")) {
       return checker.validate_public_expressions(args, names, name)
@@ -2811,6 +2974,12 @@ func anys VTime checker.validate_builtin_argument_types(anys VTime expression, a
     }
     return checker.fail(names, "net_listen(host, port) requires Str and Int")
   }
+  if name == "net_udp_bind" {
+    if (checker.type_allows(checker.expr_type(get(args, 0), names), "Str")) and (checker.type_allows(checker.expr_type(get(args, 1), names), "Int")) {
+      return checker.validate_public_expressions(args, names, name)
+    }
+    return checker.fail(names, "net_udp_bind(host, port) requires Str and Int")
+  }
   if name == "net_accept" {
     if checker.type_allows(checker.expr_type(get(args, 0), names), "Int") {
       return checker.validate_public_expressions(args, names, name)
@@ -2828,6 +2997,18 @@ func anys VTime checker.validate_builtin_argument_types(anys VTime expression, a
       return checker.validate_public_expressions(args, names, name)
     }
     return checker.fail(names, "net_receive(socket, limit) requires Int and Int")
+  }
+  if name == "net_udp_send_to" {
+    if (checker.type_allows(checker.expr_type(get(args, 0), names), "Int")) and (checker.type_allows(checker.expr_type(get(args, 1), names), "Str")) and (checker.type_allows(checker.expr_type(get(args, 2), names), "Int")) and (checker.type_allows(checker.expr_type(get(args, 3), names), "Bytes")) {
+      return checker.validate_public_expressions(args, names, name)
+    }
+    return checker.fail(names, "net_udp_send_to(socket, host, port, payload) requires Int, Str, Int, and Bytes")
+  }
+  if name == "net_udp_receive_from" {
+    if (checker.type_allows(checker.expr_type(get(args, 0), names), "Int")) and (checker.type_allows(checker.expr_type(get(args, 1), names), "Int")) {
+      return checker.validate_public_expressions(args, names, name)
+    }
+    return checker.fail(names, "net_udp_receive_from(socket, limit) requires Int and Int")
   }
   if name == "net_close" {
     if checker.type_allows(checker.expr_type(get(args, 0), names), "Int") {

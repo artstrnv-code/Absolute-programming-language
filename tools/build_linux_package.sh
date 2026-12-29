@@ -15,7 +15,7 @@ fi
 CLI="$ROOT/target/$TARGET/release/apl"
 CLI_LIBRARIES="$(dirname "$CLI")/libraries"
 
-rm -rf "$DIST" "$ABS_BUILD"
+rm -rf "$DIST" "$ABS_BUILD" "$CLI_LIBRARIES"
 mkdir -p "$DIST/libraries" "$CLI_LIBRARIES"
 
 # Build the shipped APL modules beside the compiler.  The compiler resolves
@@ -23,6 +23,10 @@ mkdir -p "$DIST/libraries" "$CLI_LIBRARIES"
 # outside a project tree, which keeps this archive self-contained.
 while IFS= read -r name; do
   [[ -z "$name" || "$name" == \#* ]] && continue
+  # Win32 bindings are intentionally excluded from the Linux distribution.
+  # They depend on user32/kernel32 and can make a cross-build spend time
+  # lowering an API that cannot be linked on this target.
+  [[ "$name" == "windows" || "$name" == "winABS" ]] && continue
   "$CLI" build-lib "$ROOT/libraries/$name.apl" "$CLI_LIBRARIES/$name.aplmod"
 done < "$ROOT/libraries/release.txt"
 
@@ -34,7 +38,14 @@ cp "$CLI" "$DIST/apl"
 cp "$ROOT/tools/abs/abs" "$DIST/abs"
 cp "$ROOT/tools/abs/abs.sh" "$DIST/abs.sh"
 cp "$CLI_LIBRARIES"/*.aplmod "$DIST/libraries/"
-cp "$ROOT/libraries"/*.metadata.toml "$DIST/libraries/"
+for metadata in "$ROOT"/libraries/*.metadata.toml; do
+  name="$(basename "$metadata")"
+  [[ "$name" == "windows.metadata.toml" || "$name" == "winABS.metadata.toml" ]] && continue
+  cp "$metadata" "$DIST/libraries/"
+done
+if [[ -d "$ROOT/libraries/source" ]]; then
+  cp -R "$ROOT/libraries/source" "$DIST/libraries/"
+fi
 chmod +x "$DIST/abs_core" "$DIST/apl" "$DIST/abs" "$DIST/abs.sh"
 
 printf 'APL Linux package: %s\n' "$DIST"

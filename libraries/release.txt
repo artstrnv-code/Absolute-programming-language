@@ -6,6 +6,8 @@ console
 crypto
 datetime
 fs
+resource
+data
 process
 sys
 path
@@ -18,4 +20,5 @@ raw_memory
 timer
 threads
 windows
+gfx
 winABS

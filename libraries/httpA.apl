@@ -151,14 +151,26 @@ func anys VTime httpA._parse_response(AVStr response) {
   while (index < std::len(lines)) (-1) {
     VTime line = std::get(lines, index)
     if body_started {
-      std::add(body_lines, line)
-      body = std::join([body, line], "\r\n")
+      # Some peers leave an additional empty line after the header separator.
+      # It is framing, not part of the entity body.
+      if (line != "") or (std::len(body_lines) > 0) {
+        std::add(body_lines, line)
+        body = std::join([body, line], "\r\n")
+      }
     } else if line == "" {
       body_started = true
     } else {
       std::add(headers, line)
     }
     index += 1
+  }
+  if std::len(body) >= 2 {
+    if body[:2] == "\r\n" {
+      body = body[2:]
+      if std::len(body_lines) > 0 {
+        body_lines = body_lines[1:]
+      }
+    }
   }
   VTime transfer = httpA::_header_value(headers, "Transfer-Encoding")
   if transfer == "" {

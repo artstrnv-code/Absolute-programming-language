@@ -311,9 +311,11 @@ index_or_slice = expr
 
 - `TIMED_IF` is explicit opt-in timing alignment inside the red zone. It
   requires an `else` branch, evaluates every condition and every branch body
-  in a fixed order, and then selects the first matching public `VISIBLE`
-  result. Ordinary `if` and `match` remain valid red-zone control flow but are
-  not constant-time.
+  in a fixed order, scans all condition results, and then selects the first
+  matching public `VISIBLE` result. Ordinary `if` and `match` remain valid
+  red-zone control flow but are not constant-time. This alignment is not
+  implemented as source-level `NOP` padding and is not a hardware constant-time
+  guarantee across caches, allocation, FFI, or scheduling.
 
 ## 5. Types And Protection
 

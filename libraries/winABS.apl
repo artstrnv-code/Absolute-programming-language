@@ -5,6 +5,7 @@ include >> windows
 include >> raw_memory
 include >> classes
 include >> bitops
+include >> gfx
 
 AVInt winABS.PIPE_PENDING = 0
 AVInt winABS.PIPE_DATA = 1
@@ -554,6 +555,43 @@ class Backbuffer {
     return ((moved and drawn) and restored) and deleted
   }
 
+  func AVBool ellipse(AVInt left, AVInt top, AVInt right, AVInt bottom, AVInt fill, AVInt outline, AVInt pen_width) {
+    if std::len(self.screen) == 0 {
+      return false
+    }
+    if winABS._ellipse_is_valid([left, top, right, bottom, fill, outline, pen_width]) != true {
+      return false
+    }
+    VTime brush = gdi32::CreateSolidBrush(fill)
+    if brush == 0 {
+      return false
+    }
+    VTime pen = gdi32::CreatePen(windows.PS_SOLID, pen_width, outline)
+    if pen == 0 {
+      winABS._delete_object(brush)
+      return false
+    }
+    VTime previous_brush = gdi32::SelectObject(self.memory_dc, brush)
+    if previous_brush == 0 {
+      winABS._delete_object(pen)
+      winABS._delete_object(brush)
+      return false
+    }
+    VTime previous_pen = gdi32::SelectObject(self.memory_dc, pen)
+    if previous_pen == 0 {
+      winABS._restore_object(self.memory_dc, previous_brush)
+      winABS._delete_object(pen)
+      winABS._delete_object(brush)
+      return false
+    }
+    AVBool drawn = gdi32::Ellipse(self.memory_dc, left, top, right, bottom)
+    AVBool pen_restored = winABS._restore_object(self.memory_dc, previous_pen)
+    AVBool brush_restored = winABS._restore_object(self.memory_dc, previous_brush)
+    AVBool pen_deleted = winABS._delete_object(pen)
+    AVBool brush_deleted = winABS._delete_object(brush)
+    return (((drawn and pen_restored) and brush_restored) and pen_deleted) and brush_deleted
+  }
+
   func AVBool set_pixel(AVInt x, AVInt y, AVInt color) {
     if (std::len(self.screen) == 0) or ((color < 0) or (color > 16777215)) {
       return false
@@ -599,6 +637,93 @@ class Backbuffer {
     self.height = 0
     return clean
   }
+}
+
+# Consume a target-neutral gfx frame through one Win32 backbuffer. The frame
+# is validated by gfx before this adapter touches a window or a GDI handle.
+@marked
+@flee
+func AVBool winABS.paint_gfx_frame(anys VTime window, anys VTime frame) {
+  AVInt width = gfx::width(frame)
+  AVInt height = gfx::height(frame)
+  AVInt background = gfx::background(frame)
+  VTime commands = gfx::commands(frame)
+  if ((window == 0) or (width <= 0)) or ((height <= 0) or (commands == NONE)) {
+    return false
+  }
+  if (winABS._color_is_valid(background) != true) {
+    return false
+  }
+
+  Backbuffer canvas = Backbuffer()
+  if canvas.open(window, width, height) != true {
+    return false
+  }
+  AVBool valid = canvas.clear(background)
+  pick(commands): command {
+    if valid == true {
+      if std::len(command) != 2 {
+        valid = false
+      } else {
+        VTime raw_kind = std::get(command, 0)
+        VTime payload = std::get(command, 1)
+        if (raw_kind == NONE) or (payload == NONE) {
+          valid = false
+        } else {
+          AVStr kind = std::str(raw_kind)
+          if kind == "rect" {
+            if std::len(payload) != 5 {
+              valid = false
+            } else {
+              valid = canvas.fill_rect(
+                std::int(std::get(payload, 0)),
+                std::int(std::get(payload, 1)),
+                std::int(std::get(payload, 2)),
+                std::int(std::get(payload, 3)),
+                std::int(std::get(payload, 4))
+              )
+            }
+          } else if kind == "line" {
+            if std::len(payload) != 6 {
+              valid = false
+            } else {
+              valid = canvas.line(
+                std::int(std::get(payload, 0)),
+                std::int(std::get(payload, 1)),
+                std::int(std::get(payload, 2)),
+                std::int(std::get(payload, 3)),
+                std::int(std::get(payload, 4)),
+                std::int(std::get(payload, 5))
+              )
+            }
+          } else if kind == "ellipse" {
+            if std::len(payload) != 7 {
+              valid = false
+            } else {
+              valid = canvas.ellipse(
+                std::int(std::get(payload, 0)),
+                std::int(std::get(payload, 1)),
+                std::int(std::get(payload, 2)),
+                std::int(std::get(payload, 3)),
+                std::int(std::get(payload, 4)),
+                std::int(std::get(payload, 5)),
+                std::int(std::get(payload, 6))
+              )
+            }
+          } else {
+            valid = false
+          }
+        }
+      }
+    }
+  }
+
+  AVBool presented = false
+  if valid == true {
+    presented = canvas.present()
+  }
+  AVBool closed = canvas.close()
+  return ((valid and presented) and closed)
 }
 
 func AVBool winABS.available() {

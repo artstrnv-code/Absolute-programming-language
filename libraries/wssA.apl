@@ -37,7 +37,7 @@ func anys VTime wssA._read_upgrade(AVInt socket) {
   while (true) (-1) {
     # Read one byte at a time so the HTTP upgrade parser never consumes the
     # first WebSocket frame that may already be buffered by the peer.
-    VTime chunk = net::receive(socket, 1)
+  VTime chunk = net::receive(socket, 1)
     if chunk == NONE {
       return NONE
     }
@@ -214,7 +214,7 @@ func anys VTime wssA._send_frame(anys VTime connection, AVInt opcode, AVBool fin
   pick(masked): byte {
     std::add(frame, byte)
   }
-  return net::send(std::get(connection, 0), std::encode("Bytes", frame))
+    return net::send(std::get(connection, 0), std::encode("Bytes", frame))
 }
 
 func anys VTime wssA._send_control(anys VTime connection, AVInt opcode, AVBytes payload) {

@@ -128,6 +128,9 @@ func anys VTime rawlower.internal_name(anys VTime name) {
   if name == "raw_malloc" {
     return true
   }
+  if name == "raw_realloc" {
+    return true
+  }
   if name == "raw_load" {
     return true
   }

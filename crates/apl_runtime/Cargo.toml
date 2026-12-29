@@ -6,6 +6,7 @@ version.workspace = true
 
 [dependencies]
 apl_core = { path = "../apl_core" }
+apl_parser = { path = "../apl_parser" }
 apl_crypto = { path = "../apl_crypto" }
 apl_ir = { path = "../apl_ir" }
 apl_raw_memory = { path = "../apl_raw_memory" }

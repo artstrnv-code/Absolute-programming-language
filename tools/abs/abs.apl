@@ -1,5 +1,6 @@
 include >> fs
 include >> process
+include >> sys
 
 func AVStr abs.quote(AVStr value) {
   return std::join(["\"", value, "\""], "")
@@ -10,6 +11,70 @@ func anys VTime abs.optional_argument(anys VTime value) {
     return ""
   }
   return value
+}
+
+# ABS options intentionally read like a sentence instead of a POSIX flag
+# list.  The launcher joins the tail after `as` into one argument, so this
+# remains readable even when the caller does not quote every clause.
+func anys VTime abs.parse_clauses(AVStr text) {
+  List clauses = []
+  pick (std::split(text, ",")): raw {
+    AVStr clause = abs.trim(raw)
+    if clause != "" {
+      std::add(clauses, clause)
+    }
+  }
+  return clauses
+}
+
+func AVStr abs.host_target() {
+  if std::windows_available() {
+    return "x86_64-pc-windows-msvc"
+  }
+  return "x86_64-unknown-linux-gnu"
+}
+
+# Return [status, release, all_warnings, target].  A nonzero status carries a
+# human-readable diagnostic in slot 1.  Keeping this as a small value avoids
+# adding a second parser or a hidden global state to the APL-owned tool.
+func anys VTime abs.parse_options(List options, AVBool default_release) {
+  AVBool release = default_release
+  AVBool release_seen = false
+  AVBool warnings_seen = false
+  AVBool target_seen = false
+  AVBool all_warnings = false
+  AVStr target = ""
+  pick (options): raw {
+    AVStr option = abs.trim(raw)
+    if option == "release" {
+      if release_seen {
+        return [2, "ABS: release was specified more than once"]
+      }
+      release = true
+      release_seen = true
+    } else if option == "debug" {
+      if release_seen {
+        return [2, "ABS: release and debug cannot be combined"]
+      }
+      release = false
+      release_seen = true
+    } else if (option == "all warnings") or (option == "warnings all") {
+      if warnings_seen {
+        return [2, "ABS: warnings policy was specified more than once"]
+      }
+      all_warnings = true
+      warnings_seen = true
+    } else if (option == "x86-64") or (option == "target x86-64") {
+      if target_seen {
+        return [2, "ABS: target was specified more than once"]
+      }
+      target = abs.host_target()
+      target_seen = true
+    } else if option != "" {
+      return [2, std::join(["ABS: unknown option `", option, "`"], "")]
+    }
+  }
+  return [0, release, all_warnings, target]
 }
 
 func AVBool abs.mkdir(AVStr path) {
@@ -56,6 +121,9 @@ func AVStr abs.trim(AVStr text) {
 func AVStr abs.setting(AVStr key) {
   VTime content = fs::read("abs.toml")
   if content == NONE {
+    content = fs::read("proj.meta.toml")
+  }
+  if content == NONE {
     return ""
   }
   pick (std::split(content, "\n")): line {
@@ -79,6 +147,20 @@ func AVStr abs.stem(AVStr path) {
   VTime filename = parts[last]
   VTime dotted = std::split(filename, ".")
   return dotted[0]
+}
+
+func AVStr abs.extension(AVStr path) {
+  VTime normalized = std::join(std::split(path, "\\"), "/")
+  VTime parts = std::split(normalized, "/")
+  if std::len(parts) == 0 {
+    return ""
+  }
+  VTime filename = parts[std::len(parts) - 1]
+  VTime dotted = std::split(filename, ".")
+  if std::len(dotted) < 2 {
+    return ""
+  }
+  return dotted[std::len(dotted) - 1]
 }
 
 func AVInt abs.invoke(AVStr program, List arguments) {
@@ -112,8 +194,8 @@ func AVInt abs.new_project(AVStr name) {
     return 1
   }
   VTime root = std::join([name, "/"], "")
-  VTime config = std::join(["[project]\nname = \"", name, "\"\nentry = \"src/main.apl\"\nkind = \"exe\"\n"], "")
-  if fs::write(std::join([root, "abs.toml"], ""), config) != true {
+  VTime config = std::join(["[project]\nname = \"", name, "\"\nversion = \"0.1.0\"\nentry = \"src/main.apl\"\n\n[build]\nkind = \"", abs.binary_kind(), "\"\n"], "")
+  if fs::write(std::join([root, "proj.meta.toml"], ""), config) != true {
     return 1
   }
   if fs::write(std::join([root, ".gitignore"], ""), "dist/\nbuild/\n*.aplmod\n") != true {
@@ -126,6 +208,13 @@ func AVInt abs.new_project(AVStr name) {
   out name
   out "\n"
   return 0
+}
+
+func AVStr abs.binary_kind() {
+  if std::windows_available() {
+    return "exe"
+  }
+  return "elf"
 }
 
 func AVInt abs.create_library(AVStr spec) {
@@ -148,10 +237,10 @@ func AVInt abs.create_library(AVStr spec) {
     return 1
   }
   VTime root = std::join([name, "/"], "")
-  VTime config = std::join(["[project]\nname = \"", name, "\"\nentry = \"", file, ".apl\"\nkind = \"library\"\n"], "")
+  VTime config = std::join(["[project]\nname = \"", name, "\"\nversion = \"0.1.0\"\nentry = \"", file, ".apl\"\n\n[build]\nkind = \"library\"\n"], "")
   VTime metadata = std::join(["format = 1\nname = \"", name, "\"\nnamespace = \"", name, "\"\ndescription = \"\"\ndependencies = []\n"], "")
   VTime source = std::join(["func anys VTime ", name, ".ready() {\n  return true\n}\n"], "")
-  if fs::write(std::join([root, "abs.toml"], ""), config) != true {
+  if fs::write(std::join([root, "proj.meta.toml"], ""), config) != true {
     return 1
   }
   if fs::write(std::join([root, name, ".metadata.toml"], ""), metadata) != true {
@@ -169,14 +258,73 @@ func AVInt abs.create_library(AVStr spec) {
   return 0
 }
 
-func AVInt abs.build(AVStr compiler, AVStr path, AVStr kind, AVBool release) {
+func AVInt abs.clean() {
+  if fs::exists("build") {
+    if fs::remove_all("build") != true {
+      out "ABS: could not remove build/\n"
+      return 1
+    }
+  }
+  if fs::exists("dist") {
+    if fs::remove_all("dist") != true {
+      out "ABS: could not remove dist/\n"
+      return 1
+    }
+  }
+  out "Cleaned build/ and dist/\n"
+  return 0
+}
+
+func AVInt abs.build(AVStr compiler, AVStr path, AVStr kind, AVBool release, List options) {
   if fs::exists(path) != true {
     out "ABS: source file not found\n"
     return 2
   }
-  if kind == "appimage" {
-    out "ABS: AppImage backend is not available yet\n"
+  VTime parsed_options = abs.parse_options(options, release)
+  if std::int(std::get(parsed_options, 0)) != 0 {
+    out std::get(parsed_options, 1)
+    out "\n"
     return 2
+  }
+  release = std::get(parsed_options, 1)
+  AVBool all_warnings = std::get(parsed_options, 2)
+  AVStr target = std::get(parsed_options, 3)
+  if all_warnings {
+    # APL diagnostics and Cargo warnings are emitted by default.  Keep the
+    # explicit clause stable for the richer warning policy planned later.
+    out "ABS: all warnings enabled\n"
+  }
+  if target == "" {
+    target = abs.host_target()
+  }
+  AVBool appimage = kind == "appimage"
+  AVBool windows = std::windows_available()
+  VTime appimagetool = ""
+  if appimage {
+    kind = "elf"
+    if windows {
+      out "ABS: AppImage builds require a Linux host\n"
+      return 2
+    }
+    appimagetool = sys::env("APPIMAGETOOL")
+    if (appimagetool == NONE) or (appimagetool == "") {
+      VTime lookup = proc::run("sh", ["-c", "command -v appimagetool"], "", "")
+      if (lookup == NONE) or (std::get(lookup, 0) != 0) {
+        out "ABS: appimagetool was not found or is not executable\n"
+        out "ABS: install appimagetool or set APPIMAGETOOL to its executable path\n"
+        return 2
+      }
+      appimagetool = abs.trim(std::get(lookup, 1))
+    } else if fs::exists(appimagetool) != true {
+      out "ABS: APPIMAGETOOL does not point to an executable\n"
+      return 2
+    }
+    VTime tool_check = proc::run(appimagetool, ["--version"], "", "")
+    if (tool_check == NONE) or (std::get(tool_check, 0) != 0) {
+      out "ABS: appimagetool was not found or is not executable\n"
+      out "ABS: install appimagetool or set APPIMAGETOOL to its executable path\n"
+      return 2
+    }
   }
   if abs.mkdir("dist") != true {
     return 1
@@ -186,6 +334,10 @@ func AVInt abs.build(AVStr compiler, AVStr path, AVStr kind, AVBool release) {
     name = abs.stem(path)
   }
   if kind == "library" {
+    if target != abs.host_target() {
+      out "ABS: library target must match the current host\n"
+      return 2
+    }
     VTime library_target = std::join(["dist/", name, ".aplmod"], "")
     AVInt library_status = abs.invoke(compiler, ["build-lib", path, library_target])
     if library_status != 0 {
@@ -199,8 +351,20 @@ func AVInt abs.build(AVStr compiler, AVStr path, AVStr kind, AVBool release) {
     }
     return 0
   }
-  if kind != "exe" {
-    out "ABS: expected exe, library, or appimage\n"
+  if (kind == "exe") and (windows != true) {
+    out "ABS: Linux builds use 'as elf' (the output is an ELF executable)\n"
+    return 2
+  }
+  if (kind == "elf") and windows {
+    out "ABS: Windows builds use 'as exe' (the output is a Windows executable)\n"
+    return 2
+  }
+  if (kind != "exe") and (kind != "elf") {
+    out "ABS: expected exe, elf, library, or appimage\n"
+    return 2
+  }
+  if target != abs.host_target() {
+    out "ABS: target must match the current x86-64 host\n"
     return 2
   }
   if abs.mkdir("build") != true {
@@ -244,7 +408,7 @@ func AVInt abs.build(AVStr compiler, AVStr path, AVStr kind, AVBool release) {
       return 1
     }
   }
-  VTime compile_args = [compile_command, path, work]
+  VTime compile_args = [compile_command, path, work, target]
   AVInt native_status = abs.invoke(compiler, compile_args)
   if native_status != 0 {
     return native_status
@@ -261,6 +425,68 @@ func AVInt abs.build(AVStr compiler, AVStr path, AVStr kind, AVBool release) {
     out "ABS: could not copy compiled executable\n"
     return 1
   }
+  if appimage {
+    VTime appdir = std::join(["build/", name, ".AppDir"], "")
+    if fs::exists(appdir) {
+      if fs::remove_all(appdir) != true {
+        out "ABS: could not clear old AppDir\n"
+        return 1
+      }
+    }
+    VTime bin_dir = std::join([appdir, "/usr/bin"], "")
+    VTime desktop_dir = std::join([appdir, "/usr/share/applications"], "")
+    if (fs::mkdir(bin_dir) != true) or (fs::mkdir(desktop_dir) != true) {
+      out "ABS: could not create AppDir\n"
+      return 1
+    }
+    VTime app_binary = std::join([bin_dir, "/", name], "")
+    if abs.copy(built, app_binary) != true {
+      out "ABS: could not stage AppDir executable\n"
+      return 1
+    }
+    VTime desktop = std::join(["[Desktop Entry]\nType=Application\nName=", name, "\nExec=", name, "\nIcon=", name, "\nCategories=Development;\n"], "")
+    VTime desktop_path = std::join([appdir, "/", name, ".desktop"], "")
+    if (fs::write(std::join([desktop_dir, "/", name, ".desktop"], ""), desktop) != true) or (fs::write(desktop_path, desktop) != true) {
+      out "ABS: could not write AppDir desktop entry\n"
+      return 1
+    }
+    VTime icon_path = abs.setting("icon")
+    if icon_path != "" {
+      if fs::exists(icon_path) != true {
+        out "ABS: AppImage icon was not found\n"
+        return 2
+      }
+      VTime icon_extension = abs.extension(icon_path)
+      if (icon_extension != "png") and (icon_extension != "svg") {
+        out "ABS: AppImage icon must be a .png or .svg file\n"
+        return 2
+      }
+      VTime staged_icon = std::join([appdir, "/", name, ".", icon_extension], "")
+      if abs.copy(icon_path, staged_icon) != true {
+        out "ABS: could not stage AppImage icon\n"
+        return 1
+      }
+    }
+    VTime app_run = std::join([appdir, "/AppRun"], "")
+    VTime app_run_source = std::join(["#!/bin/sh\nAPPDIR=$(dirname \"$0\")\nexec \"$APPDIR/usr/bin/", name, "\" \"$@\"\n"], "")
+    if fs::write(app_run, app_run_source) != true {
+      out "ABS: could not write AppRun\n"
+      return 1
+    }
+    VTime chmod_result = proc::run("chmod", ["+x", app_run], "", "")
+    if (chmod_result == NONE) or (std::get(chmod_result, 0) != 0) {
+      out "ABS: could not mark AppRun executable\n"
+      return 1
+    }
+    VTime appimage_target = std::join(["dist/", name, "-x86_64.AppImage"], "")
+    VTime result = proc::run(appimagetool, [appdir, appimage_target], "", "")
+    if (result == NONE) or (std::get(result, 0) != 0) {
+      out "ABS: appimagetool was not found or failed\n"
+      out "ABS: install appimagetool or set APPIMAGETOOL to its executable path\n"
+      return 2
+    }
+    out "Built AppImage in dist/\n"
+  }
   return 0
 }
 
@@ -275,7 +501,8 @@ AVInt std::main() {
     return 0
   }
   if (command == "help") or (command == "--help") {
-    out "Usage: abs hello|version|new <name>|create <lib/file>|check [file] [as library]|build [file] [as exe|library|appimage]|run [file]\n"
+    out "Usage: abs hello|version|new <name>|create <lib/file>|check [file] as <format>, <options>|build [file] as <format>, <options>|run [file]|clean\n"
+    out "Options: release, debug, all warnings, target x86-64\n"
     return 0
   }
   if command == "version" {
@@ -288,6 +515,9 @@ AVInt std::main() {
   if command == "create" {
     return std::int(abs.finish(abs.create_library(first)))
   }
+  if command == "clean" {
+    return std::int(abs.finish(abs.clean()))
+  }
   if command == "run" {
     VTime run_path = first
     if run_path == "" {
@@ -297,7 +527,7 @@ AVInt std::main() {
       out "ABS: source path required\n"
       return std::int(abs.finish(2))
     }
-    AVInt status = abs.build(compiler, run_path, "exe", false)
+    AVInt status = abs.build(compiler, run_path, abs.binary_kind(), false, [])
     if status != 0 {
       return std::int(abs.finish(status))
     }
@@ -316,12 +546,13 @@ AVInt std::main() {
     if path == "" {
       path = abs.setting("entry")
     }
-    VTime kind = "exe"
+    VTime kind = abs.binary_kind()
+    VTime request = ""
     if second == "as" {
-      kind = third
+      request = third
     } else if first == "as" {
       path = abs.setting("entry")
-      kind = second
+      request = std::join([second, third], ",")
     } else if second != "" {
       out "ABS: expected 'as <format>'\n"
       return std::int(abs.finish(2))
@@ -329,6 +560,16 @@ AVInt std::main() {
       VTime configured = abs.setting("kind")
       if configured != "" {
         kind = configured
+      }
+    }
+    VTime clauses = abs.parse_clauses(request)
+    VTime options = []
+    if std::len(clauses) > 0 {
+      kind = std::get(clauses, 0)
+      AVInt clause_index = 1
+      while (clause_index < std::len(clauses)) (-1) {
+        std::add(options, std::get(clauses, clause_index))
+        clause_index += 1
       }
     }
     if path == "" {
@@ -339,13 +580,22 @@ AVInt std::main() {
       kind = "library"
     }
     if command == "build" {
-      AVInt build_status = abs.build(compiler, path, kind, true)
+      AVInt build_status = abs.build(compiler, path, kind, true, options)
       if build_status == 0 {
         out "Built in dist/\n"
       }
       return std::int(abs.finish(build_status))
     }
     if kind == "library" {
+      VTime parsed_options = abs.parse_options(options, false)
+      if std::int(std::get(parsed_options, 0)) != 0 {
+        out std::get(parsed_options, 1)
+        out "\n"
+        return std::int(abs.finish(2))
+      }
+      if std::get(parsed_options, 2) {
+        out "ABS: all warnings enabled\n"
+      }
       if abs.mkdir("build") != true {
         return std::int(abs.finish(1))
       }
@@ -356,12 +606,29 @@ AVInt std::main() {
       }
       return std::int(abs.finish(result))
     }
-    if kind == "exe" {
+    VTime parsed_options = abs.parse_options(options, false)
+    if std::int(std::get(parsed_options, 0)) != 0 {
+      out std::get(parsed_options, 1)
+      out "\n"
+      return std::int(abs.finish(2))
+    }
+    if std::get(parsed_options, 2) {
+      out "ABS: all warnings enabled\n"
+    }
+    if (kind == "exe") and (std::windows_available() != true) {
+      out "ABS: Linux checks use 'as elf'\n"
+      return std::int(abs.finish(2))
+    }
+    if (kind == "elf") and (std::windows_available()) {
+      out "ABS: Windows checks use 'as exe'\n"
+      return std::int(abs.finish(2))
+    }
+    if (kind == "exe") or (kind == "elf") {
       return std::int(abs.finish(abs.invoke(compiler, ["--check", path])))
     }
     out "ABS: unsupported check format\n"
     return std::int(abs.finish(2))
   }
-  out "Usage: abs hello|version|new <name>|create <lib/file>|check [file] [as library]|build [file] [as exe|library|appimage]|run [file]\n"
+  out "Usage: abs hello|version|new <name>|create <lib/file>|check [file] as <format>, <options>|build [file] as <format>, <options>|run [file]|clean\n"
   return std::int(abs.finish(2))
 }

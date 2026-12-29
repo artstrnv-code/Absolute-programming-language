@@ -307,7 +307,7 @@ fn default_check_and_run_use_the_portable_apl_pipeline() {
     assert!(!invalid.status.success());
     assert_eq!(
         String::from_utf8(invalid.stderr).unwrap(),
-        "check parse error at 2:13: expected `=`\n"
+        "compile error at 2:13\n\n>> AVInt value 1\n               ^\nexpected `=`\n"
     );
 
     fs::write(
@@ -319,7 +319,39 @@ fn default_check_and_run_use_the_portable_apl_pipeline() {
     assert!(!semantic.status.success());
     assert_eq!(
         String::from_utf8(semantic.stderr).unwrap(),
-        "check error: semantic error at 4:5: unknown variable `missing`\n"
+        "compile error at 4:5\n\n>>     out missing\n       ^^^\nunknown variable `missing`\n"
+    );
+}
+
+#[test]
+fn fixed_missing_semantic_position_regression_reports_location() {
+    let project = TestProject::new();
+    let source = project.path("missing_semantic_position.apl");
+    fs::write(
+        &source,
+        include_str!("../../../tests/regressions/fixed/p1_missing_semantic_position.apl"),
+    )
+    .unwrap();
+    let output = apl().arg("check").arg(&source).output().unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "compile error at 2:3\n\n>>   out missing\n     ^^^\nunknown variable `missing`\n"
+    );
+}
+
+#[test]
+fn fixed_class_secret_output_regression_is_rejected_before_run() {
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/regressions/fixed/p0_class_secret_out.apl");
+
+    let checked = apl().arg("check").arg(&source).output().unwrap();
+    assert!(!checked.status.success());
+    assert!(
+        String::from_utf8_lossy(&checked.stderr)
+            .contains("secret expression denied `out`"),
+        "stderr: {}",
+        String::from_utf8_lossy(&checked.stderr)
     );
 }
 

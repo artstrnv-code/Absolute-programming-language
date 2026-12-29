@@ -1,7 +1,10 @@
 param(
     [string]$OutputDirectory,
     [string]$CliPath,
-    [switch]$ReleaseOnly
+    [string]$CompilerDirectory,
+    [switch]$ReleaseOnly,
+    [Alias("Library")]
+    [string[]]$RequestedLibrary
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,6 +18,20 @@ if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $OutputDirectory = Join-Path $root $OutputDirectory
 }
 $OutputDirectory = [System.IO.Path]::GetFullPath($OutputDirectory)
+if ($ReleaseOnly -and $RequestedLibrary.Count -gt 0) {
+    throw "-ReleaseOnly and -Library cannot be used together."
+}
+
+$cleanupCompilerDirectory = $false
+if ([string]::IsNullOrWhiteSpace($CompilerDirectory)) {
+    $CompilerDirectory = Join-Path ([System.IO.Path]::GetTempPath()) (
+        "apl-library-compiler-" + [guid]::NewGuid().ToString("N")
+    )
+    $cleanupCompilerDirectory = $true
+} elseif (-not [System.IO.Path]::IsPathRooted($CompilerDirectory)) {
+    $CompilerDirectory = Join-Path $root $CompilerDirectory
+}
+$CompilerDirectory = [System.IO.Path]::GetFullPath($CompilerDirectory)
 
 if ([string]::IsNullOrWhiteSpace($CliPath)) {
     $CliPath = Join-Path $root "target\release\apl.exe"
@@ -38,17 +55,16 @@ if (-not (Test-Path -LiteralPath $sourceCli)) {
 }
 
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
-$compilerHost = [System.IO.Path]::GetFullPath(
-    (Join-Path (Split-Path -Parent $sourceCli) "library-compiler")
-)
-$compilerLibraries = Join-Path $compilerHost "libraries"
-New-Item -ItemType Directory -Path $compilerHost -Force | Out-Null
-if (Test-Path -LiteralPath $compilerLibraries) {
-    Remove-Item -LiteralPath $compilerLibraries -Recurse -Force
-}
-New-Item -ItemType Directory -Path $compilerLibraries -Force | Out-Null
-$cli = Join-Path $compilerHost "apl.exe"
-Copy-Item -LiteralPath $sourceCli -Destination $cli -Force
+try {
+    $compilerHost = $CompilerDirectory
+    $compilerLibraries = Join-Path $compilerHost "libraries"
+    New-Item -ItemType Directory -Path $compilerHost -Force | Out-Null
+    if (Test-Path -LiteralPath $compilerLibraries) {
+        Remove-Item -LiteralPath $compilerLibraries -Recurse -Force
+    }
+    New-Item -ItemType Directory -Path $compilerLibraries -Force | Out-Null
+    $cli = Join-Path $compilerHost "apl.exe"
+    Copy-Item -LiteralPath $sourceCli -Destination $cli -Force
 
 $librarySources = @{}
 $libraryDependencies = @{}
@@ -139,25 +155,41 @@ function Resolve-LibraryBuildOrder([string]$library) {
     $buildOrder.Add($library)
 }
 
-foreach ($library in ($librarySources.Keys | Sort-Object)) {
+if ($RequestedLibrary.Count -gt 0) {
+    $buildRoots = @($RequestedLibrary | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    foreach ($library in $buildRoots) {
+        if (-not $librarySources.ContainsKey($library)) {
+            throw "Requested library source is missing: $library"
+        }
+    }
+} else {
+    $buildRoots = @($librarySources.Keys)
+}
+
+foreach ($library in ($buildRoots | Sort-Object -Unique)) {
     Resolve-LibraryBuildOrder $library
 }
 
-foreach ($library in $buildOrder) {
-    $source = Join-Path $root "libraries\$library.apl"
-    $artifact = Join-Path $OutputDirectory "$library.aplmod"
-    & $cli build-lib $source $artifact
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to compile library '$library'."
-    }
-    Copy-Item -LiteralPath $artifact -Destination $compilerLibraries -Force
-    $metadata = Join-Path $root "libraries\$library.metadata.toml"
-    if (Test-Path -LiteralPath $metadata) {
-        $metadataOutput = Join-Path $OutputDirectory "$library.metadata.toml"
-        if ([System.IO.Path]::GetFullPath($metadata) -ne [System.IO.Path]::GetFullPath($metadataOutput)) {
-            Copy-Item -LiteralPath $metadata -Destination $metadataOutput -Force
+    foreach ($library in $buildOrder) {
+        $source = Join-Path $root "libraries\$library.apl"
+        $artifact = Join-Path $OutputDirectory "$library.aplmod"
+        & $cli build-lib $source $artifact
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to compile library '$library'."
         }
-        Copy-Item -LiteralPath $metadata -Destination $compilerLibraries -Force
+        Copy-Item -LiteralPath $artifact -Destination $compilerLibraries -Force
+        $metadata = Join-Path $root "libraries\$library.metadata.toml"
+        if (Test-Path -LiteralPath $metadata) {
+            $metadataOutput = Join-Path $OutputDirectory "$library.metadata.toml"
+            if ([System.IO.Path]::GetFullPath($metadata) -ne [System.IO.Path]::GetFullPath($metadataOutput)) {
+                Copy-Item -LiteralPath $metadata -Destination $metadataOutput -Force
+            }
+            Copy-Item -LiteralPath $metadata -Destination $compilerLibraries -Force
+        }
+        Write-Host "APL library: $artifact"
     }
-    Write-Host "APL library: $artifact"
+} finally {
+    if ($cleanupCompilerDirectory -and (Test-Path -LiteralPath $CompilerDirectory)) {
+        Remove-Item -LiteralPath $CompilerDirectory -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }

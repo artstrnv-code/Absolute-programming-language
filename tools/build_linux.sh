@@ -43,7 +43,7 @@ if [ "$PROFILE" = debug ]; then
 else
   CARGO_PROFILE=release
 fi
-cargo build --package apl --profile "$CARGO_PROFILE" --target "$TARGET"
+cargo build --package apl --profile "$CARGO_PROFILE" --target "$TARGET" --locked
 
 if [ "$PROFILE" = release ]; then
   BINARY="$ROOT/target/$TARGET/release/apl"

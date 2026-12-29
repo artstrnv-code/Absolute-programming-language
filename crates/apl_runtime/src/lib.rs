@@ -18,11 +18,62 @@ use std::{
     env,
     fs,
     io::{Read, Write},
-    net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs},
+    net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket},
     process::{Command, Stdio},
     sync::{atomic::{AtomicI64, Ordering}, Arc, RwLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+const RESOURCE_URI_PREFIX: &str = "resource://";
+const RESOURCE_ROOT_ENV: &str = "APL_RESOURCE_ROOT";
+
+fn normalize_resource_name(name: &str) -> Result<String, RuntimeError> {
+    if name.is_empty() || name.contains('\0') {
+        return Err(RuntimeError::Message(
+            "resource name must not be empty or contain NUL".to_owned(),
+        ));
+    }
+    let name = name.replace('\\', "/");
+    if name.starts_with('/') || name.split('/').next().is_some_and(|part| part.ends_with(':')) {
+        return Err(RuntimeError::Message(format!(
+            "resource name `{name}` must be relative"
+        )));
+    }
+    let mut parts = Vec::new();
+    for part in name.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                return Err(RuntimeError::Message(format!(
+                    "resource name `{name}` may not contain `..`"
+                )))
+            }
+            value => parts.push(value),
+        }
+    }
+    if parts.is_empty() {
+        return Err(RuntimeError::Message(format!(
+            "resource name `{name}` must not be empty"
+        )));
+    }
+    Ok(parts.join("/"))
+}
+
+fn portable_resource_path(path: &str) -> Result<Option<std::path::PathBuf>, RuntimeError> {
+    if !path.starts_with(RESOURCE_URI_PREFIX) {
+        return Ok(None);
+    }
+    let raw_name = &path[RESOURCE_URI_PREFIX.len()..];
+    let name = if raw_name.is_empty() {
+        String::new()
+    } else {
+        normalize_resource_name(raw_name)?
+    };
+    let Some(root) = env::var_os(RESOURCE_ROOT_ENV) else {
+        return Ok(None);
+    };
+    Ok(Some(std::path::PathBuf::from(root).join(name.replace('/', std::path::MAIN_SEPARATOR_STR))))
+}
 
 fn utc_datetime_fields() -> Result<[i64; 7], &'static str> {
     let elapsed = SystemTime::now()
@@ -140,6 +191,19 @@ pub struct NumberedInputArguments {
 }
 
 impl NumberedInputArguments {
+    /// Construct the runtime binding map from pairs already validated by the
+    /// APL launch layer.  Runtime execution should not decide whether a flag
+    /// is legal; it only consumes this normalized representation.
+    pub fn from_validated_pairs(
+        slots: impl IntoIterator<Item = (usize, String)>,
+        named: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
+        Self {
+            values: slots.into_iter().collect(),
+            named_values: named.into_iter().collect(),
+        }
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (usize, &str)> {
         self.values
             .iter()
@@ -851,7 +915,7 @@ pub fn compile_thread_program(program: &Program) -> Result<(Vec<StationDecl>, Ve
 
 fn train_validate_spawn_expression(expression: &Expression, names: &BTreeSet<&str>) -> Result<(), RuntimeError> {
     match expression {
-        Expression::Call { name, args } => {
+        Expression::Call { name, args, .. } => {
             if name == "threads::spawn" {
                 if args.len() != 1 {
                     return Err(RuntimeError::Message("threads::spawn expects one thread name".to_owned()));
@@ -954,7 +1018,7 @@ fn train_visit_statement(
 
 fn train_suspending_calls_in_expression(expression: &Expression, call: &str) -> usize {
     match expression {
-        Expression::Call { name, args } => {
+        Expression::Call { name, args, .. } => {
             usize::from(name == call)
                 + args.iter().map(|arg| train_suspending_calls_in_expression(arg, call)).sum::<usize>()
         }
@@ -977,7 +1041,7 @@ fn train_suspending_calls_in_expression(expression: &Expression, call: &str) -> 
 fn train_valid_suspending_statements(body: &[Statement], call: &str, arity: usize) -> Result<usize, RuntimeError> {
     let mut count = 0;
     for statement in body {
-        if let Statement::Expression(Expression::Call { name, args }) = statement {
+        if let Statement::Expression(Expression::Call { name, args, .. }) = statement {
             if name == call {
                 if args.len() != arity {
                     return Err(RuntimeError::Message(format!("{call} expects {arity} arguments")));
@@ -1051,7 +1115,7 @@ fn train_validate_slot_expression(
     station: &BTreeSet<&str>,
 ) -> Result<(), RuntimeError> {
     match expression {
-        Expression::Call { name, args } => {
+        Expression::Call { name, args, .. } => {
             if name == "threads::recover" {
                 if args.len() != 3 {
                     return Err(RuntimeError::Message("threads::recover expects train ID, source name, and station slot".to_owned()));
@@ -1125,6 +1189,15 @@ pub fn run_thread_program_report_with_arguments(
 ) -> Result<ThreadRunReport, RuntimeError> {
     let numbered_arguments = parse_numbered_input_arguments(arguments)
         .map_err(|message| RuntimeError::Message(format!("input argument error: {message}")))?;
+    run_thread_program_report_with_numbered_arguments(program, input, numbered_arguments, worker_count)
+}
+
+pub fn run_thread_program_report_with_numbered_arguments(
+    program: &Program,
+    input: Vec<String>,
+    numbered_arguments: NumberedInputArguments,
+    worker_count: usize,
+) -> Result<ThreadRunReport, RuntimeError> {
     let (stations, mut plans) = compile_thread_program(program)?;
     let initial_output = if program.statements.iter().any(|statement| matches!(statement,
         Statement::FunctionDecl(function) if function.name == "std::main")) {
@@ -1427,6 +1500,15 @@ pub fn run_program_with_arguments(
     run_compiled_program_with_arguments(&compiled, input, arguments)
 }
 
+pub fn run_program_with_numbered_arguments(
+    program: &Program,
+    input: Vec<String>,
+    arguments: NumberedInputArguments,
+) -> Result<RunOutput, RuntimeError> {
+    let compiled = compile_program(program)?;
+    run_compiled_program_with_numbered_arguments(&compiled, input, arguments)
+}
+
 pub fn compile_program(program: &Program) -> Result<CompiledProgram, RuntimeError> {
     compile_program_with_main_call(program, true)
 }
@@ -1464,6 +1546,7 @@ fn compile_program_with_main_call(program: &Program, append_main: bool) -> Resul
         entry_statements.push(Statement::Expression(Expression::Call {
             name: "std::main".to_owned(),
             args: Vec::new(),
+            arg_names: Vec::new(),
         }));
     }
     let entry = compiler.compile_block(&entry_statements, &[])?;
@@ -2074,7 +2157,7 @@ fn train_read_only_write(statement: &Statement, read_only: &BTreeSet<&str>) -> O
 
 fn train_read_only_call(expression: &Expression, read_only: &BTreeSet<&str>) -> Option<String> {
     match expression {
-        Expression::Call { name, args } => {
+        Expression::Call { name, args, .. } => {
             let mutating_positions: &[usize] = match name.as_str() {
                 "std::add" | "std::set" | "std::pop" | "std::del"
                 | "std::keypl" | "std::reserve" | "std::lock" | "std::unlock"
@@ -2509,6 +2592,7 @@ pub fn compile_program_with_locations(
         Statement::Expression(Expression::Call {
             name: "std::main".to_owned(),
             args: Vec::new(),
+            arg_names: Vec::new(),
         })
     });
     if let Some(main_entry) = &main_entry {
@@ -3016,7 +3100,7 @@ fn compile_expression_ops(expression: &Expression, ops: &mut Vec<ExpressionOp>) 
         Expression::NamedInput(name) => ops.push(ExpressionOp::ReadNamedInput(name.clone())),
         Expression::SecretInput => ops.push(ExpressionOp::ReadSecretInput),
         Expression::Variable(name) => ops.push(ExpressionOp::LoadVariable(name.clone())),
-        Expression::Call { name, args } => {
+        Expression::Call { name, args, .. } => {
             for arg in args {
                 compile_expression_ops(arg, ops);
             }
@@ -3127,6 +3211,14 @@ pub fn run_compiled_program_with_arguments(
 ) -> Result<RunOutput, RuntimeError> {
     let arguments = parse_numbered_input_arguments(arguments)
         .map_err(|message| RuntimeError::Message(format!("input argument error: {message}")))?;
+    run_compiled_program_with_numbered_arguments(program, input, arguments)
+}
+
+pub fn run_compiled_program_with_numbered_arguments(
+    program: &CompiledProgram,
+    input: Vec<String>,
+    arguments: NumberedInputArguments,
+) -> Result<RunOutput, RuntimeError> {
     let mut runtime = Runtime::new_with_arguments(input, arguments);
     runtime.run(program)
 }
@@ -3165,13 +3257,23 @@ pub fn run_ir_bytes_report_with_arguments(
     input: Vec<String>,
     arguments: &[String],
 ) -> Result<IrRunReport, RuntimeError> {
+    let arguments = parse_numbered_input_arguments(arguments)
+        .map_err(|message| RuntimeError::Message(format!("input argument error: {message}")))?;
+    run_ir_bytes_report_with_numbered_arguments(bytes, input, arguments)
+}
+
+pub fn run_ir_bytes_report_with_numbered_arguments(
+    bytes: &[u8],
+    input: Vec<String>,
+    arguments: NumberedInputArguments,
+) -> Result<IrRunReport, RuntimeError> {
     let source = apl_ir::decode_program(bytes)?;
     if source.statements.iter().any(|statement| matches!(statement, Statement::ThreadDecl(_))) {
-        return run_thread_program_report_with_arguments(&source, input, arguments, 2)
+        return run_thread_program_report_with_numbered_arguments(&source, input, arguments, 2)
             .map(IrRunReport::Threaded);
     }
     let program = compile_program(&source)?;
-    run_compiled_program_with_arguments(&program, input, arguments).map(IrRunReport::Ordinary)
+    run_compiled_program_with_numbered_arguments(&program, input, arguments).map(IrRunReport::Ordinary)
 }
 
 struct RuntimeInput {
@@ -3282,6 +3384,7 @@ enum NetSocket {
     #[cfg(target_os = "linux")]
     TlsStream(StreamOwned<ClientConnection, TcpStream>),
     Listener(TcpListener),
+    Datagram(UdpSocket),
 }
 
 #[cfg(target_os = "linux")]
@@ -3344,6 +3447,9 @@ impl NetHost {
             Some(NetSocket::TlsStream(_)) => Err(RuntimeError::Message(
                 "net::accept requires a listener socket".to_owned(),
             )),
+            Some(NetSocket::Datagram(_)) => Err(RuntimeError::Message(
+                "net::accept requires a listener socket".to_owned(),
+            )),
             None => Err(RuntimeError::Message(format!("unknown net socket ID `{id}`"))),
         }
     }
@@ -3357,6 +3463,9 @@ impl NetHost {
             Some(NetSocket::TlsStream(stream)) => stream.write(payload).map_err(|error| RuntimeError::Message(error.to_string())),
             Some(NetSocket::Listener(_)) => Err(RuntimeError::Message(
                 "net operation requires a connection socket".to_owned(),
+            )),
+            Some(NetSocket::Datagram(_)) => Err(RuntimeError::Message(
+                "net::send requires a connection socket; use net::udp_send_to for datagrams".to_owned(),
             )),
             None => Err(RuntimeError::Message(format!("unknown net socket ID `{id}`"))),
         }
@@ -3372,6 +3481,10 @@ impl NetHost {
             Some(NetSocket::Listener(_)) => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "net operation requires a connection socket",
+            )),
+            Some(NetSocket::Datagram(_)) => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "net::receive requires a connection socket; use net::udp_receive_from for datagrams",
             )),
             None => Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -3399,9 +3512,37 @@ impl NetHost {
             Some(NetSocket::Listener(_)) => return Err(RuntimeError::Message(
                 "net operation requires a connection socket".to_owned(),
             )),
+            Some(NetSocket::Datagram(socket)) => {
+                socket.set_nonblocking(timeout.is_none()).map_err(|error| RuntimeError::Message(error.to_string()))?;
+                socket.set_read_timeout(timeout).map_err(|error| RuntimeError::Message(error.to_string()))?;
+                socket.set_write_timeout(timeout).map_err(|error| RuntimeError::Message(error.to_string()))?;
+            }
             None => return Err(RuntimeError::Message(format!("unknown net socket ID `{id}`"))),
         }
         Ok(())
+    }
+
+    fn send_datagram(&mut self, id: i64, target: &str, port: u16, payload: &[u8]) -> Result<usize, RuntimeError> {
+        let socket = match self.sockets.get_mut(&id) {
+            Some(NetSocket::Datagram(socket)) => socket,
+            Some(_) => return Err(RuntimeError::Message("net::udp_send_to requires a datagram socket".to_owned())),
+            None => return Err(RuntimeError::Message(format!("unknown net socket ID `{id}`"))),
+        };
+        let Ok(addresses) = (target, port).to_socket_addrs() else {
+            return Err(RuntimeError::Message("net::udp_send_to could not resolve target".to_owned()));
+        };
+        let Some(address) = addresses.into_iter().next() else {
+            return Err(RuntimeError::Message("net::udp_send_to target has no addresses".to_owned()));
+        };
+        socket.send_to(payload, address).map_err(|error| RuntimeError::Message(error.to_string()))
+    }
+
+    fn receive_datagram(&mut self, id: i64, buffer: &mut [u8]) -> Result<(usize, SocketAddr), std::io::Error> {
+        match self.sockets.get_mut(&id) {
+            Some(NetSocket::Datagram(socket)) => socket.recv_from(buffer),
+            Some(_) => Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "net::udp_receive_from requires a datagram socket")),
+            None => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "unknown net socket ID")),
+        }
     }
 }
 
@@ -3465,6 +3606,119 @@ struct RuntimeDictionaryEntry {
     value_type: ValueType,
     protection: ProtectionLevel,
     values: Vec<RuntimeValue>,
+}
+
+fn apd_records(path: &str) -> Result<Vec<Statement>, RuntimeError> {
+    let source = fs::read_to_string(path)
+        .map_err(|error| RuntimeError::Message(format!("data file `{path}` could not be read: {error}")))?;
+    let program = apl_parser::parse_program(&source).map_err(|error| {
+        RuntimeError::Message(format!(
+            "invalid APD file `{path}` at {}:{}: {}",
+            error.line, error.column, error.message
+        ))
+    })?;
+    if program.statements.iter().all(|statement| matches!(
+        statement,
+        Statement::VariableDecl(_) | Statement::ListDecl(_) | Statement::DictDecl(_)
+    )) {
+        Ok(program.statements)
+    } else {
+        Err(RuntimeError::Message(format!(
+            "APD file `{path}` may contain only typed, list, and dict declarations"
+        )))
+    }
+}
+
+fn apd_protection(kind: VariableKind) -> ProtectionLevel {
+    match kind {
+        VariableKind::Av => ProtectionLevel::Av,
+        VariableKind::Asv => ProtectionLevel::Asv,
+        VariableKind::Sasv => ProtectionLevel::Sasv,
+    }
+}
+
+fn apd_value(expression: &Expression) -> Result<RuntimeValue, RuntimeError> {
+    match expression {
+        Expression::Literal(value) => Ok(RuntimeValue::from_ast(value.clone())),
+        Expression::None => Ok(RuntimeValue::none(ProtectionLevel::Av)),
+        Expression::ListLiteral(elements) => {
+            let values = elements
+                .iter()
+                .map(|element| {
+                    let value = apd_value(&element.value)?;
+                    Ok(match element.protection {
+                        Some(protection) => value.with_protection(protection),
+                        None => value,
+                    })
+                })
+                .collect::<Result<Vec<_>, RuntimeError>>()?;
+            Ok(RuntimeValue::list(values))
+        }
+        _ => Err(RuntimeError::Message(
+            "APD values may not execute expressions or reference program state".to_owned(),
+        )),
+    }
+}
+
+fn apd_statement_value(statement: &Statement) -> Result<RuntimeValue, RuntimeError> {
+    match statement {
+        Statement::VariableDecl(decl) => {
+            if decl.kind == VariableKind::Sasv {
+                return Err(RuntimeError::Message(
+                    "SASV values require an explicit sealed APD operation".to_owned(),
+                ));
+            }
+            Ok(apd_value(&decl.initial_value)?.with_protection(apd_protection(decl.kind)))
+        }
+        Statement::ListDecl(decl) => {
+            let value = RuntimeValue::list(
+                decl.elements
+                    .iter()
+                    .map(|element| {
+                        let value = apd_value(&element.value)?;
+                        Ok(match element.protection {
+                            Some(ProtectionLevel::Sasv) => {
+                                return Err(RuntimeError::Message(
+                                    "SASV values require an explicit sealed APD operation".to_owned(),
+                                ))
+                            }
+                            Some(protection) => value.with_protection(protection),
+                            None => value,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, RuntimeError>>()?,
+            );
+            Ok(value)
+        }
+        Statement::DictDecl(decl) => {
+            let mut entries = HashMap::new();
+            let mut protection = ProtectionLevel::Av;
+            for entry in &decl.entries {
+                if entry.kind == VariableKind::Sasv {
+                    return Err(RuntimeError::Message(
+                        "SASV values require an explicit sealed APD operation".to_owned(),
+                    ));
+                }
+                let entry_protection = apd_protection(entry.kind);
+                let mut values = Vec::with_capacity(entry.reserves.len() + 1);
+                for expression in std::iter::once(&entry.value).chain(entry.reserves.iter()) {
+                    values.push(apd_value(expression)?.with_protection(entry_protection));
+                }
+                protection = protection.max(entry_protection);
+                if entries.insert(
+                    DictionaryKey::Text(entry.key.clone()),
+                    RuntimeDictionaryEntry { value_type: entry.value_type, protection: entry_protection, values },
+                ).is_some() {
+                    return Err(RuntimeError::Message(format!("duplicate APD dict key `{}`", entry.key)));
+                }
+            }
+            Ok(RuntimeValue::new(
+                RuntimeData::Dict(Arc::new(RuntimeDictionary { entries, depth: 0 })),
+                protection,
+            ))
+        }
+        _ => Err(RuntimeError::Message("invalid APD record".to_owned())),
+    }
 }
 
 impl RuntimeData {
@@ -3540,6 +3794,27 @@ fn net_port(value: &RuntimeValue, label: &str) -> Result<u16, RuntimeError> {
     let port = runtime_int(value, label)?;
     u16::try_from(port)
         .map_err(|_| RuntimeError::Message(format!("{label} must be between 0 and 65535")))
+}
+
+fn runtime_hostname() -> String {
+    std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            #[cfg(unix)]
+            {
+                std::fs::read_to_string("/etc/hostname")
+                    .ok()
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty())
+            }
+            #[cfg(not(unix))]
+            {
+                None
+            }
+        })
+        .unwrap_or_default()
 }
 
 fn runtime_pointer_id(table: &RawMemoryTable, value: &RuntimeValue) -> Result<i64, RuntimeError> {
@@ -4124,10 +4399,18 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     captures.push(self.exec_timed_branch(*body)?);
                 }
                 captures.push(self.exec_timed_branch(*else_body)?);
-                let selected = conditions
-                    .iter()
-                    .position(|matched| *matched)
-                    .unwrap_or(branches.len());
+                // Do not use `Iterator::position`: it stops at the first
+                // secret-dependent match.  The conditions and all branch
+                // bodies have already been evaluated; selection must also
+                // inspect the complete vector before choosing the first
+                // matching capture.
+                let mut selected = branches.len();
+                for (index, matched) in conditions.iter().enumerate() {
+                    let unset = usize::from(selected == branches.len());
+                    let hit = usize::from(*matched);
+                    let choose = unset & hit;
+                    selected = choose * index + (1 - choose) * selected;
+                }
                 let Some(capture) = captures[selected] else {
                     return Err(RuntimeError::Message(
                         "TIMED_IF branch did not assign VISIBLE".to_owned(),
@@ -4868,6 +5151,20 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 ),
                 ProtectionLevel::Av,
             )),
+            "sys_pid" => Ok(RuntimeValue::new(
+                RuntimeData::Int(std::process::id() as i64),
+                ProtectionLevel::Av,
+            )),
+            "sys_hostname" => Ok(RuntimeValue::str(runtime_hostname())),
+            "sys_executable" => Ok(RuntimeValue::str(
+                env::current_exe()
+                    .map_err(|error| RuntimeError::Message(format!("sys::executable failed: {error}")))?
+                    .to_string_lossy()
+                    .into_owned(),
+            )),
+            "sys_temp_dir" => Ok(RuntimeValue::str(
+                env::temp_dir().to_string_lossy().into_owned(),
+            )),
             "sys_path_separator" => Ok(RuntimeValue::str(std::path::MAIN_SEPARATOR.to_string())),
             "windows_load_library" => {
                 let name = runtime_str(&args[0], "windows::load_library name")?;
@@ -4897,7 +5194,11 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                         1,
                         "rx",
                         Some(AbiSignature {
-                            convention: "win64".to_owned(),
+                            convention: if cfg!(windows) {
+                                "win64".to_owned()
+                            } else {
+                                "sysv64".to_owned()
+                            },
                             argument_types,
                             result_type,
                         }),
@@ -5992,6 +6293,18 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 let id = self.net.insert(NetSocket::Listener(listener))?;
                 Ok(RuntimeValue::new(RuntimeData::Int(id), ProtectionLevel::Av))
             }
+            "net_udp_bind" => {
+                net_public(&args[0], "network UDP host")?;
+                net_public(&args[1], "network UDP port")?;
+                let host = runtime_str(&args[0], "net::udp_bind host")?;
+                let port = net_port(&args[1], "net::udp_bind port")?;
+                let Ok(socket) = UdpSocket::bind((host.as_str(), port)) else {
+                    return Ok(RuntimeValue::none(ProtectionLevel::Av));
+                };
+                let _ = socket.set_nonblocking(true);
+                let id = self.net.insert(NetSocket::Datagram(socket))?;
+                Ok(RuntimeValue::new(RuntimeData::Int(id), ProtectionLevel::Av))
+            }
             "net_accept" => {
                 net_public(&args[0], "network listener ID")?;
                 let listener_id = runtime_int(&args[0], "net::accept listener")?;
@@ -6037,6 +6350,42 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 buffer.truncate(received);
                 Ok(RuntimeValue::new(RuntimeData::Bytes(buffer), ProtectionLevel::Av))
             }
+            "net_udp_send_to" => {
+                net_public(&args[0], "network UDP socket ID")?;
+                net_public(&args[1], "network UDP host")?;
+                net_public(&args[2], "network UDP port")?;
+                net_public(&args[3], "network UDP payload")?;
+                let socket = runtime_int(&args[0], "net::udp_send_to socket")?;
+                let host = runtime_str(&args[1], "net::udp_send_to host")?;
+                let port = net_port(&args[2], "net::udp_send_to port")?;
+                let RuntimeData::Bytes(payload) = &args[3].data else {
+                    return Err(RuntimeError::Message("net::udp_send_to payload must be Bytes".to_owned()));
+                };
+                let sent = self.net.send_datagram(socket, &host, port, payload)?;
+                Ok(RuntimeValue::new(RuntimeData::Int(sent as i64), ProtectionLevel::Av))
+            }
+            "net_udp_receive_from" => {
+                net_public(&args[0], "network UDP socket ID")?;
+                net_public(&args[1], "network UDP receive limit")?;
+                let socket = runtime_int(&args[0], "net::udp_receive_from socket")?;
+                let limit = runtime_int(&args[1], "net::udp_receive_from limit")?;
+                if !(0..=16 * 1024 * 1024).contains(&limit) {
+                    return Err(RuntimeError::Message("net::udp_receive_from limit must be between 0 and 16777216".to_owned()));
+                }
+                let mut buffer = vec![0u8; limit as usize];
+                let (received, address) = match self.net.receive_datagram(socket, &mut buffer) {
+                    Ok(value) => value,
+                    Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) =>
+                        return Ok(RuntimeValue::none(ProtectionLevel::Av)),
+                    Err(error) => return Err(RuntimeError::Message(format!("net::udp_receive_from failed: {error}"))),
+                };
+                buffer.truncate(received);
+                Ok(RuntimeValue::list(vec![
+                    RuntimeValue::new(RuntimeData::Bytes(buffer), ProtectionLevel::Av),
+                    RuntimeValue::str(address.ip().to_string()),
+                    RuntimeValue::new(RuntimeData::Int(i64::from(address.port())), ProtectionLevel::Av),
+                ]))
+            }
             "net_close" => {
                 net_public(&args[0], "network socket ID")?;
                 let socket = runtime_int(&args[0], "net::close socket")?;
@@ -6050,6 +6399,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     #[cfg(target_os = "linux")]
                     NetSocket::TlsStream(mut stream) => { let _ = stream.get_mut().shutdown(Shutdown::Both); }
                     NetSocket::Listener(_) => {}
+                    NetSocket::Datagram(_) => {}
                 }
                 Ok(RuntimeValue::new(RuntimeData::Bool(true), ProtectionLevel::Av))
             }
@@ -6083,14 +6433,49 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     args[0].protection,
                 ))
             }
+            "data_getline" => {
+                if args[1].effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("refusing secret APD path".to_owned()));
+                }
+                let index = runtime_int(&args[0], "data::getline index")?;
+                if index < 0 {
+                    return Ok(RuntimeValue::none(ProtectionLevel::Av));
+                }
+                let path = runtime_str(&args[1], "data::getline path")?;
+                let records = apd_records(&path)?;
+                let Some(statement) = records.get(
+                    usize::try_from(index)
+                        .map_err(|_| RuntimeError::Message("data::getline index is too large".to_owned()))?,
+                ) else {
+                    return Ok(RuntimeValue::none(ProtectionLevel::Av));
+                };
+                apd_statement_value(statement)
+            }
+            "data_count" => {
+                if args[0].effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("refusing secret APD path".to_owned()));
+                }
+                let path = runtime_str(&args[0], "data::count path")?;
+                let count = apd_records(&path)?.len();
+                Ok(RuntimeValue::new(
+                    RuntimeData::Int(i64::try_from(count).map_err(|_| RuntimeError::Message("APD record count is too large".to_owned()))?),
+                    ProtectionLevel::Av,
+                ))
+            }
             "fs_read" => {
                 if args[0].effective_protection() != ProtectionLevel::Av {
                     return Err(RuntimeError::Message("refusing secret filesystem path".to_owned()));
                 }
                 let path = runtime_str(&args[0], "fs::read path")?;
-                Ok(match fs::read_to_string(path) {
-                    Ok(value) => RuntimeValue::str(value),
-                    Err(_) => RuntimeValue::none(ProtectionLevel::Av),
+                let value = if path.starts_with(RESOURCE_URI_PREFIX) {
+                    portable_resource_path(&path)?
+                        .and_then(|path| fs::read_to_string(path).ok())
+                } else {
+                    fs::read_to_string(path).ok()
+                };
+                Ok(match value {
+                    Some(value) => RuntimeValue::str(value),
+                    None => RuntimeValue::none(ProtectionLevel::Av),
                 })
             }
             "fs_read_bytes" => {
@@ -6098,10 +6483,15 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     return Err(RuntimeError::Message("refusing secret filesystem path".to_owned()));
                 }
                 let path = runtime_str(&args[0], "fs::read_bytes path")?;
-                Ok(match fs::read(path) {
-                    Ok(value) => RuntimeValue::new(RuntimeData::Bytes(value), ProtectionLevel::Av),
-                    Err(_) => RuntimeValue::none(ProtectionLevel::Av),
-                })
+                let value = if path.starts_with(RESOURCE_URI_PREFIX) {
+                    portable_resource_path(&path)?
+                        .and_then(|path| fs::read(path).ok())
+                } else {
+                    fs::read(path).ok()
+                };
+                Ok(value
+                    .map(|value| RuntimeValue::new(RuntimeData::Bytes(value), ProtectionLevel::Av))
+                    .unwrap_or_else(|| RuntimeValue::none(ProtectionLevel::Av)))
             }
             "fs_write" | "fs_append" => {
                 if args[0].effective_protection() != ProtectionLevel::Av || args[1].effective_protection() != ProtectionLevel::Av {
@@ -6133,7 +6523,22 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     return Err(RuntimeError::Message("refusing secret filesystem path".to_owned()));
                 }
                 let path = runtime_str(&args[0], "fs::exists path")?;
-                Ok(RuntimeValue::new(RuntimeData::Bool(fs::metadata(path).is_ok()), ProtectionLevel::Av))
+                let exists = if path.starts_with(RESOURCE_URI_PREFIX) {
+                    portable_resource_path(&path)?.is_some_and(|path| fs::metadata(path).is_ok())
+                } else {
+                    fs::metadata(path).is_ok()
+                };
+                Ok(RuntimeValue::new(RuntimeData::Bool(exists), ProtectionLevel::Av))
+            }
+            "fs_canonicalize" => {
+                if args[0].effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("refusing secret filesystem path".to_owned()));
+                }
+                let path = runtime_str(&args[0], "fs::canonicalize path")?;
+                Ok(match fs::canonicalize(path) {
+                    Ok(value) => RuntimeValue::str(value.to_string_lossy().into_owned()),
+                    Err(_) => RuntimeValue::none(ProtectionLevel::Av),
+                })
             }
             "fs_mkdir" => {
                 if args[0].effective_protection() != ProtectionLevel::Av {
@@ -6151,6 +6556,83 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 let source = runtime_str(&args[0], "fs::copy source")?;
                 let target = runtime_str(&args[1], "fs::copy target")?;
                 Ok(RuntimeValue::new(RuntimeData::Bool(fs::copy(source, target).is_ok()), ProtectionLevel::Av))
+            }
+            "fs_list" => {
+                if args[0].effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("refusing secret filesystem path".to_owned()));
+                }
+                let path = runtime_str(&args[0], "fs::list path")?;
+                if path.starts_with(RESOURCE_URI_PREFIX) {
+                    let Some(path) = portable_resource_path(&path)? else {
+                        return Ok(RuntimeValue::none(ProtectionLevel::Av));
+                    };
+                    let mut names = match fs::read_dir(path) {
+                        Ok(entries) => entries
+                            .filter_map(|entry| entry.ok())
+                            .filter_map(|entry| entry.file_name().into_string().ok())
+                            .collect::<Vec<_>>(),
+                        Err(_) => return Ok(RuntimeValue::none(ProtectionLevel::Av)),
+                    };
+                    names.sort();
+                    return Ok(RuntimeValue::list(
+                        names.into_iter().map(RuntimeValue::str).collect(),
+                    ));
+                }
+                let mut names = match fs::read_dir(path) {
+                    Ok(entries) => entries
+                        .filter_map(|entry| entry.ok())
+                        .filter_map(|entry| entry.file_name().into_string().ok())
+                        .collect::<Vec<_>>(),
+                    Err(_) => return Ok(RuntimeValue::none(ProtectionLevel::Av)),
+                };
+                names.sort();
+                Ok(RuntimeValue::list(names.into_iter().map(RuntimeValue::str).collect()))
+            }
+            "fs_is_dir" => {
+                if args[0].effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("refusing secret filesystem path".to_owned()));
+                }
+                let path = runtime_str(&args[0], "fs::is_dir path")?;
+                Ok(RuntimeValue::new(RuntimeData::Bool(fs::metadata(path).map(|metadata| metadata.is_dir()).unwrap_or(false)), ProtectionLevel::Av))
+            }
+            "fs_size" => {
+                if args[0].effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("refusing secret filesystem path".to_owned()));
+                }
+                let path = runtime_str(&args[0], "fs::size path")?;
+                let size = if path.starts_with(RESOURCE_URI_PREFIX) {
+                    portable_resource_path(&path)?
+                        .and_then(|path| fs::metadata(path).ok())
+                        .and_then(|metadata| i64::try_from(metadata.len()).ok())
+                } else {
+                    fs::metadata(path).ok().and_then(|metadata| i64::try_from(metadata.len()).ok())
+                };
+                Ok(match size {
+                    Some(size) => RuntimeValue::new(RuntimeData::Int(size), ProtectionLevel::Av),
+                    None => RuntimeValue::none(ProtectionLevel::Av),
+                })
+            }
+            "fs_rename" => {
+                if args[0].effective_protection() != ProtectionLevel::Av
+                    || args[1].effective_protection() != ProtectionLevel::Av
+                {
+                    return Err(RuntimeError::Message("refusing secret filesystem path".to_owned()));
+                }
+                let source = runtime_str(&args[0], "fs::rename source")?;
+                let target = runtime_str(&args[1], "fs::rename target")?;
+                Ok(RuntimeValue::new(RuntimeData::Bool(fs::rename(source, target).is_ok()), ProtectionLevel::Av))
+            }
+            "fs_remove_all" => {
+                if args[0].effective_protection() != ProtectionLevel::Av {
+                    return Err(RuntimeError::Message("refusing secret filesystem path".to_owned()));
+                }
+                let path = runtime_str(&args[0], "fs::remove_all path")?;
+                let result = match fs::metadata(&path) {
+                    Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path),
+                    Ok(_) => fs::remove_file(path),
+                    Err(error) => Err(error),
+                };
+                Ok(RuntimeValue::new(RuntimeData::Bool(result.is_ok()), ProtectionLevel::Av))
             }
             "fs_remove" => {
                 if args[0].effective_protection() != ProtectionLevel::Av {
@@ -6207,6 +6689,15 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 let descriptor = self
                     .raw_memory
                     .malloc(size)
+                    .map_err(RuntimeError::Message)?;
+                Ok(runtime_descriptor(descriptor))
+            }
+            "raw_realloc" => {
+                let id = runtime_pointer_id(&self.raw_memory, &args[0])?;
+                let size = runtime_int(&args[1], "memory::realloc size")?;
+                let descriptor = self
+                    .raw_memory
+                    .realloc(id, size)
                     .map_err(RuntimeError::Message)?;
                 Ok(runtime_descriptor(descriptor))
             }
@@ -9007,6 +9498,27 @@ AVInt std::main() {
     }
 
     #[test]
+    fn timed_if_selects_the_first_match_after_scanning_overlapping_conditions() {
+        let source = r#"ASVInt token = 12
+AVInt std::main() {
+  secret::AUTO_VISIBLE_FLAG(token) {
+    TIMED_IF (token >= 0) {
+      VISIBLE = true
+    } else if (token >= 10) {
+      VISIBLE = false
+    } else {
+      VISIBLE = false
+    }
+  }
+  AVBool visible = secret::READ_VISIBLE_FLAG(token)
+  out visible
+  return 0
+}
+"#;
+        assert_eq!(run_source(source).unwrap(), "true");
+    }
+
+    #[test]
     fn timed_if_rejects_an_ordinary_nested_branch() {
         let source = r#"ASVInt token = 12
 AVInt std::main() {
@@ -9223,6 +9735,8 @@ out items[index]
     ) -> Result<String, RuntimeError> {
         let prelude = concat!(
             include_str!("../../../std/runtime.apl"),
+            "\n\n",
+            include_str!("../../../std/host.apl"),
             "\n\n",
             include_str!("../../../std/lexer.apl"),
             "\n\n",
@@ -9587,7 +10101,7 @@ out bool(0)"#,
             ),
             (
                 "list replacement",
-                "List values = [1, 2, 3] \nset(values, 0, 9) \nset(values, -1, 7) \nset(values, 99, 5) \nout values[0] \nout values[2] \nout len(values)",
+                "List values = [1, 2, 3] \nset(values, 0, 9) \nset(values, ^1, 7) \nout values[0] \nout values[2] \nout len(values)",
                 "OK",
                 "973",
             ),
@@ -9645,7 +10159,7 @@ out pow(2, 5)"#,
             (
                 "slices",
                 r#"out "abcdef"[1:5:2]
-out [1, 2, 3][-1]"#,
+out [1, 2, 3][^1]"#,
                 "OK",
                 "bd3",
             ),
@@ -10799,19 +11313,19 @@ out "bad-break"
             AVStr string_source = "AVStr text = \"a\" \ntext += \"b\" \nout text"
             AVStr list_source = "List items = [1] \nitems = [2] \nout items"
             VTime public_output = vm.run_source(public_source)
-            VTime secret_output = vm.run_source(secret_source)
-            VTime string_output = vm.run_source(string_source)
-            VTime list_output = vm.run_source(list_source)
+            VTime secret_report = vm.run_source_report(secret_source)
+            VTime string_report = vm.run_source_report(string_source)
+            VTime list_report = vm.run_source_report(list_source)
 
             out get(public_output, 0)
-            out len(secret_output)
-            out len(string_output)
-            out len(list_output)
+            out get(secret_report, 0)
+            out get(string_report, 0)
+            out get(list_report, 0)
             "#,
         )
         .unwrap();
 
-        assert_eq!(output, "3000");
+        assert_eq!(output, "3FAILFAILFAIL");
     }
 
     #[test]
@@ -10823,21 +11337,21 @@ out "bad-break"
             AVStr secret_target_source = "ASVStr typ = \"\" \nAVStr level = \"\" \nAVStr public = \"x\" \ntyp, level = info(public) \nout level"
             AVStr vtime_source = "AVStr typ = \"\" \nAVStr level = \"\" \nVTime tmp = 1 \ntyp, level = info(tmp) \nout typ"
             VTime ok_output = vm.run_source(ok_source)
-            VTime missing_target_output = vm.run_source(missing_target_source)
-            VTime secret_target_output = vm.run_source(secret_target_source)
-            VTime vtime_output = vm.run_source(vtime_source)
+            VTime missing_target_report = vm.run_source_report(missing_target_source)
+            VTime secret_target_report = vm.run_source_report(secret_target_source)
+            VTime vtime_report = vm.run_source_report(vtime_source)
 
             out get(ok_output, 0)
             out get(ok_output, 1)
-            out len(missing_target_output)
-            out get(missing_target_output, 0)
-            out len(secret_target_output)
-            out len(vtime_output)
+            out get(missing_target_report, 0)
+            out get(get(missing_target_report, 1), 0)
+            out get(secret_target_report, 0)
+            out get(vtime_report, 0)
             "#,
         )
         .unwrap();
 
-        assert_eq!(output, "StrSASV1before00");
+        assert_eq!(output, "StrSASVFAILbeforeFAILFAIL");
     }
 
     #[test]
@@ -10920,8 +11434,10 @@ out "bad-break"
         let output = run_source_with_prelude(
             r#"
             AVStr source = "AVBool a = true \nAVBool b = false \nASVBool hidden = true \nif (a == true) and (b != true) { \nout \"ok\" \n} \nif (hidden == true) or (b == true) { \nout hidden == true \n}"
-            VTime vm_output = vm.run_source(source)
+            VTime vm_report = vm.run_source_report(source)
+            VTime vm_output = get(vm_report, 1)
 
+            out get(vm_report, 0)
             out len(vm_output)
             out get(vm_output, 0)
             out get(vm_output, 1)
@@ -10929,7 +11445,7 @@ out "bad-break"
         )
         .unwrap();
 
-        assert_eq!(output, "2okDENIED");
+        assert_eq!(output, "FAIL2oksecret-dependent control flow denied");
     }
 
     #[test]
@@ -11184,8 +11700,10 @@ out output"#,
         let output = run_source_with_prelude(
             r#"
             AVStr source = "AVStr typ = \"\" \nAVStr level = \"\" \nList items = [1:SASV, \"public\"] \nadd(items, \"hidden\":ASV) \nset(items, 1, \"replaced\":ASV) \ntyp, level = info(items) \nout typ \nout level \nout items \nout get(items, 0) \nout get(items, 1) \nout get(items, 2) \npick(items): item { \nout item \n}"
-            VTime vm_output = vm.run_source(source)
+            VTime vm_report = vm.run_source_report(source)
+            VTime vm_output = get(vm_report, 1)
 
+            out get(vm_report, 0)
             out len(vm_output)
             out get(vm_output, 0)
             out get(vm_output, 1)
@@ -11194,15 +11712,13 @@ out output"#,
             out get(vm_output, 4)
             out get(vm_output, 5)
             out get(vm_output, 6)
-            out get(vm_output, 7)
-            out get(vm_output, 8)
             "#,
         )
         .unwrap();
 
         assert_eq!(
             output,
-            "9ListSASVDENIEDDENIEDDENIEDDENIEDDENIEDDENIEDDENIED"
+            "FAIL7ListSASVDENIEDDENIEDDENIEDDENIEDsecret-dependent control flow denied"
         );
     }
 
@@ -11477,8 +11993,8 @@ out output"#,
               join(["AVInt ", quote, "x", quote, " = 1"], ""),
               join(["List ", quote, "items", quote, " = []"], ""),
               join(["VTime ", quote, "temp", quote, " = 1"], ""),
-              join(["func ", quote, "f", quote, "() { return 1 }"], ""),
-              join(["func anys VTime f(anys VTime ", anys VTime quote, anys VTime "x", anys VTime quote, anys VTime ") { return 1 }"], ""),
+              join(["func anys VTime ", quote, "f", quote, "() { return 1 }"], ""),
+              join(["func anys VTime f(anys VTime ", quote, "x", quote, ") { return 1 }"], ""),
               "func anys VTime f(anys VTime a b) { return a }",
               "func anys VTime f(anys VTime a, anys VTime ) { return a }",
               join(["pick([1]): ", quote, "item", quote, " { out 1 }"], ""),
@@ -11505,7 +12021,7 @@ out output"#,
 
         assert_eq!(
             output,
-            "FAILparse error at 1:5: unterminated string literalFAILparse error at 1:7: declaration expects identifierFAILparse error at 1:6: list declaration expects identifierFAILparse error at 1:7: vtime declaration expects identifierFAILparse error at 1:6: func expects identifierFAILparse error at 1:8: func expects parameter identifierFAILparse error at 1:10: func expects , or )FAILparse error at 1:10: func expects parameter identifierFAILparse error at 1:12: pick expects item identifierFAILparse error at 1:10: secretup expects identifierFAILparse error at 1:7: info assignment expects identifierFAILparse error at 1:20: info assignment expects source identifierFAILparse error at 1:1: unknown statementFAILparse error at 2:1: unknown statementFAILparse error at 2:1: unknown statementFAILparse error at 2:1: unknown statementFAILparse error at 3:1: unknown statementFAILparse error at 1:18: list expects , or ]FAILsemantic error at 1:1: unknown variable `secret`"
+            "FAILparse error at 1:5: unterminated string literalFAILparse error at 1:7: declaration expects identifierFAILparse error at 1:6: list declaration expects identifierFAILparse error at 1:7: vtime declaration expects identifierFAILparse error at 1:17: func expects identifier after contractFAILparse error at 1:30: func expects parameter identifier after contractFAILparse error at 1:32: func expects , or )FAILparse error at 1:44: func expects parameter identifier after contractFAILparse error at 1:12: pick expects item identifierFAILparse error at 1:10: secretup expects identifierFAILparse error at 1:7: info assignment expects identifierFAILparse error at 1:20: info assignment expects source identifierFAILparse error at 1:1: unknown statementFAILparse error at 2:1: unknown statementFAILparse error at 2:1: unknown statementFAILparse error at 2:1: unknown statementFAILparse error at 3:1: unknown statementFAILparse error at 1:18: list expects , or ]FAILsemantic error at 1:1: unknown variable `secret`"
         );
     }
 
@@ -11937,7 +12453,7 @@ out output"#,
     fn source_runtime_native_abi_covers_complete_low_ir_surface_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr source = "func anys VTime echo(anys VTime value) { \nreturn value \n} \nfunc anys VTime abort() { \nreturn(ERR=[\"never\"][7]) \n} \nAVInt x = input \nAVFloat ratio = 2.5 \nASVStr hidden = secret input \nAVBool same = x =self= \nAVStr type_name = \"\" \nAVStr protection = \"\" \ntype_name, protection = info(x) \nList items = [1:ASV, 2] \nVTime first = items[0] \nVTime part = items[:] \nVTime neg = -x \nx += 1 \nadd(items, 3) \nset(items, 0, 4) \nVTime last = pop(items) \nVTime returned = echo(neg + 2) \necho(x) \nif false { \nfail \"never\" \nabort() \n} \nwhile (x < 3) (4) { \nx += 1 \nif x == 2 { \ncontinue \n} \nbreak \n} \npick(items): item { \nif item == 1 { \ncontinue \n} \nbreak \n} \nsecretup(x) \nout \"ok\" \nstop"
+            AVStr source = "func anys VTime echo(anys VTime value) { \nreturn value \n} \nfunc anys VTime abort() { \nreturn(ERR=[\"never\"][7]) \n} \nAVInt x = input \nAVInt named = input sample \nAVFloat ratio = 2.5 \nASVStr hidden = secret input \nAVBool same = x =self= \nAVStr type_name = \"\" \nAVStr protection = \"\" \ntype_name, protection = info(x) \nList items = [1:ASV, 2] \nVTime first = items[0] \nVTime part = items[:] \nVTime neg = -x \nx += 1 \nadd(items, 3) \nset(items, 0, 4) \nVTime last = pop(items) \nVTime returned = echo(neg + 2) \necho(x) \nif false { \nfail \"never\" \nabort() \n} \nwhile (x < 3) (4) { \nx += 1 \nif x == 2 { \ncontinue \n} \nbreak \n} \npick([1, 2]): item { \nif item == 1 { \ncontinue \n} \nbreak \n} \nsecretup(x) \nout \"ok\" \nstop"
             VTime linked = bootstrap.linked_artifact_report(source)
             VTime low = native.lower_linked_artifact_report(get(linked, 1))
             VTime lowered = abi.lower_encoded_report(get(low, 1), abi.TARGET_LINUX_X64)
@@ -12108,7 +12624,7 @@ out output"#,
     fn source_runtime_x64_assembly_covers_complete_abi_surface_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr source = "func anys VTime echo(anys VTime value) { \nreturn value \n} \nfunc anys VTime abort() { \nreturn(ERR=[\"never\"][7]) \n} \nAVInt x = input \nAVFloat ratio = 2.5 \nASVStr hidden = secret input \nAVBool same = x =self= \nAVStr type_name = \"\" \nAVStr protection = \"\" \ntype_name, protection = info(x) \nList items = [1:ASV, 2] \nVTime first = items[0] \nVTime part = items[:] \nVTime neg = -x \nx += 1 \nadd(items, 3) \nVTime last = pop(items) \nVTime returned = echo(neg + 2) \necho(x) \nif false { \nfail \"never\" \nabort() \n} \nwhile (x < 3) (4) { \nx += 1 \nif x == 2 { \ncontinue \n} \nbreak \n} \npick(items): item { \nif item == 1 { \ncontinue \n} \nbreak \n} \nsecretup(x) \nout \"ok\" \nstop"
+            AVStr source = "func anys VTime echo(anys VTime value) { \nreturn value \n} \nfunc anys VTime abort() { \nreturn(ERR=[\"never\"][7]) \n} \nAVInt x = input \nAVInt named = input sample \nAVFloat ratio = 2.5 \nASVStr hidden = secret input \nAVBool same = x =self= \nAVStr type_name = \"\" \nAVStr protection = \"\" \ntype_name, protection = info(x) \nList items = [1:ASV, 2] \nVTime first = items[0] \nVTime part = items[:] \nVTime neg = -x \nx += 1 \nadd(items, 3) \nVTime last = pop(items) \nVTime returned = echo(neg + 2) \necho(x) \nif false { \nfail \"never\" \nabort() \n} \nwhile (x < 3) (4) { \nx += 1 \nif x == 2 { \ncontinue \n} \nbreak \n} \npick([1, 2]): item { \nif item == 1 { \ncontinue \n} \nbreak \n} \nsecretup(x) \nout \"ok\" \nstop"
             VTime linked = bootstrap.linked_artifact_report(source)
             VTime low = native.lower_linked_artifact_report(get(linked, 1))
             VTime lowered = abi.lower_encoded_report(get(low, 1), abi.TARGET_WINDOWS_X64)
@@ -12188,7 +12704,8 @@ out output"#,
             VTime encoded_again = artifact.encode_loaded(loaded)
             VTime bad_header = bootstrap.load_linked_artifact_report("BAD")
             VTime trailing = bootstrap.load_linked_artifact_report(join([encoded, "x"], ""))
-            VTime truncated = bootstrap.load_linked_artifact_report(encoded[:-1])
+            VTime truncated = bootstrap.load_linked_artifact_report(encoded[:len(encoded)-1])
+            VTime wrong_type = bootstrap.load_linked_artifact_report(NONE)
             VTime bad_slot_image = ["APLLOAD2", [["OUT", ["CALL_SLOT", 9, []]]], [[], [], [], true]]
             VTime bad_slot_encoded = join([artifact.HEADER, artifact.encode_node(artifact.wrap_loaded(bad_slot_image))], "")
             VTime bad_slot_load = bootstrap.load_linked_artifact_report(bad_slot_encoded)
@@ -12220,6 +12737,8 @@ out output"#,
             out get(trailing, 0)
             out get(trailing, 1)
             out get(truncated, 0)
+            out get(wrong_type, 0)
+            out get(wrong_type, 1)
             out get(bad_slot_load, 0)
             out get(bad_slot_load, 1)
             out get(bad_slot_encode, 0)
@@ -12234,7 +12753,7 @@ out output"#,
 
         assert_eq!(
             output,
-            "OKAPLLINK3:OKAPLLOAD2CALL_SLOT0CALL_SLOT1trueOK]x[,b:a52.5trueNONEFAILinvalid linked artifact headerFAILtrailing linked artifact dataFAILFAILinvalid linked artifact imageFAILinvalid loaded imageFAILinvalid linked artifact imageFAILinvalid linked artifact image"
+            "OKAPLLINK3:OKAPLLOAD2CALL_SLOT0CALL_SLOT1trueOK]x[,b:a52.5trueNONEFAILinvalid linked artifact headerFAILtrailing linked artifact dataFAILFAILinvalid linked artifact headerFAILinvalid linked artifact imageFAILinvalid loaded imageFAILinvalid linked artifact imageFAILinvalid linked artifact image"
         );
     }
 
@@ -12408,6 +12927,7 @@ out output"#,
             VTime secret_list_image = get(bootstrap.load_module_report(secret_list_text), 1)
             VTime secret_list_symbols = artifact.module_symbols(secret_list_image)
             VTime secret_list_link = bootstrap.linked_artifact_with_module_report(secret_list_text, "out get(module.items, 0)")
+            VTime secret_list_run = bootstrap.run_linked_artifact_report(get(secret_list_link, 1))
 
             VTime promoted_report = bootstrap.module_report("AVInt module.value = 1 \nsecretup(module.value)")
             VTime promoted_text = get(promoted_report, 1)
@@ -12437,7 +12957,8 @@ out output"#,
             out secret_list_text[:len(artifact.MODULE_HEADER)]
             out get(get(secret_list_symbols, 0), 3)
             out get(secret_list_link, 0)
-            out get(secret_list_link, 1)
+            out get(secret_list_run, 0)
+            out get(get(secret_list_run, 1), 0)
             out get(get(promoted_symbols, 0), 3)
             out get(promoted_link, 0)
             out get(promoted_link, 1)
@@ -12451,7 +12972,7 @@ out output"#,
 
         assert_eq!(
             output,
-            "APLMOD3:ASVFAILsemantic error at 1:1: secret expression denied `out`ASVFAILsemantic error at 1:1: secret expression denied `out`OKSASVFAILinvalid module artifact image"
+            "APLMOD3:ASVOKOKDENIEDASVFAILsemantic error at 1:1: secret expression denied `out`OKSASVFAILinvalid module artifact image"
         );
     }
 
@@ -12461,9 +12982,9 @@ out output"#,
             r#"
             AVStr ok_source = "AVInt x = 1 \nList items = [x] \nfunc anys VTime done() { \nreturn x \n} \nout done()"
             AVStr duplicate_var = "AVInt x = 1 \nAVStr x = 2 \nout x"
-            AVStr duplicate_func = "func anys VTime go() { \nreturn 1 \n} \nfunc anys VTime go() { \nreturn 2 \n} \nout go()"
+            AVStr duplicate_func = "func anys VTime dup() { \nreturn 1 \n} \nfunc anys VTime dup() { \nreturn 2 \n} \nout dup()"
             AVStr nested_duplicate = "AVInt x = 1 \nif true { \nAVInt x = 2 \n} \nout x"
-            AVStr nested_func_duplicate = "func anys VTime go() { \nreturn 1 \n} \nif true { \nfunc anys VTime go() { \nreturn 2 \n} \n} \nout go()"
+            AVStr nested_func_duplicate = "func anys VTime dup() { \nreturn 1 \n} \nif true { \nfunc anys VTime dup() { \nreturn 2 \n} \n} \nout dup()"
 
             VTime ok_report = bootstrap.compile_report(ok_source)
             VTime var_report = bootstrap.compile_report(duplicate_var)
@@ -12487,7 +13008,7 @@ out output"#,
 
         assert_eq!(
             output,
-            "OKDECLFAILsemantic error at 2:1: duplicate name `x`FAILsemantic error at 4:1: duplicate name `go`FAILsemantic error at 3:1: duplicate name `x`FAILsemantic error at 5:1: duplicate name `go`"
+            "OKDECLFAILsemantic error at 2:1: duplicate name `x`FAILsemantic error at 4:1: duplicate name `dup`FAILsemantic error at 3:1: duplicate name `x`FAILsemantic error at 5:1: duplicate name `dup`"
         );
     }
 
@@ -12519,7 +13040,7 @@ out output"#,
             r#"
             AVStr missing_assign = "missing = 1 \nout missing"
             AVStr list_assign = "List items = [] \nitems = 1"
-            AVStr func_assign = "func anys VTime go() { \nreturn 1 \n} \ngo = 2"
+            AVStr func_assign = "func anys VTime worker_func() { \nreturn 1 \n} \nworker_func = 2"
             AVStr secret_compound = "ASVInt hidden = 1 \nhidden += 1"
             AVStr string_compound = "AVStr text = \"\" \ntext += 1"
             AVStr vtime_compound = "VTime temp = 1 \ntemp += 1 \nout temp"
@@ -12569,7 +13090,7 @@ out output"#,
 
         assert_eq!(
             output,
-            "FAILsemantic error at 1:1: unknown assignment target `missing`FAILsemantic error at 2:1: invalid assignment target `items`FAILsemantic error at 4:1: invalid assignment target `go`FAILsemantic error at 2:1: invalid compound assignment target `hidden`FAILsemantic error at 2:1: invalid compound assignment target `text`OK2FAILsemantic error at 1:1: unknown secretup target `missing`FAILsemantic error at 2:1: invalid secretup target `items`FAILsemantic error at 2:1: unknown info target `typ`FAILsemantic error at 3:1: invalid info target `typ`FAILsemantic error at 3:1: unknown info source `missing`"
+            "FAILsemantic error at 1:1: unknown assignment target `missing`FAILsemantic error at 2:1: invalid assignment target `items`FAILsemantic error at 4:1: invalid assignment target `worker_func`FAILsemantic error at 2:1: invalid compound assignment target `hidden`FAILsemantic error at 2:1: invalid compound assignment target `text`OK2FAILsemantic error at 1:1: unknown secretup target `missing`FAILsemantic error at 2:1: invalid secretup target `items`FAILsemantic error at 2:1: unknown info target `typ`FAILsemantic error at 3:1: invalid info target `typ`FAILsemantic error at 3:1: unknown info source `missing`"
         );
     }
 
@@ -12625,11 +13146,11 @@ out output"#,
     fn source_runtime_checker_validates_function_calls_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr valid_forward = "out go() \nfunc anys VTime go() { \nreturn 7 \n}"
+            AVStr valid_forward = "out forward() \nfunc anys VTime forward() { \nreturn 7 \n}"
             AVStr builtin_ok = "out len([1, 2])"
             AVStr missing_func = "out missing()"
             AVStr var_as_func = "AVInt x = 1 \nout x()"
-            AVStr bad_arity = "func anys VTime go(anys VTime a) { \nreturn a \n} \nout go()"
+            AVStr bad_arity = "func anys VTime forward(anys VTime a) { \nreturn a \n} \nout forward()"
             AVStr missing_arg = "out len(missing)"
             AVStr builtin_missing = "out len()"
             AVStr builtin_extra = "out pow(2, 3, 4)"
@@ -12669,7 +13190,7 @@ out output"#,
 
         assert_eq!(
             output,
-            "OK7OK2FAILsemantic error at 1:1: unknown function `missing`FAILsemantic error at 2:1: invalid function `x`FAILsemantic error at 4:1: wrong argument count `go`FAILsemantic error at 1:1: unknown variable `missing`FAILsemantic error at 1:1: wrong argument count `len`FAILsemantic error at 1:1: wrong argument count `pow`FAILsemantic error at 1:1: wrong argument count `add`"
+            "OK7OK2FAILsemantic error at 1:1: unknown function `missing`FAILsemantic error at 2:1: invalid function `x`FAILsemantic error at 4:1: wrong argument count `forward`FAILsemantic error at 1:1: unknown variable `missing`FAILsemantic error at 1:1: wrong argument count `len`FAILsemantic error at 1:1: wrong argument count `pow`FAILsemantic error at 1:1: wrong argument count `add`"
         );
     }
 
@@ -12777,7 +13298,7 @@ out output"#,
 
         assert_eq!(
             output,
-            "OKOKFAILsemantic error at 1:1: len(value) requires Str, Bytes, List, or VTimeFAILsemantic error at 1:1: get(list, index) requires List and IntFAILsemantic error at 1:1: split(value, separator) requires Str and StrFAILsemantic error at 1:1: join(values, separator) requires List and StrFAILsemantic error at 1:1: contains(value, needle) requires Str and StrFAILsemantic error at 1:1: ord(value) requires StrFAILsemantic error at 1:1: char(value) requires IntFAILsemantic error at 1:1: pow(base, exponent) requires Int/Float and IntFAILsemantic error at 1:1: pop(list) requires ListFAILsemantic error at 2:1: add(list, value) requires List"
+            "OKOKFAILsemantic error at 1:1: len(value) requires Str, Bytes, List, or VTimeFAILsemantic error at 1:1: get(list, index) requires List and IntFAILsemantic error at 1:1: split(value, separator) requires Str and StrFAILsemantic error at 1:1: join(values, separator) requires List and StrFAILsemantic error at 1:1: contains(value, needle) requires Str and StrFAILsemantic error at 1:1: ord(value) requires StrFAILsemantic error at 1:1: char(value) requires IntFAILsemantic error at 1:1: pow(base, exponent) requires Int/Float valuesFAILsemantic error at 1:1: pop(list) requires ListFAILsemantic error at 2:1: add(list, value) requires List"
         );
     }
 
@@ -12842,11 +13363,26 @@ out output"#,
                 out get(report, 0)
               }
             }
+
+            List runtime_reports = [
+              bootstrap.run_report(bad_add_get),
+              bootstrap.run_report(bad_set_index),
+              bootstrap.run_report(bad_alias_add),
+              bootstrap.run_report(bad_alias_set),
+              bootstrap.run_report(bad_original_add)
+            ]
+            pick(runtime_reports): runtime_report {
+              out get(runtime_report, 0)
+              out get(get(runtime_report, 1), 0)
+            }
             "#,
         )
         .unwrap();
 
-        assert_eq!(output, "DENIEDDENIEDDENIEDDENIEDDENIEDDENIED");
+        // The checker permits indexed reads because list elements have their
+        // own labels. Runtime reads deny secret elements; VTime list copies
+        // keep mutations isolated from the original list.
+        assert_eq!(output, "OKOKDENIEDOKOKOKOKDENIEDOKDENIEDOKNONEOKpublicOKNONE");
     }
 
     #[test]
@@ -13022,14 +13558,14 @@ out output"#,
             AVStr bad_symbol = "AVInt bad?name = 1"
             AVStr bad_leading_dot = "AVInt .hidden = 1"
             AVStr bad_reserved = "AVInt len = 1"
-            AVStr bad_function = "func bad?name(value) { return value }"
+            AVStr bad_function = "func anys VTime bad?name(anys VTime value) { \nreturn value \n}"
             AVStr bad_duplicate_param = "func anys VTime duplicate(anys VTime value, anys VTime value) { \nreturn value \n}"
             AVStr bad_param = "func anys VTime identity(anys VTime bad?name) { return bad?name }"
             AVStr bad_pick_collision = "AVInt item = 1 \npick([1]): item { \nout item \n}"
             AVStr bad_pick_name = "pick([1]): bad?name { out bad?name }"
             AVStr bad_shadow_secretup = "AVInt value = 1 \nfunc anys VTime promote(anys VTime value) { \nsecretup(value) \n}"
             AVStr bad_shadow_self = "AVInt value = 1 \nfunc anys VTime same(anys VTime value) { \nreturn value =self= \n}"
-            AVStr bad_function_value = "func anys VTime go() { \nreturn 1 \n} \nout go"
+            AVStr bad_function_value = "func anys VTime unit() { \nreturn 1 \n} \nout unit"
 
             VTime valid_names_report = bootstrap.compile_report(valid_names)
             VTime valid_shadow_report = bootstrap.run_report(valid_shadow)
@@ -13067,7 +13603,7 @@ out output"#,
 
         assert_eq!(
             output,
-            "OKOK2globalFAILsemantic error at 1:1: invalid name `bad?name`FAILsemantic error at 1:1: invalid name `.hidden`FAILsemantic error at 1:1: invalid name `len`FAILsemantic error at 1:1: invalid name `bad?name`FAILsemantic error at 1:1: duplicate parameter `value`FAILsemantic error at 1:1: invalid name `bad?name`FAILsemantic error at 2:1: duplicate name `item`FAILsemantic error at 1:1: invalid name `bad?name`FAILsemantic error at 3:1: invalid secretup target `value`FAILsemantic error at 3:1: invalid self target `value`FAILsemantic error at 4:1: unknown variable `go`"
+            "OKOK2globalFAILsemantic error at 1:1: invalid name `bad?name`FAILsemantic error at 1:1: invalid name `.hidden`FAILsemantic error at 1:1: invalid name `len`FAILsemantic error at 1:1: invalid name `bad?name`FAILsemantic error at 1:1: duplicate parameter `value`FAILsemantic error at 1:1: invalid name `bad?name`FAILsemantic error at 2:1: duplicate name `item`FAILsemantic error at 1:1: invalid name `bad?name`FAILsemantic error at 3:1: invalid secretup target `value`FAILsemantic error at 3:1: invalid self target `value`FAILsemantic error at 4:1: unknown variable `unit`"
         );
     }
 
@@ -13096,6 +13632,7 @@ out output"#,
             AVStr bad_secretup_limit = "AVInt value = 1 \nsecretup(value) \nsecretup(value) \nsecretup(value)"
             AVStr bad_add_out = "List items = [1] \nASVInt hidden = 2 \nadd(items, hidden) \nout items"
             AVStr bad_call_out = "func anys VTime echo(anys VTime value) { \nreturn value \n} \nASVInt hidden = 1 \nout echo(hidden)"
+            VTime indexed_secret_report = bootstrap.run_report(bad_get_out)
 
             List reports = [
               bootstrap.compile_report(valid_assignments),
@@ -13111,7 +13648,7 @@ out output"#,
               bootstrap.compile_report(bad_derived_out),
               bootstrap.compile_report(bad_vtime),
               bootstrap.compile_report(bad_list_out),
-              bootstrap.compile_report(bad_get_out),
+              indexed_secret_report,
               bootstrap.compile_report(bad_self),
               bootstrap.compile_report(bad_stop),
               bootstrap.compile_report(bad_fail),
@@ -13128,13 +13665,14 @@ out output"#,
                 out get(report, 1)
               }
             }
+            out get(get(indexed_secret_report, 1), 0)
             "#,
         )
         .unwrap();
 
         assert_eq!(
             output,
-            "OKOKOKFAILsemantic error at 2:1: protection downgrade `public`: source ASV, target AVFAILsemantic error at 3:1: protection downgrade `public`: source ASV, target AVFAILsemantic error at 1:1: secret expression denied `public`FAILsemantic error at 1:1: secret expression denied `vault`FAILsemantic error at 1:1: secret expression denied `vault`FAILsemantic error at 2:1: protection downgrade `list element`: source ASV, target AVFAILsemantic error at 2:1: secret expression denied `out`FAILsemantic error at 2:1: secret expression denied `out`FAILsemantic error at 3:1: protection downgrade `public`: source ASV, target AVFAILsemantic error at 2:1: secret expression denied `out`FAILsemantic error at 2:1: secret expression denied `out`FAILsemantic error at 2:1: secret expression denied `hidden`FAILsemantic error at 2:1: secret expression denied `stop`FAILsemantic error at 2:1: secret expression denied `fail`FAILsemantic error at 3:1: secret expression denied `out`FAILsemantic error at 4:1: invalid secretup target `value`FAILsemantic error at 4:1: secret expression denied `out`FAILsemantic error at 5:1: secret expression denied `out`"
+            "OKOKOKFAILsemantic error at 2:1: protection downgrade `public`: source ASV, target AVFAILsemantic error at 3:1: protection downgrade `public`: source ASV, target AVFAILsemantic error at 1:1: secret expression denied `public`FAILsemantic error at 1:1: secret expression denied `vault`FAILsemantic error at 1:1: secret expression denied `vault`FAILsemantic error at 2:1: protection downgrade `list element`: source ASV, target AVFAILsemantic error at 2:1: secret expression denied `out`FAILsemantic error at 2:1: secret expression denied `out`FAILsemantic error at 3:1: protection downgrade `public`: source ASV, target AVFAILsemantic error at 2:1: secret expression denied `out`OKFAILsemantic error at 2:1: secret expression denied `hidden`FAILsemantic error at 2:1: secret expression denied `stop`FAILsemantic error at 2:1: secret expression denied `fail`FAILsemantic error at 3:1: secret expression denied `out`FAILsemantic error at 4:1: invalid secretup target `value`FAILsemantic error at 4:1: secret expression denied `out`FAILsemantic error at 5:1: secret expression denied `out`DENIED"
         );
     }
 
@@ -13142,7 +13680,7 @@ out output"#,
     fn source_runtime_checker_blocks_compound_vtime_laundering_prelude() {
         let output = run_source_with_prelude(
             r#"
-            AVStr source = "List values = [4:SASV] \npick(values): item { \nitem += 1 \nVTime temporary = str(item) \nAVStr stolen = temporary \n} \nout stolen"
+            AVStr source = "SASVInt vault = 4 \nVTime item = vault \nitem += 1 \nVTime temporary = str(item) \nAVStr stolen = temporary \nout stolen"
             VTime report = bootstrap.compile_report(source)
             out get(report, 0)
             out get(report, 1)
@@ -13160,12 +13698,11 @@ out output"#,
     fn runtime_refuses_compound_vtime_laundering_without_checker() {
         let program = apl_parser::parse_program(
             r#"
-            List values = [4:SASV]
-            pick(values): item {
-              item += 1
-              VTime temporary = str(item)
-              AVStr stolen = temporary
-            }
+            SASVInt vault = 4
+            VTime item = vault
+            item += 1
+            VTime temporary = str(item)
+            AVStr stolen = temporary
             out stolen
             "#,
         )

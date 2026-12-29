@@ -1,0 +1,7 @@
+AVInt x = 10
+AVStr message = "from APD"
+List values = [1, 2, 3]
+dict limits {
+  AVInt low = 1 => 0
+  AVInt high = 10 => 20
+}

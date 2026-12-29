@@ -25,6 +25,12 @@ never reused. If an address is reused by several historical records, passing
 that bare address is deliberately ambiguous; the descriptor or ID remains
 unambiguous.
 
+`memory::realloc(pointer, size)` resizes a live allocation created by
+`memory::malloc` while preserving its stable ID. Bytes in the overlap of the
+old and new ranges are preserved; bytes added by growth are zeroed. The
+returned descriptor is the current descriptor for the same ID. Borrowed
+`memory::load` records and runtime-owned records cannot be resized.
+
 `memory::where(source, selector)` accepts a descriptor, ID, or exact registered
 address. Selector 0 returns the address, 1 the stable ID, 2 the source variable
 name (or `NONE` for a non-variable expression), and 3 the source value. The

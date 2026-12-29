@@ -1,7 +1,8 @@
-# Typed DLL-import lowering.
+# Typed shared-library import lowering.
 #
-# `include >> "name.dll"` declares a dynamic-library capability.  A matching
-# `DLLfunc` declaration is lowered to the existing Windows host boundary; it
+# `include >> "name.dll"` or `include >> "libname.so"` declares a
+# dynamic-library capability.  A matching
+# `DLLfunc` declaration is lowered to the tracked host foreign boundary; it
 # never creates an unrestricted indirect call from APL source.
 
 AVInt dlllower.next_id = 0
@@ -31,10 +32,10 @@ func anys VTime dlllower.unique(anys VTime prefix) {
 
 func anys VTime dlllower.library_namespace(anys VTime library) {
   VTime parts = split(library, ".")
-  if len(parts) != 2 {
+  if len(parts) < 2 {
     return NONE
   }
-  if get(parts, 1) != "dll" {
+  if (get(parts, 1) != "dll") and (get(parts, 1) != "so") {
     return NONE
   }
   if len(get(parts, 0)) == 0 {
@@ -172,7 +173,7 @@ func anys VTime dlllower.lower_function(anys VTime node, anys VTime libraries) {
   VTime symbol_name = get(parts, 1)
   VTime library = dlllower.find_library(libraries, namespace_name)
   if library == NONE {
-    return dlllower.fail(join(["DLLfunc namespace `", namespace_name, "` has no matching include >> \\\"", namespace_name, ".dll\\\""], ""), node)
+    return dlllower.fail(join(["DLLfunc namespace `", namespace_name, "` has no matching shared-library include"], ""), node)
   }
 
   VTime return_contract = get(node, 3)
@@ -217,7 +218,7 @@ func anys VTime dlllower.lower(anys VTime statements) {
     if parser.node_kind(statement) == parser.NODE_DLL_INCLUDE {
       VTime library = get(statement, 1)
       if dlllower.library_name_is_valid(library) != true {
-        return dlllower.fail("DLL include must be a simple filename such as \"kernel32.dll\"", statement)
+        return dlllower.fail("dynamic-library include must be a simple filename such as \"libc.so.6\" or \"kernel32.dll\"", statement)
       }
       if dlllower.includes(libraries, library) {
         return dlllower.fail(join(["duplicate DLL include `", library, "`"], ""), statement)

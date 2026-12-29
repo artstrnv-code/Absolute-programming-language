@@ -59,41 +59,56 @@ fn main() {
             } else {
                 Vec::new()
             };
+            let bound_input_arguments = if command == "run" {
+                apl_compiler::normalize_input_arguments_with_apl(&input_arguments)
+                    .unwrap_or_else(|error| exit_compile_error(&command, error))
+            } else {
+                apl_runtime::NumberedInputArguments::default()
+            };
 
             let source = fs::read_to_string(&path).unwrap_or_else(|error| {
                 eprintln!("failed to read `{path}`: {error}");
                 process::exit(1);
             });
 
+            // Portable `apl run` keeps the same logical resource names as a
+            // native bundle.  The runtime reads this project root only for
+            // `resource://...` URIs; ordinary filesystem paths are unchanged.
+            if command == "run" {
+                if let Some(root) = apl_compiler::project_root_for_source(Path::new(&path)) {
+                    env::set_var("APL_RESOURCE_ROOT", root);
+                }
+            }
+
             if let Ok(program) = apl_parser::parse_program(&source) {
                 if program.statements.iter().any(|statement| matches!(statement, apl_core::Statement::ThreadDecl(_))) {
                     let program = apl_compiler::prepare_thread_program_for_source(Path::new(&path), &source)
                         .unwrap_or_else(|error| {
-                            eprintln!("thread compile error: {error:?}");
-                            process::exit(1);
+                            exit_compile_error("thread compile", error);
                         });
                     if command == "check" {
                         apl_runtime::compile_thread_program(&program).unwrap_or_else(|error| {
-                            eprintln!("thread compile error: {error:?}");
-                            process::exit(1);
+                            exit_runtime_error("thread compile", error);
                         });
                         println!("ok: threaded program");
                     } else {
                         let input = read_input();
-                        match apl_runtime::run_thread_program_report_with_arguments(&program, input, &input_arguments, 2) {
+                        match apl_runtime::run_thread_program_report_with_numbered_arguments(
+                            &program,
+                            input,
+                            bound_input_arguments.clone(),
+                            2,
+                        ) {
                             Ok(report) => print_thread_report(report),
-                            Err(error) => {
-                                eprintln!("thread run error: {error:?}");
-                                process::exit(1);
-                            }
+                            Err(error) => exit_runtime_error("thread run", error),
                         }
                     }
                     return;
                 }
 
                 if contains_secret_visible_block(&program.statements) {
-                    let checked = apl_compiler::checked_program_with_prelude(
-                        apl_compiler::STANDARD_PRELUDE,
+                    let checked = apl_compiler::checked_host_program_for_source(
+                        Path::new(&path),
                         &source,
                     )
                     .unwrap_or_else(|error| {
@@ -103,16 +118,13 @@ fn main() {
                         println!("ok: host-runtime program");
                     } else {
                         let input = read_input();
-                        match apl_runtime::run_program_with_arguments(
+                        match apl_runtime::run_program_with_numbered_arguments(
                             &checked,
                             input,
-                            &input_arguments,
+                            bound_input_arguments.clone(),
                         ) {
                             Ok(output) => print!("{}", output.stdout),
-                            Err(error) => {
-                                eprintln!("runtime error: {error:?}");
-                                process::exit(1);
-                            }
+                            Err(error) => exit_runtime_error("runtime", error),
                         }
                     }
                     return;
@@ -121,7 +133,7 @@ fn main() {
 
             if command == "run" && io::stdin().is_terminal() {
                 let status =
-                    run_native_interactive(&path, &input_arguments).unwrap_or_else(|error| {
+                    run_native_interactive(&path, &bound_input_arguments).unwrap_or_else(|error| {
                         eprintln!("interactive run error: {error}");
                         process::exit(1);
                     });
@@ -164,10 +176,11 @@ fn main() {
             } else {
                 let input = read_input();
 
-                match apl_compiler::run_linked_artifact_with_arguments(
+                match apl_compiler::run_linked_artifact_with_numbered_arguments(
                     &artifact,
                     input,
-                    &input_arguments,
+                    apl_compiler::normalize_input_arguments_with_apl(&input_arguments)
+                        .unwrap_or_else(|error| exit_compile_error("run-linked", error)),
                 ) {
                     Ok(output) => print!("{}", output.stdout),
                     Err(error) => exit_compile_error(&command, error),
@@ -203,9 +216,11 @@ fn main() {
                 process::exit(1);
             });
             let input_arguments = read_input_arguments(&mut args);
+            let bound_input_arguments = apl_compiler::normalize_input_arguments_with_apl(&input_arguments)
+                .unwrap_or_else(|error| exit_compile_error("run-ir", error));
             let input = read_input();
 
-            match apl_runtime::run_ir_bytes_report_with_arguments(&bytes, input, &input_arguments) {
+            match apl_runtime::run_ir_bytes_report_with_numbered_arguments(&bytes, input, bound_input_arguments) {
                 Ok(apl_runtime::IrRunReport::Ordinary(output)) => print!("{}", output.stdout),
                 Ok(apl_runtime::IrRunReport::Threaded(report)) => print_thread_report(report),
                 Err(apl_runtime::RuntimeError::Failed(message)) => {
@@ -216,10 +231,7 @@ fn main() {
                     eprintln!("{message}");
                     process::exit(code);
                 }
-                Err(error) => {
-                    eprintln!("runtime error: {error:?}");
-                    process::exit(1);
-                }
+                Err(error) => exit_runtime_error("run-ir", error),
             }
         }
         "emit-linked" => {
@@ -413,12 +425,15 @@ fn main() {
                 process::exit(1);
             });
             let input_arguments = read_input_arguments(&mut args);
+            let bound_input_arguments =
+                apl_compiler::normalize_input_arguments_with_apl(&input_arguments)
+                    .unwrap_or_else(|error| exit_compile_error("run-linked", error));
             let input = read_input();
 
-            match apl_compiler::run_linked_artifact_with_arguments(
+            match apl_compiler::run_linked_artifact_with_numbered_arguments(
                 &artifact,
                 input,
-                &input_arguments,
+                bound_input_arguments,
             ) {
                 Ok(output) => print!("{}", output.stdout),
                 Err(error) => exit_compile_error("run-linked", error),
@@ -659,6 +674,36 @@ fn main() {
                 Err(error) => exit_compile_error("build-native-toolchain", error),
             }
         }
+        "build-native-toolchain-selfhost" | "compile-native-toolchain-selfhost" => {
+            let Some(compiler_path) = args.next() else {
+                eprintln!("missing seed native toolchain executable path");
+                process::exit(2);
+            };
+            let Some(driver_path) = args.next() else {
+                eprintln!("missing native toolchain driver source path");
+                process::exit(2);
+            };
+            let output_dir = args
+                .next()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("build").join("native_toolchain_selfhost"));
+            let target = native_target(args.next(), "build-native-toolchain-selfhost");
+            ensure_host_target_for_compile(&command, "compile-native-toolchain-selfhost", &target);
+
+            match apl_compiler::build_native_toolchain_with_native_toolchain(
+                Path::new(&compiler_path),
+                Path::new(&driver_path),
+                &output_dir,
+                &target,
+            ) {
+                Ok(output) => finish_native_build(
+                    output,
+                    command == "compile-native-toolchain-selfhost",
+                    false,
+                ),
+                Err(error) => exit_compile_error("build-native-toolchain-selfhost", error),
+            }
+        }
         "build-native-selfhost" | "compile-native-selfhost" => {
             let Some(compiler_path) = args.next() else {
                 eprintln!("missing native toolchain executable path");
@@ -808,7 +853,41 @@ impl Drop for TemporaryBuildDirectory {
     }
 }
 
-fn run_native_interactive(path: &str, input_arguments: &[String]) -> Result<ExitStatus, String> {
+const NATIVE_ARGUMENTS_FRAME_PROTOCOL: &str = "APLARGS2:";
+const NATIVE_ARGUMENTS_FRAME_ENV: &str = "APL_INPUT_ARGUMENTS_FRAME";
+
+fn encode_native_input_arguments(arguments: &apl_runtime::NumberedInputArguments) -> String {
+    let numbered = arguments.iter().collect::<Vec<_>>();
+    let named = arguments.iter_named().collect::<Vec<_>>();
+    let mut frame = format!(
+        "{NATIVE_ARGUMENTS_FRAME_PROTOCOL}{}:",
+        numbered.len() + named.len()
+    );
+
+    for (slot, value) in numbered {
+        frame.push_str("N:");
+        frame.push_str(&slot.to_string());
+        frame.push(':');
+        frame.push_str(&value.chars().count().to_string());
+        frame.push(':');
+        frame.push_str(value);
+    }
+    for (name, value) in named {
+        frame.push_str("S:");
+        frame.push_str(&name.chars().count().to_string());
+        frame.push(':');
+        frame.push_str(name);
+        frame.push_str(&value.chars().count().to_string());
+        frame.push(':');
+        frame.push_str(value);
+    }
+    frame
+}
+
+fn run_native_interactive(
+    path: &str,
+    input_arguments: &apl_runtime::NumberedInputArguments,
+) -> Result<ExitStatus, String> {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|error| format!("system clock error: {error}"))?
@@ -864,7 +943,10 @@ fn run_native_interactive(path: &str, input_arguments: &[String]) -> Result<Exit
         env::consts::EXE_SUFFIX
     ));
     process::Command::new(&executable)
-        .args(input_arguments)
+        .env(
+            NATIVE_ARGUMENTS_FRAME_ENV,
+            encode_native_input_arguments(input_arguments),
+        )
         .current_dir(env::current_dir().map_err(|error| error.to_string())?)
         .status()
         .map_err(|error| format!("could not start `{}`: {error}", executable.display()))
@@ -878,12 +960,9 @@ fn read_input_arguments(args: &mut impl Iterator<Item = String>) -> Vec<String> 
         eprintln!("expected `--` before input arguments, got `{separator}`");
         process::exit(2);
     }
-    let arguments = args.collect::<Vec<_>>();
-    if let Err(message) = apl_runtime::parse_numbered_input_arguments(&arguments) {
-        eprintln!("input argument error: {message}");
-        process::exit(2);
-    }
-    arguments
+    // Keep raw flag/value pairs intact.  The APL launch layer owns input
+    // binding policy; the CLI only recognizes the `--` transport separator.
+    args.collect::<Vec<_>>()
 }
 
 fn print_thread_report(report: apl_runtime::ThreadRunReport) {
@@ -905,7 +984,7 @@ fn print_thread_report(report: apl_runtime::ThreadRunReport) {
 
 fn print_usage() {
     eprintln!(
-        "usage: apl --check <file>\n       apl build-lib <source.apl> [output.aplmod]\n       apl <check|run|emit|run-ir|emit-module|emit-standard-module|emit-bootstrap-compiler|extend-module|emit-linked|emit-linked-module|emit-linked-bootstrap|emit-linked-native-bootstrap|run-linked|inspect-linked|emit-native-ir|inspect-native-ir|emit-assembly|emit-assembly-native|build-native|compile-native|compile-native-release|compile-auto|compile-auto-release|build-native-linked|compile-native-linked|build-native-bootstrap|compile-native-bootstrap|build-native-toolchain|compile-native-toolchain|build-native-selfhost|compile-native-selfhost|build|compile|build-linked|compile-linked|build-host|compile-host> <file> [-- -1 value -2 value ...]"
+        "usage: apl --check <file>\n       apl build-lib <source.apl> [output.aplmod]\n       apl <check|run|emit|run-ir|emit-module|emit-standard-module|emit-bootstrap-compiler|extend-module|emit-linked|emit-linked-module|emit-linked-bootstrap|emit-linked-native-bootstrap|run-linked|inspect-linked|emit-native-ir|inspect-native-ir|emit-assembly|emit-assembly-native|build-native|compile-native|compile-native-release|compile-auto|compile-auto-release|build-native-linked|compile-native-linked|build-native-bootstrap|compile-native-bootstrap|build-native-toolchain|compile-native-toolchain|build-native-toolchain-selfhost|compile-native-toolchain-selfhost|build-native-selfhost|compile-native-selfhost|build|compile|build-linked|compile-linked|build-host|compile-host> <file> [-- -1 value -2 value ...]"
     );
 }
 
@@ -973,6 +1052,23 @@ fn default_module_path(path: &str) -> PathBuf {
     PathBuf::from("build").join(format!("{stem}.aplmod"))
 }
 
+fn exit_runtime_error(verb: &str, error: apl_runtime::RuntimeError) -> ! {
+    match error {
+        apl_runtime::RuntimeError::Message(message) => {
+            eprintln!("{verb} error: {message}");
+            process::exit(1);
+        }
+        apl_runtime::RuntimeError::Failed(message) => {
+            eprintln!("{verb} APL fail: {message}");
+            process::exit(1);
+        }
+        apl_runtime::RuntimeError::FailedWithCode { message, code } => {
+            eprintln!("{message}");
+            process::exit(code);
+        }
+    }
+}
+
 fn exit_compile_error(verb: &str, error: apl_compiler::CompileError) -> ! {
     match error {
         apl_compiler::CompileError::Io(error) => eprintln!("{verb} io error: {error}"),
@@ -983,7 +1079,7 @@ fn exit_compile_error(verb: &str, error: apl_compiler::CompileError) -> ! {
                 error.line, error.column, error.message
             )
         }
-        apl_compiler::CompileError::Check(error) => eprintln!("{verb} check error: {error:?}"),
+        apl_compiler::CompileError::Check(error) => eprintln!("{verb} semantic error: {error:?}"),
         apl_compiler::CompileError::Runtime(apl_runtime::RuntimeError::Failed(message)) => {
             eprintln!("{verb} APL fail: {message}")
         }
@@ -994,8 +1090,8 @@ fn exit_compile_error(verb: &str, error: apl_compiler::CompileError) -> ! {
             eprintln!("{message}");
             process::exit(code);
         }
-        apl_compiler::CompileError::Runtime(error) => {
-            eprintln!("{verb} runtime error: {error:?}")
+        apl_compiler::CompileError::Runtime(apl_runtime::RuntimeError::Message(message)) => {
+            eprintln!("{verb} error: {message}")
         }
         apl_compiler::CompileError::Bootstrap(message) => {
             eprintln!("{verb} bootstrap error: {message}")
@@ -1113,7 +1209,7 @@ fn compile_generated_package_with_profile_for_target(
         process::exit(status.code().unwrap_or(1));
     }
 
-    let executable_suffix = if target.contains("windows") {
+    let executable_suffix = if target.contains("windows") || (target.is_empty() && cfg!(windows)) {
         ".exe"
     } else {
         ""
@@ -1121,9 +1217,104 @@ fn compile_generated_package_with_profile_for_target(
     let executable_name = format!("{package_name}{executable_suffix}");
     let profile_dir = if release { "release" } else { "debug" };
     let executable_path = if target.is_empty() {
-        target_dir.join(profile_dir).join(executable_name)
+        target_dir.join(profile_dir).join(&executable_name)
     } else {
-        target_dir.join(target).join(profile_dir).join(executable_name)
+        target_dir.join(target).join(profile_dir).join(&executable_name)
     };
+
+    // Keep a package-local copy as well.  Portable tools such as `abs` resolve
+    // the generated executable relative to the generated package directory,
+    // while developers may set CARGO_TARGET_DIR to a shared global cache.
+    // Staging the same artifact locally preserves both workflows.
+    let package_root = package_dir
+        .canonicalize()
+        .unwrap_or_else(|_| package_dir.to_path_buf());
+    let package_target_dir = package_root.join("target");
+    let package_executable_path = if target.is_empty() {
+        package_target_dir.join(profile_dir).join(&executable_name)
+    } else {
+        package_target_dir
+            .join(target)
+            .join(profile_dir)
+            .join(&executable_name)
+    };
+    if executable_path != package_executable_path {
+        if let Some(parent) = package_executable_path.parent() {
+            if let Err(error) = fs::create_dir_all(parent) {
+                eprintln!(
+                    "failed to stage native executable directory `{}`: {error}",
+                    parent.display()
+                );
+                process::exit(1);
+            }
+        }
+        if let Err(error) = fs::copy(&executable_path, &package_executable_path) {
+            eprintln!(
+                "failed to stage native executable `{}` -> `{}`: {error}",
+                executable_path.display(),
+                package_executable_path.display()
+            );
+            process::exit(1);
+        }
+    }
+
+    // Keep the conventional package-local `target/<profile>` spelling as a
+    // compatibility alias.  Cargo's explicit cross-target layout uses
+    // `target/<triple>/<profile>`, while older APL tooling and examples use
+    // the host-only path.  Both point to the same freshly linked executable.
+    if !target.is_empty() {
+        let compatibility_path = package_root
+            .join("target")
+            .join(profile_dir)
+            .join(&executable_name);
+        if compatibility_path != package_executable_path {
+            if let Some(parent) = compatibility_path.parent() {
+                if let Err(error) = fs::create_dir_all(parent) {
+                    eprintln!(
+                        "failed to stage native compatibility directory `{}`: {error}",
+                        parent.display()
+                    );
+                    process::exit(1);
+                }
+            }
+            if let Err(error) = fs::copy(&executable_path, &compatibility_path) {
+                eprintln!(
+                    "failed to stage native compatibility executable `{}` -> `{}`: {error}",
+                    executable_path.display(),
+                    compatibility_path.display()
+                );
+                process::exit(1);
+            }
+        }
+
+        // When callers explicitly set CARGO_TARGET_DIR to a shared or
+        // project-level directory, keep the same host-only compatibility
+        // spelling there as well.  Cargo's cross-target output remains under
+        // `<target-dir>/<triple>/<profile>`, while older callers commonly
+        // resolve `<target-dir>/<profile>/<binary>`.
+        let external_compatibility_path = target_dir.join(profile_dir).join(&executable_name);
+        if external_compatibility_path != executable_path
+            && external_compatibility_path != package_executable_path
+            && external_compatibility_path != compatibility_path
+        {
+            if let Some(parent) = external_compatibility_path.parent() {
+                if let Err(error) = fs::create_dir_all(parent) {
+                    eprintln!(
+                        "failed to stage external compatibility directory `{}`: {error}",
+                        parent.display()
+                    );
+                    process::exit(1);
+                }
+            }
+            if let Err(error) = fs::copy(&executable_path, &external_compatibility_path) {
+                eprintln!(
+                    "failed to stage external compatibility executable `{}` -> `{}`: {error}",
+                    executable_path.display(),
+                    external_compatibility_path.display()
+                );
+                process::exit(1);
+            }
+        }
+    }
     println!("executable: {}", executable_path.display());
 }

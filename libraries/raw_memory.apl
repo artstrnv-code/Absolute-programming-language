@@ -5,6 +5,12 @@ func anys VTime memory.malloc(anys VTime size) {
   return NONE
 }
 
+# Resize a malloc-owned allocation while preserving its tracked pointer ID.
+# Existing bytes are preserved up to the new size and new bytes are zeroed.
+func anys VTime memory.realloc(anys VTime pointer, anys VTime size) {
+  return NONE
+}
+
 func anys VTime memory.load(anys VTime address, anys VTime size, anys VTime permissions, anys VTime abi) {
   return NONE
 }

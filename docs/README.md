@@ -15,8 +15,11 @@ The active documentation is deliberately split by responsibility:
 - `windows-callbacks.md` - synchronous Win32 callback runtime design.
 - `threads.md` - experimental host-backed virtual trains, stations, graph,
   guards, ownership, and join/cancellation model.
-- `net.md` - raw TCP/TLS networking contract, host backend, and security boundary.
+- `net.md` - raw TCP/TLS/UDP networking contract, host backend, and security boundary.
 - `linux.md` - the minimal x86_64 Linux ELF target and Ubuntu build/run path.
+- `project_metadata.md` - `proj.meta.toml`, deterministic static-resource
+  bundles, and the `resource` library.
+- `apd.md` - typed `.apd` data files, compile-time overlays, and runtime readers.
 - `httpA.md` - minimal HTTP/1.1 text client layered over `net`.
 - `wssA.md` - minimal WebSocket upgrade/framing layer over `net`; TLS is not
   implemented yet.

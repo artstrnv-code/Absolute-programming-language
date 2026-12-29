@@ -1,0 +1,54 @@
+{
+  "format": 1,
+  "cases": [
+    {
+      "name": "float-to-int conversion",
+      "path": "tests/regressions/fixed/p0_float_to_int.apl",
+      "mode": "run",
+      "expected_exit": 0,
+      "expected_stdout": "3\r\n"
+    },
+    {
+      "name": "postfix increment",
+      "path": "tests/regressions/fixed/p0_postfix_increment.apl",
+      "mode": "run",
+      "expected_exit": 0,
+      "expected_stdout": "2\r\n"
+    },
+    {
+      "name": "match and while branches",
+      "path": "tests/regressions/fixed/p1_match_while_branches.apl",
+      "mode": "run",
+      "expected_exit": 0,
+      "expected_stdout": "twolimitelse\r\n"
+    },
+    {
+      "name": "variable while limit",
+      "path": "tests/regressions/fixed/p1_while_variable_limit.apl",
+      "mode": "run",
+      "expected_exit": 0,
+      "expected_stdout": "3\r\n"
+    },
+    {
+      "name": "timed if scans overlapping conditions",
+      "path": "tests/regressions/fixed/p1_timed_if_scan.apl",
+      "mode": "run",
+      "expected_exit": 0,
+      "expected_stdout": "true\r\n"
+    },
+    {
+      "name": "target-neutral graphics command buffer",
+      "path": "examples/gfx_commands.apl",
+      "mode": "run",
+      "expected_exit": 0,
+      "expected_stdout": "2 commands\r\n"
+    },
+    {
+      "name": "open std namespace entry point",
+      "path": "tests/regressions/fixed/p3_unqualified_std_main.apl",
+      "mode": "run",
+      "expected_exit": 0,
+      "expected_stdout": ""
+    }
+  ]
+}

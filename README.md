@@ -20,9 +20,11 @@ enough that a task does not force the program into another language.
 
 APL is unfinished. The compiler is bootstrapped, but parts of the native
 toolchain still use Rust. Windows programs and native executables work today.
-Linux has a working x86_64 CLI/ELF slice and portable ABS package, while the
-full Linux system layer is still ahead. Some diagnostics are still rough. The
-language will change.
+Linux has a working x86_64 CLI/ELF slice and portable ABS package. The Linux
+system-facing slice now covers filesystem, process, path, host information,
+raw memory, TCP/TLS/UDP, and shared-library imports; AppImage remains a packaging
+layer rather than a CPU target. Some diagnostics are still rough. The language
+will change.
 
 We keep building it because the entire stack is ours. The parser, checker,
 linker, runtime, libraries, native ABI, and development tools can change
@@ -160,11 +162,16 @@ document is intentionally more precise and less friendly than this README.
 - Native builds still use Cargo and the Rust runtime bridge for the final link.
 - The native backend still represents many values through a dynamic ABI. It is
   not yet the final direct machine-code backend.
-- Linux has an initial x86_64 ELF/native path with console, filesystem, raw
-  memory, TCP, TLS, process, and ABS project-tool support. The full Linux
-  system library, AppImage packaging, and native acceptance suite are still
-  future work.
-- There is no network package registry, version solver, or lockfile.
+- Linux has an x86_64 ELF/native path with console, filesystem, raw memory,
+  TCP, TLS, UDP, process, path/sys, shared-library imports, and ABS project-tool
+  support. AppImage output now uses an external `appimagetool` runtime; the
+  Linux acceptance suite already covers these runtime contracts.
+- WASM, Kolibri, and AArch64 code-generation targets are not enabled yet; the
+  next target work starts from the tested Linux ELF ABI.
+- Badian now provides the package registry contract, stable package IDs,
+  dependency records, lockfile checksums, archive selection, and an explicit
+  `in dir` install store. The registry itself is a small static APD repository;
+  version solving remains intentionally minimal while the format settles.
 - Synchronous callbacks from arbitrary native code into APL functions are not
   implemented.
 - Some host and portable diagnostics disagree about source positions.
@@ -200,6 +207,11 @@ cd hello
 
 Run `abs help` for the command list on Linux (or `abs.cmd` on Windows). The [ABS guide](docs/abs.md) covers
 project and library layouts, build formats, and current limits.
+
+Package distribution is handled by the standalone [Badian package manager](https://github.com/artstrnv-code/badian).
+Use `badian install` for dependencies and `badian publish from <repository-url>`
+for a package archive; the [static registry](https://github.com/artstrnv-code/apl-registry)
+stores immutable releases and checksums.
 
 For a smaller compiler-only start:
 
@@ -239,9 +251,31 @@ the final native link. New compiler logic belongs in `std/*.apl` when the
 language can express it. Operating-system primitives stay behind small host
 contracts until APL can own those layers itself.
 
-This is already more self-hosted than a source-to-C frontend, but it is not yet
-an independent native toolchain. The remaining bridge is documented instead of
-being renamed away.
+This is already more self-hosted than a source-to-C frontend. The native
+toolchain has a closed bootstrap path: the seed generation is created by the
+Rust host once, then `build-native-toolchain-selfhost` feeds the driver source
+back through that native APL compiler. The release-profile acceptance gate is
+intentionally expensive while the large driver is being optimized. Rust still
+performs the final package/link step, and the low-level runtime remains a small
+Rust crate; those boundaries are explicit rather than hidden behind the word
+"self-hosted".
+
+Bootstrap a second native toolchain generation:
+
+```powershell
+apl build-native-toolchain build\native_toolchain
+cargo build --manifest-path build\native_toolchain\Cargo.toml
+
+$seed = "build\native_toolchain\target\debug\apl_native_toolchain_compiled_native.exe"
+apl build-native-toolchain-selfhost $seed `
+  build\native_toolchain\source\native_toolchain.apl `
+  build\native_toolchain_selfhost
+cargo build --manifest-path build\native_toolchain_selfhost\Cargo.toml
+```
+
+The seed executable performs parsing, checking, linking, native lowering, ABI
+lowering, and assembly emission for its own driver. The generated package keeps
+`source/native_toolchain.apl` so the next bootstrap step is reproducible.
 
 ## Repository Map
 
@@ -273,6 +307,13 @@ Generated data lives under `build/`, `target/`, and `dist/`. It is not source.
 
 `APL_CONTEXT.md` is the short development handoff. Historical journals remain
 under `docs/history/`; they are not the current specification.
+
+## Project resources
+
+Native projects can describe their identity, target, icon, and embedded assets
+in [`proj.meta.toml`](docs/project_metadata.md).  Add `include >> resource` and
+read assets by logical name; the same source works in `apl run` and in a native
+binary.
 
 ## License
 

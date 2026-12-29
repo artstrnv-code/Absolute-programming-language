@@ -5,6 +5,17 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+$previousCargoTargetDirectory = $env:CARGO_TARGET_DIR
+$previousCargoBuildDirectory = $env:CARGO_BUILD_BUILD_DIR
+$verificationCargoTargetDirectory = Join-Path (
+    [System.IO.Path]::GetTempPath()
+) ("apl-package-cargo-target-" + [guid]::NewGuid().ToString("N"))
+$verificationCargoBuildDirectory = Join-Path (
+    [System.IO.Path]::GetTempPath()
+) ("apl-package-cargo-build-" + [guid]::NewGuid().ToString("N"))
+$env:CARGO_TARGET_DIR = $verificationCargoTargetDirectory
+$env:CARGO_BUILD_BUILD_DIR = $verificationCargoBuildDirectory
+
 $root = [System.IO.Path]::GetFullPath(
     (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))
 )
@@ -148,6 +159,22 @@ if ($librarySources.Count -ne $libraryArtifacts.Count) {
     throw "APL package library source/artifact counts differ: $($librarySources.Count) sources, $($libraryArtifacts.Count) artifacts."
 }
 
+# The source/artifact count check alone accepts an old, internally consistent
+# package that silently predates a newly released library.  The release list is
+# the authoritative Windows-package contract, so verify every named module
+# explicitly as well.
+$releaseListPath = Join-Path $root "libraries\release.txt"
+if (-not (Test-Path -LiteralPath $releaseListPath -PathType Leaf)) {
+    throw "APL repository is missing libraries/release.txt."
+}
+$releaseNames = @(Get-Content -LiteralPath $releaseListPath |
+    ForEach-Object { $_.Trim() } |
+    Where-Object { $_ -and -not $_.StartsWith("#") })
+foreach ($releaseName in $releaseNames) {
+    $null = Require-File ("libraries\{0}.aplmod" -f $releaseName)
+    $null = Require-File ("libraries\source\{0}.apl" -f $releaseName)
+}
+
 $forbiddenFiles = @(Get-ChildItem -LiteralPath $package -Recurse -File | Where-Object {
     $_.Name -match '(?i)\.(bak[0-9]*|tmp|pdb)$'
 })
@@ -187,7 +214,7 @@ try {
         throw "Packaged APL CLI returned an unexpected check result: $checkOutput"
     }
 
-    $runOutput = (& $cli run $example 2>&1 | Out-String).Trim()
+    $runOutput = ("" | & $cli run $example 2>&1 | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) {
         throw "Packaged APL CLI run failed: $runOutput"
     }
@@ -198,7 +225,7 @@ try {
     # Exercise the portable scheduler's guarded parking, ownership handoff,
     # and join path. The two worker instances may finish in either order.
     $pipeline = Join-Path $package "examples\threads_pipeline.apl"
-    $pipelineOutput = (& $cli run $pipeline 2>&1 | Out-String).Trim()
+    $pipelineOutput = ("" | & $cli run $pipeline 2>&1 | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) {
         throw "Packaged APL train pipeline failed: $pipelineOutput"
     }
@@ -364,6 +391,23 @@ if ($NativeSmoke) {
             Remove-Item -LiteralPath $smokeDirectory -Recurse -Force
         }
     }
+}
+
+if ($null -eq $previousCargoBuildDirectory) {
+    Remove-Item Env:CARGO_BUILD_BUILD_DIR -ErrorAction SilentlyContinue
+} else {
+    $env:CARGO_BUILD_BUILD_DIR = $previousCargoBuildDirectory
+}
+if ($null -eq $previousCargoTargetDirectory) {
+    Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+} else {
+    $env:CARGO_TARGET_DIR = $previousCargoTargetDirectory
+}
+if (Test-Path -LiteralPath $verificationCargoTargetDirectory) {
+    Remove-Item -LiteralPath $verificationCargoTargetDirectory -Recurse -Force -ErrorAction SilentlyContinue
+}
+if (Test-Path -LiteralPath $verificationCargoBuildDirectory) {
+    Remove-Item -LiteralPath $verificationCargoBuildDirectory -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host "APL package verification: OK"

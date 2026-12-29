@@ -1,5 +1,5 @@
 format = 1
 name = "sys"
 namespace = "sys"
-description = "Portable current-directory, environment, host, and CPU information."
+description = "Portable current-directory, environment, host, CPU, process ID, hostname, executable, and temporary-directory information."
 dependencies = []

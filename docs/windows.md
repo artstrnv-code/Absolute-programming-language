@@ -458,9 +458,15 @@ and DC. Close a frame before destroying its window. See
 [windows_frame_canvas.apl](../examples/windows_frame_canvas.apl) for a
 repaintable window that reuses one `Backbuffer` object across frames.
 
+`winABS::paint_gfx_frame(window, frame)` adapts the target-neutral `gfx`
+command buffer to this backbuffer. It validates the frame, draws its
+rectangles, lines, and ellipses into one temporary `Backbuffer`, presents once,
+and closes the buffer. A malformed command or failed GDI operation returns
+`false` before the frame is reported as successfully presented.
+
 Both libraries are shipped as APL source and compiled to `.aplmod` with the
-normal library builder. `winABS` depends on `windows`, `raw_memory`, and
-`classes`;
+normal library builder. `winABS` depends on `windows`, `raw_memory`, `classes`,
+`bitops`, and the target-neutral `gfx` contract;
 include order in application source does not matter.
 
 The [Win32 declaration generator](../tools/win32gen/README.md) projects
@@ -853,6 +859,11 @@ records into one backbuffer and presents them with one `BitBlt`. Bounds must be
 signed 32-bit coordinates with `right > left` and `bottom > top`; colors must
 fit `COLORREF`, and outline widths are limited to 1–64. Invalid records fail
 before their values reach GDI.
+
+`winABS::paint_gfx_frame(window, frame)` accepts the command buffer returned by
+`gfx::frame` and performs the same validation and one-pass presentation without
+requiring callers to split commands into separate rectangle, line, or ellipse
+lists.
 
 `winABS::paint_backbuffer_polygons(window, width, height, background, polygons)`
 paints `[fill_COLORREF, outline_COLORREF, pen_width, [[x, y], ...]]` records

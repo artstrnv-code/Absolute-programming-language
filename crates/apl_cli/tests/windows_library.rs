@@ -1,11 +1,15 @@
 #![cfg(windows)]
 
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+static MODULE_CACHE: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
 
 struct TestProject {
     root: PathBuf,
@@ -31,12 +35,20 @@ impl TestProject {
     }
 
     fn build_module(&self) {
-        self.build_modules(&["classes", "raw_memory", "windows", "winABS"]);
+        // Keep this test project self-contained.  Resolve the complete
+        // metadata dependency closure instead of relying on whatever happened
+        // to be generated beside the Cargo target.
+        self.build_modules(&["winABS"]);
     }
 
     fn build_modules(&self, names: &[&str]) {
         let library_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../libraries");
-        for name in names {
+        let resolved = resolve_module_names(&library_root, names);
+        let mut cache_key = names.iter().copied().collect::<Vec<_>>();
+        cache_key.sort_unstable();
+        let cache_key = cache_key.join(",");
+        let cache_root = cached_modules(&library_root, &resolved, &cache_key);
+        for name in resolved {
             let local_source = self.path(&format!("{name}.apl"));
             fs::copy(library_root.join(format!("{name}.apl")), &local_source).unwrap();
             let metadata = library_root.join(format!("{name}.metadata.toml"));
@@ -48,20 +60,11 @@ impl TestProject {
                 )
                 .unwrap();
             }
-            let output = apl()
-                .current_dir(&self.root)
-                .arg("emit-module")
-                .arg(local_source)
-                .arg(self.path(&format!("libraries/{name}.aplmod")))
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "failed to build {name}: status={} stdout={} stderr={}",
-                output.status,
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+            fs::copy(
+                cache_root.join(format!("libraries/{name}.aplmod")),
+                self.path(&format!("libraries/{name}.aplmod")),
+            )
+            .unwrap();
         }
     }
 
@@ -70,6 +73,120 @@ impl TestProject {
         fs::write(&path, source).unwrap();
         path
     }
+}
+
+fn resolve_module_names(library_root: &Path, names: &[&str]) -> Vec<String> {
+    let mut pending = names
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect::<Vec<_>>();
+    let mut resolved = Vec::new();
+    while let Some(name) = pending.pop() {
+        if resolved.iter().any(|resolved_name| resolved_name == &name) {
+            continue;
+        }
+        let metadata = library_root.join(format!("{name}.metadata.toml"));
+        if metadata.exists() {
+            for dependency in metadata_dependencies(&fs::read_to_string(&metadata).unwrap()) {
+                if !resolved
+                    .iter()
+                    .any(|resolved_name| resolved_name == &dependency)
+                    && !pending
+                        .iter()
+                        .any(|pending_name| pending_name == &dependency)
+                {
+                    pending.push(dependency);
+                }
+            }
+        }
+        resolved.push(name);
+    }
+    // Build dependencies before their consumers. The ordering is stable and
+    // keeps test diagnostics reproducible.
+    resolved.reverse();
+    resolved
+}
+
+fn cached_modules(library_root: &Path, names: &[String], key: &str) -> PathBuf {
+    let cache = MODULE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut cache = cache.lock().unwrap();
+    if let Some(root) = cache.get(key) {
+        return root.clone();
+    }
+
+    let root = std::env::temp_dir().join(format!(
+        "apl_windows_library_cache_{}_{}",
+        std::process::id(),
+        cache.len()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("libraries")).unwrap();
+    for name in names {
+        let source = root.join(format!("{name}.apl"));
+        fs::copy(library_root.join(format!("{name}.apl")), &source).unwrap();
+        let metadata = library_root.join(format!("{name}.metadata.toml"));
+        if metadata.exists() {
+            fs::copy(&metadata, root.join(format!("{name}.metadata.toml"))).unwrap();
+            fs::copy(&metadata, root.join(format!("libraries/{name}.metadata.toml"))).unwrap();
+        }
+        let output = apl()
+            .current_dir(&root)
+            .arg("emit-module")
+            .arg(source)
+            .arg(root.join(format!("libraries/{name}.aplmod")))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "failed to build {name}: status={} stdout={} stderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    cache.insert(key.to_owned(), root.clone());
+    root
+}
+
+fn metadata_dependencies(metadata: &str) -> Vec<String> {
+    let Some(line) = metadata
+        .lines()
+        .find(|line| line.trim_start().starts_with("dependencies"))
+    else {
+        return Vec::new();
+    };
+    let Some((_, values)) = line.split_once('=') else {
+        return Vec::new();
+    };
+    values
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(|value| value.trim().trim_matches('"').to_string())
+        .filter(|value| !value.is_empty())
+        .collect()
+}
+
+#[test]
+fn metadata_dependencies_support_quoted_and_bare_values() {
+    assert_eq!(
+        metadata_dependencies(r#"dependencies = ["windows", "gfx"]"#),
+        vec!["windows", "gfx"]
+    );
+    assert_eq!(
+        metadata_dependencies("dependencies = [classes]"),
+        vec!["classes"]
+    );
+}
+
+#[test]
+fn winabs_dependency_closure_is_dependency_first() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../libraries");
+    assert_eq!(
+        resolve_module_names(&root, &["winABS"]),
+        vec!["windows", "raw_memory", "classes", "bitops", "gfx", "winABS"]
+    );
 }
 
 impl Drop for TestProject {

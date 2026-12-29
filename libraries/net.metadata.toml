@@ -1,5 +1,5 @@
 format = 1
 name = "net"
 namespace = "net"
-description = "Experimental raw byte TCP contract backed by the portable host runtime."
+description = "Raw byte TCP, certificate-verified TLS, and UDP contract backed by portable and native runtimes."
 dependencies = []

@@ -11,6 +11,10 @@ This directory separates APL test programs from user-facing examples.
 - `regressions/fixed/` - minimized repaired failures whose contracts are
   asserted at the owning implementation layer.
 - `manual/` - preserved exploratory sources that are not automated assertions.
+- `corpus.json` - the manifest for the cross-stage `tools/run_corpus.ps1`
+  regression gate. Each case declares its source, `check`/`run` mode, expected
+  exit code, and output contract. Pass `-CompareCli` to run a second host or
+  packaged CLI and require matching exit codes and stdout.
 
 Rust unit and integration tests remain under their owning crates.
 

@@ -78,6 +78,12 @@ Results are written under `dist/`:
 - `package/abs.cmd` - the project command; keep it beside `abs_core.exe` and
   `apl.exe` when copying the portable package.
 
+Build caches are not additional APL installations. Before a release build,
+`tools/clean_stale_binaries.ps1` removes old `apl.exe`, `apl_studio.exe`, and
+`abs_core.exe` copies from `build/`, `target/`, verification output, and old
+release snapshots. The only user-facing binaries are the three files in
+`dist/package`.
+
 Before an archive is created, the release script validates the distribution
 manifest, compiler/runtime payload, source/artifact pairs, and packaged CLI.
 The same verifier can exercise the complete offline native path explicitly:
@@ -143,11 +149,40 @@ relative to the source file, and an absent or invalid icon fails the build.
 Removing the final Cargo requirement depends on native object emission and a
 platform linker; it is a compiler milestone, not an installer workaround.
 
-## Future Package Store
+## Rebuilding the native toolchain with APL
+
+The first native toolchain is the seed generation. It stores the exact APL
+driver source beside its package, so a later generation can compile that
+driver through APL itself:
+
+```powershell
+apl build-native-toolchain build\native_toolchain
+cargo build --manifest-path build\native_toolchain\Cargo.toml
+$seed = "build\native_toolchain\target\debug\apl_native_toolchain_compiled_native.exe"
+apl build-native-toolchain-selfhost $seed `
+  build\native_toolchain\source\native_toolchain.apl `
+  build\native_toolchain_selfhost
+```
+
+The second command uses the seed's `APLNREQ1` protocol for all compiler passes.
+Cargo is still used to package and link the returned assembly, but no Rust
+frontend or semantic compiler runs during that self-host step.
+
+## Badian Package Store
 
 The installer-owned `libraries/` directory is read-only application content.
-The future package manager will use `%LOCALAPPDATA%\APL\packages` for user
-packages and a project-local package directory for pinned dependencies. Its
-network client and dependency resolver should be implemented in APL after the
-network library exists; only the directory and manifest contracts are fixed
-at this stage.
+The standalone Badian package manager uses a project-local `.badian/packages`
+store by default. `badian install ... in dir <path>` selects a machine-wide or
+shared store (for example `D:\apl-packages`). Badian reads
+explicit `badian.toml` metadata, stable package IDs, lockfile checksums, and
+the static APD registry. Publish only from a checkout whose `origin` matches
+the explicit repository argument:
+
+```text
+badian publish from https://github.com/author/package
+```
+
+ZIP is the default archive format. A package may select `tar.gz`, `tar.xz`, or
+`tar.bz2`; versions use `MAJOR.MINOR.PATCH` with an optional prerelease tag,
+such as `0.1.0-beta`. See the [Badian README](https://github.com/artstrnv-code/badian)
+for the complete command and manifest contract.

@@ -242,7 +242,7 @@ func anys VTime classlower.surface_is_valid(anys VTime surface) {
   if parser.node_kind(surface) != parser.NODE_CLASS {
     return false
   }
-  if verifier.is_str(classlower.class_name(surface)) != true {
+  if str(classlower.class_name(surface)) != classlower.class_name(surface) {
     return false
   }
   if contains(classlower.class_name(surface), ".") {
@@ -251,7 +251,7 @@ func anys VTime classlower.surface_is_valid(anys VTime surface) {
 
   VTime parent = classlower.class_parent(surface)
   if parent != NONE {
-    if verifier.is_str(parent) != true {
+    if str(parent) != parent {
       return false
     }
     if contains(parent, ".") {
@@ -263,7 +263,7 @@ func anys VTime classlower.surface_is_valid(anys VTime surface) {
     if len(exclusion) != 2 {
       return false
     }
-    if (verifier.is_str(get(exclusion, 0)) != true) or (verifier.is_str(get(exclusion, 1)) != true) {
+    if (str(get(exclusion, 0)) != get(exclusion, 0)) or (str(get(exclusion, 1)) != get(exclusion, 1)) {
       return false
     }
   }
@@ -281,7 +281,7 @@ func anys VTime classlower.surface_is_valid(anys VTime surface) {
       if len(field) != 4 {
         return false
       }
-      if verifier.is_str(get(field, 1)) != true {
+      if str(get(field, 1)) != get(field, 1) {
         return false
       }
     } else if kind == parser.NODE_LIST_DECL {
@@ -291,7 +291,7 @@ func anys VTime classlower.surface_is_valid(anys VTime surface) {
     } else {
       return false
     }
-    if verifier.is_str(classlower.field_name(field)) != true {
+    if str(classlower.field_name(field)) != classlower.field_name(field) {
       return false
     }
   }
@@ -300,7 +300,7 @@ func anys VTime classlower.surface_is_valid(anys VTime surface) {
     if len(entry) != 2 {
       return false
     }
-    if verifier.is_bool(get(entry, 0)) != true {
+    if (get(entry, 0) != true) and (get(entry, 0) != false) {
       return false
     }
     VTime method = get(entry, 1)
@@ -310,11 +310,11 @@ func anys VTime classlower.surface_is_valid(anys VTime surface) {
     if parser.node_kind(method) != parser.NODE_FUNC {
       return false
     }
-    if verifier.is_str(get(method, 1)) != true {
+    if str(get(method, 1)) != get(method, 1) {
       return false
     }
     pick(get(method, 2)): param {
-      if verifier.is_str(param) != true {
+      if str(param) != param {
         return false
       }
     }

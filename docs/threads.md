@@ -25,8 +25,8 @@ apl compile examples/threads_spawn.apl build/threads_spawn
 abs run examples/threads_main.apl
 # Starting trains
 # 42
-abs build examples/threads_main.apl as exe
-# dist/threads_main.exe
+abs build examples/threads_main.apl as elf  # use `as exe` on Windows
+# dist/threads_main (Linux) / dist/threads_main.exe (Windows)
 ```
 
 `emit` stores a portable thread program that `run-ir` can execute.

@@ -662,6 +662,9 @@ func anys VTime artifact.encode_loaded(anys VTime loaded) {
 }
 
 func anys VTime artifact.decode_loaded_report(anys VTime encoded) {
+  if verifier.is_str(encoded) != true {
+    return [vm.FLOW_FAIL, "invalid linked artifact header"]
+  }
   VTime header = artifact.HEADER
   VTime expects_manifest = true
   VTime header_size = len(header)

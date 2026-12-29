@@ -2,6 +2,7 @@ param(
     [string]$Version,
     [string]$DistDirectory,
     [string]$CargoTargetDirectory,
+    [string]$CargoBuildDirectory,
     [string]$VendorDirectory
 )
 
@@ -35,12 +36,19 @@ if ([string]::IsNullOrWhiteSpace($CargoTargetDirectory)) {
     $CargoTargetDirectory = Join-Path $root $CargoTargetDirectory
 }
 $cargoTarget = [System.IO.Path]::GetFullPath($CargoTargetDirectory)
+if ([string]::IsNullOrWhiteSpace($CargoBuildDirectory)) {
+    $CargoBuildDirectory = $cargoTarget + "-build"
+} elseif (-not [System.IO.Path]::IsPathRooted($CargoBuildDirectory)) {
+    $CargoBuildDirectory = Join-Path $root $CargoBuildDirectory
+}
+$cargoBuild = [System.IO.Path]::GetFullPath($CargoBuildDirectory)
 
 $stage = Join-Path $dist "package"
 $archive = Join-Path $dist "APL-$Version-windows-x64.zip"
 $checksum = "$archive.sha256"
 
 $null = New-Item -ItemType Directory -Path $dist -Force
+& (Join-Path $root "tools\clean_stale_binaries.ps1") -Root $root
 $resolvedStage = [System.IO.Path]::GetFullPath($stage)
 if (-not $resolvedStage.StartsWith($dist + [System.IO.Path]::DirectorySeparatorChar)) {
     throw "Refusing to replace a package directory outside dist: $resolvedStage"
@@ -50,20 +58,17 @@ if (Test-Path -LiteralPath $resolvedStage) {
 }
 
 $previousCargoTarget = $env:CARGO_TARGET_DIR
+$previousCargoBuild = $env:CARGO_BUILD_BUILD_DIR
 $env:CARGO_TARGET_DIR = $cargoTarget
+$env:CARGO_BUILD_BUILD_DIR = $cargoBuild
 Push-Location $root
 try {
-    cargo build --release -p apl -p apl_studio
+    cargo build --release --locked -p apl -p apl_studio
     if ($LASTEXITCODE -ne 0) {
         throw "Cargo failed to build the APL release binaries."
     }
 } finally {
     Pop-Location
-    if ($null -eq $previousCargoTarget) {
-        Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
-    } else {
-        $env:CARGO_TARGET_DIR = $previousCargoTarget
-    }
 }
 
 $libraryOutput = Join-Path $stage "libraries"
@@ -86,6 +91,20 @@ $studio = Join-Path $cargoTarget "release\apl_studio.exe"
 Copy-Item -LiteralPath $cli -Destination (Join-Path $stage "apl.exe")
 Copy-Item -LiteralPath $studio -Destination (Join-Path $stage "apl_studio.exe")
 
+# Warm the embedded APL prelude cache once while assembling the release.  Keep
+# a shared copy under the selected Cargo target so repeated staging runs can
+# reuse it, then copy a snapshot beside the portable CLI for offline users.
+$sharedPreludeCache = Join-Path $cargoTarget "apl-prelude-cache"
+$packagedPreludeCache = Join-Path $stage "prelude-cache"
+New-Item -ItemType Directory -Path $sharedPreludeCache -Force | Out-Null
+$previousPreludeCache = $env:APL_PRELUDE_CACHE_DIR
+$env:APL_PRELUDE_CACHE_DIR = $sharedPreludeCache
+$bootstrapArtifact = Join-Path $packagedPreludeCache "bootstrap_compiler.apllink"
+New-Item -ItemType Directory -Path $packagedPreludeCache -Force | Out-Null
+& $cli emit-bootstrap-compiler $bootstrapArtifact
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to warm the packaged APL prelude cache."
+}
 # The CLI resolves installed modules from a libraries directory beside itself.
 # Populate an isolated compiler-side directory as modules are built so release
 # compilation never succeeds by accidentally finding stale workspace artifacts.
@@ -152,6 +171,20 @@ foreach ($dependency in $runtimePathDependencies) {
     Copy-Item -Path (Join-Path $source "src\*") -Destination (Join-Path $destination "src") -Recurse -Force
 }
 $runtimeManifest = Join-Path $nativeRuntimeOutput "Cargo.toml"
+# The native runtime is staged below `compiler/native-runtime`, while the
+# host-facing crates are shipped under the package-level `crates/` directory.
+# Rewrite only those two path dependencies; the small runtime-boundary crates
+# remain beside the runtime under `compiler/`.
+$runtimeManifestText = Get-Content -LiteralPath $runtimeManifest -Raw
+$runtimeManifestText = $runtimeManifestText.Replace(
+    'apl_core = { path = "../apl_core" }',
+    'apl_core = { path = "../../crates/apl_core" }'
+)
+$runtimeManifestText = $runtimeManifestText.Replace(
+    'apl_parser = { path = "../apl_parser" }',
+    'apl_parser = { path = "../../crates/apl_parser" }'
+)
+Set-Content -LiteralPath $runtimeManifest -Value $runtimeManifestText -Encoding ascii
 Add-Content -LiteralPath $runtimeManifest -Value "`n[workspace]" -Encoding ascii
 $hostRuntimeCrates = @(
     "apl_core", "apl_crypto", "apl_ir", "apl_parser", "apl_raw_memory",
@@ -179,7 +212,10 @@ if (-not [string]::IsNullOrWhiteSpace($VendorDirectory)) {
         throw "Vendor source directory was not found: $vendorSource"
     }
     New-Item -ItemType Directory -Path $vendorOutput -Force | Out-Null
-    Copy-Item -Path (Join-Path $vendorSource "*") -Destination $vendorOutput -Recurse -Force
+    # `*` omits dotfiles in PowerShell; Cargo needs each package's hidden
+    # `.cargo-checksum.json` for an offline directory source.
+    Get-ChildItem -LiteralPath $vendorSource -Force |
+        Copy-Item -Destination $vendorOutput -Recurse -Force
 } else {
     cargo vendor --locked --offline --manifest-path $runtimeManifest $vendorOutput | Out-Null
     if ($LASTEXITCODE -ne 0) {
@@ -187,14 +223,15 @@ if (-not [string]::IsNullOrWhiteSpace($VendorDirectory)) {
     }
 }
 
-$absPackage = Join-Path $root "build\abs-release"
-& $cli compile-native (Join-Path $root "tools\abs\abs.apl") $absPackage
+$absPackage = Join-Path $stage ".abs-build"
+& $cli compile-auto-release (Join-Path $root "tools\abs\abs.apl") $absPackage
 if ($LASTEXITCODE -ne 0) {
     throw "Failed to compile the APL-owned ABS project tool."
 }
-$absExecutable = Join-Path $absPackage "target\debug\abs_compiled_native.exe"
+$absExecutable = Join-Path $absPackage "target\release\abs_compiled_native.exe"
 Copy-Item -LiteralPath $absExecutable -Destination (Join-Path $stage "abs_core.exe")
 Copy-Item -LiteralPath (Join-Path $root "tools\abs\abs.cmd") -Destination (Join-Path $stage "abs.cmd")
+Remove-Item -LiteralPath $absPackage -Recurse -Force -ErrorAction SilentlyContinue
 
 Get-ChildItem -LiteralPath (Join-Path $root "examples") -Filter "*.apl" -File |
     Copy-Item -Destination $exampleOutput
@@ -229,9 +266,30 @@ source = "libraries/source"
 "@
 Set-Content -LiteralPath (Join-Path $stage "apl-distribution.toml") -Value $distributionManifest -Encoding ascii
 
+# Include the cache after all build commands have had a chance to populate it.
+New-Item -ItemType Directory -Path $packagedPreludeCache -Force | Out-Null
+Get-ChildItem -LiteralPath $sharedPreludeCache -Force |
+    Copy-Item -Destination $packagedPreludeCache -Recurse -Force
+
 & (Join-Path $root "tools\verify_package.ps1") -PackageDirectory $stage
 if ($LASTEXITCODE -ne 0) {
     throw "APL package verification failed."
+}
+
+# PowerShell 5.1's ZIP writer rejects timestamps before the DOS/ZIP epoch.
+# Cargo's vendored source tree can legitimately preserve Unix-epoch mtimes;
+# normalize only the disposable staging tree before creating the archive.
+$zipEpoch = [datetime]::SpecifyKind([datetime]'1980-01-01 00:00:00', [DateTimeKind]::Local)
+Get-ChildItem -LiteralPath $stage -Recurse -Force | ForEach-Object {
+    if ($_.LastWriteTime -lt $zipEpoch) {
+        $_.LastWriteTime = $zipEpoch
+    }
+    if ($_.CreationTime -lt $zipEpoch) {
+        $_.CreationTime = $zipEpoch
+    }
+    if ($_.LastAccessTime -lt $zipEpoch) {
+        $_.LastAccessTime = $zipEpoch
+    }
 }
 
 if (Test-Path -LiteralPath $archive) {
@@ -243,6 +301,22 @@ if (Test-Path -LiteralPath $checksum) {
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $archive -CompressionLevel Optimal
 $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
 Set-Content -LiteralPath $checksum -Value "$hash  $([System.IO.Path]::GetFileName($archive))" -Encoding ascii
+
+if ($null -eq $previousPreludeCache) {
+    Remove-Item Env:APL_PRELUDE_CACHE_DIR -ErrorAction SilentlyContinue
+} else {
+    $env:APL_PRELUDE_CACHE_DIR = $previousPreludeCache
+}
+if ($null -eq $previousCargoTarget) {
+    Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+} else {
+    $env:CARGO_TARGET_DIR = $previousCargoTarget
+}
+if ($null -eq $previousCargoBuild) {
+    Remove-Item Env:CARGO_BUILD_BUILD_DIR -ErrorAction SilentlyContinue
+} else {
+    $env:CARGO_BUILD_BUILD_DIR = $previousCargoBuild
+}
 
 Write-Host "APL package: $stage"
 Write-Host "APL archive: $archive"

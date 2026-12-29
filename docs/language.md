@@ -301,7 +301,12 @@ AVInt std::main() {
 
 When timing alignment is required, use the explicit `TIMED_IF` form. It must
 have an `else` branch; the runtime evaluates all conditions and all branch
-bodies in a fixed order before selecting the first matching public flag:
+bodies in a fixed order, scans the complete condition vector, and only then
+selects the first matching public flag:
+
+This is not source-level `NOP` padding. The fixed work shape comes from running
+all allowed conditions and branch bodies; it does not promise hardware-level
+constant time across caches, allocation, FFI, or scheduling.
 
 ```apl
 secret::AUTO_VISIBLE_FLAG(token) {
@@ -377,6 +382,22 @@ An exact parameter contract is verified when the function is invoked. For an
 `anys` function, the returned value receives the highest secrecy level of the
 actual arguments; this prevents a generic helper from laundering a secret into
 an AV result. `std::main` remains the one special declaration form.
+
+Arguments may carry their parameter name as a readability annotation:
+
+```apl
+func anys VTime render(anys VTime value, anys Bool looped) {
+  return value
+}
+
+VTime result = render("frame", looped=true)
+```
+
+The annotation does not reorder arguments, create defaults, or change the
+runtime ABI. `looped=true` still occupies the second position. The checker
+requires the label to match the declared parameter at that position; an
+unknown, out-of-order, or unsupported named label is a compile error. Labels
+are erased after checking, so portable and native calls behave identically.
 
 Standard callable functions require `std::` in executable source:
 
@@ -462,12 +483,12 @@ fs::write_bytes("copy.bin", icon)
 `fs::exists(path)` and `fs::remove(path)` return `Bool`. Paths and file
 contents must be public values; filesystem access is an external boundary.
 
-### Typed DLL Imports (Windows)
+### Typed Shared-Library Imports
 
-Windows source may import a DLL by its simple filename and then declare the
+APL can import a simple DLL or ELF shared-library filename and then declare the
 specific exports it is allowed to call. A `DLLfunc` has no body: the compiler
-lowers it through the tracked Win64 capability boundary rather than exposing an
-arbitrary address call.
+lowers it through the tracked foreign-function capability boundary rather than
+exposing an arbitrary address call.
 
 ```apl
 include >> "kernel32.dll"
@@ -484,9 +505,19 @@ AVInt std::main() {
 }
 ```
 
+On Linux the same contract accepts versioned `.so` names. The ABI is lowered to
+SysV64 automatically:
+
+```apl
+include >> "libc.so.6"
+
+DLLfunc Int libc::getpid()
+```
+
 The namespace must exactly match the DLL stem (`kernel32.dll` ↔ `kernel32`),
 and each imported symbol needs its own declaration. Paths, duplicate DLL
 includes, a body after `DLLfunc`, and an undeclared namespace are rejected.
+For Linux, `libc.so.6` uses the namespace `libc` under the same rule.
 This avoids accidentally turning a string or integer into a free-form foreign
 call.
 
@@ -686,6 +717,11 @@ or source value respectively. `mark` revokes access, while parameterless
 `free` releases all marked owned allocations. `load(address, size,
 permissions, abi)` registers borrowed external memory; it is unloaded but
 never freed by APL.
+
+`memory::realloc(pointer, size)` resizes a live `malloc` allocation without
+changing its tracked ID. Existing bytes are preserved and newly added bytes
+are zeroed. Borrowed `load` records and runtime-owned records cannot be
+resized.
 
 `memory::write_le(pointer, offset, value, width)` writes the low 1, 2, 4, or
 8 bytes of an integer in little-endian order and returns `Bool`. It is intended

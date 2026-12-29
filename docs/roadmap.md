@@ -27,56 +27,50 @@ security primitive, not a general-purpose escape hatch.
 
 ## Near-Term Sequence
 
-1. Completed: public `exclude "symbol" << library` end to end,
-   including linker behavior, diagnostics, regression coverage, and the
-   packaged CLI/Studio toolchain.
-2. Completed: classes and their agreed identity, initialization, output,
-   inheritance, override, and exclusion rules.
-3. Completed: the tracked raw-memory library and pointer table after the
-   object model supplies suitable descriptors and identities.
-4. Paused as of 2026-12-02: further Windows backend expansion. Its DLL/typed-call capability layer is
-   implemented together with window registration, mutable window/control
-   defaults, child controls, pointer-free decoded message dispatch, and
-   RichEdit text/search, foreground/background/bold formatting with preserved
-   undo, fonts, notification masks, scrolling, and focus. Menus, external
-   icons, accelerators, configured file dialogs, synchronous/asynchronous
-    process capture, cancellation, and streaming stdin, plus an overridable `WindowApplication`
-    loop are also implemented. Native PE metadata and configurable application
-    icons are linked into generated executables. Fixed WNDPROC, enumeration,
-    timer, and thread callback endpoints are capability-gated and queued;
-    owned window timers, control enablement, client invalidation, client-size
-    queries, minimum-size constraints, batched backbuffer drawing for text,
-    lines, rectangles, ellipses, and polygons, APL-owned `CreateProcessW`
-    handles and anonymous stdin/stdout/stderr pipes with an explicit inherited
-    handle list, keyboard
-    accelerators, decoded mouse-wheel input, and scoped mouse capture for drag
-    handling are also available for GUI orchestration. Synchronous callback dispatch into
-    APL functions remains; its runtime boundary is specified in
-    `docs/windows-callbacks.md`. Preserve and fix this working surface, but do
-    not make full Win32 coverage a gate for other language work.
-5. Improve the speed of compiled programs first. `abs build` now uses a release
-   runtime; continue with typed native operations and measured inner-loop
-   improvements. Keep compilation speed a separate metric.
-6. Then broaden the usable baseline with networking, reliable diagnostics,
-   common library gaps, and project tooling. The threads contract and its
-   current host/portable implementations are complete; future work is limited
-   to backend ports and native lowering. Build each addition against the
-   smallest needed host primitives; full Windows or Linux API coverage is not
-   a prerequisite.
-7. Add a minimal tested Linux compilation path and system layer. Explore a
-   focused database library and `automod` after the shared interfaces they
-   require are stable; neither needs to become a core-language feature.
-   Keep WebAssembly as a separate target after the Linux path proves the
-   platform split. Decide its runtime and thread contract before promising
-   compatibility with native train programs.
-8. Reduce the Rust bridge from the build and runtime path after the measured
-   performance and target work has stable acceptance tests.
-9. Define a freestanding APL target: startup, linking, runtime, and a
-   hardware-facing library boundary. This is the milestone for beginning OS
-   development in APL. OS, threads, Linux, and library work can then continue
-   in parallel; each delivered target still needs a tested compiler path.
-   Use that boundary as the starting point for a KolibriOS target, with its own
-   executable format and runtime acceptance tests.
+Updated 2026-12-27. The first bootstrap sequence is complete through the
+portable release package and the initial Linux ELF slice. The next work is
+ordered by leverage rather than by operating-system API coverage:
+
+1. **Stabilization and release gate.** Keep the regression gate green; the
+   manifest-driven corpus runner is now in `tests/corpus.json` and
+   `tools/run_corpus.ps1`, and its `-CompareCli` mode has passed host/portable
+   differential checks. Next cover Studio/native paths and finish source-position
+   diagnostics. Remove compatibility behavior deliberately instead of making it
+   another permanent frontend.
+2. **Project metadata and static resources.** The first slice is implemented:
+   `proj.meta.toml` describes project identity, entrypoint, target, output
+   kind, icon, and `resources.embed`; native packages now carry a deterministic
+   bundle and the `resource` library reads it by logical name. Finish the
+   remaining target-specific staging for ELF/AppImage and richer metadata
+   validation before treating the package contract as stable.
+3. **APL data files.** The first source-shaped `.apd` slice is implemented.
+   `data::read` is a compile-time overlay with `force` and `soft` modes;
+   `data::getline` and `data::count` are explicit runtime readers. Typed
+   declarations, AV/ASV labels, lists, dictionaries, and `NONE` are preserved;
+   SASV serialization is rejected until a sealed format exists. Executable APL
+   statements are never accepted as data. Struct-valued records remain a
+   follow-up once the source-level struct value representation is finalized.
+4. **Named arguments.** Implemented as `foo(param, looped=true)` for
+   readability while keeping declaration order strict. Names annotate
+   positions; they never reorder, default, or dynamically dispatch parameters.
+   The checker validates names, types, and secrecy, then erases the labels
+   before runtime lowering.
+5. **Graphics in two layers.** The first target-neutral `gfx` command-buffer
+   slice is implemented: validated frame values, background clearing, batched
+  rectangles/lines/ellipses, and read-only metadata queries work without a
+  window or backend. The Win32 backbuffer adapter is now implemented through
+  `winABS::paint_gfx_frame`; next add Vulkan/wgpu and the higher-level animation
+  layer with immutable frame handles, named fragments, loop modes, and
+  non-blocking `update`/`play` operations.
+6. **Native optimization and platform expansion.** Continue measured typed
+   lowering and call-site fusion, then make Linux ELF/AppImage repeatable and
+   define the WASM runtime/thread contract. AArch64 and KolibriOS follow the
+   shared ABI and freestanding startup work.
+7. **Resume self-hosting and Studio rewrite later.** The APL-owned launcher,
+   input validation, status framing, and caches remain in place, but further
+   Rust-bridge reduction is paused until the resource/data/graphics contracts
+   are stable. Studio migration to APL starts only after those system APIs can
+   replace the existing Rust/Win32 shell incrementally.
 
 The goal is useful breadth rather than complete coverage of one operating
 system API. Resume major Windows library work only when a concrete program
@@ -104,11 +98,15 @@ single source and resolves its included dependencies. Metadata-driven
 multi-source builds and a dedicated library-check command remain package-format
 work.
 
-The package manager follows the network library rather than preceding it. It
-should be written primarily in APL and use the same TOML metadata consumed by
-the compiler. The installer-owned library directory is immutable; user
-packages live under `%LOCALAPPDATA%\APL\packages`, while projects may pin local
-dependencies without changing the global store.
+The package manager follows the network library rather than preceding it. The
+first standalone `badian` implementation now owns package metadata, stable IDs,
+dependency records, lockfile checksums, ZIP/tar archive selection, an explicit
+`in dir` store override, and `publish from <repository-url>` validation. It is
+written primarily in APL and uses the same explicit metadata style as the
+compiler; the separate registry remains a small APD index served by a repository
+workflow. The installer-owned library directory is immutable; the default
+project-local store is `.badian/packages`, while `in dir <path>` selects a
+shared or machine-wide store without changing the package identity.
 
 The first source modules are math, console, bit operations, calendar datetime,
 deterministic random operations, monotonic timers, crypto, classes, tracked raw
@@ -116,15 +114,10 @@ memory, filesystem, portable `sys`/`path`, the host-backed threads contract,
 and the initial Windows system module. The experimental `net` contract now has a portable host TCP
 backend, with minimal TLS-backed `httpA` and `wssA` layers implemented above
 it. These layers intentionally omit persistent HTTP and advanced WebSocket
-frames. Other
-planned packages include wall-clock time, text, formatting, containers,
-higher-level allocators, foreign interfaces, build/packaging, databases, code
-modification, and the full Linux system module.
-
-`automod` is planned with two versions: a wider VM implementation and a
-compiled implementation for the operations that can be supported there. The
-exact shared and backend-specific operations are still to be designed; VM-only
-operations must be identified explicitly when compiling a program.
+frames. Other planned packages include wall-clock time, text, formatting,
+containers, higher-level allocators, foreign interfaces, build/packaging,
+databases, and the full Linux system module. Automatic source modification is
+intentionally not part of the current roadmap.
 
 The lightweight `threads` package is complete for the current host and
 portable backends: M:N virtual trains, exclusive state-owning stations, a
@@ -134,6 +127,66 @@ snapshot or ownership transfer are covered by executable examples. The
 intrinsic API is shipped through the explicit `threads` contract module. The
 remaining thread work is native lowering and later platform ports, not a new
 language contract. The full contract is recorded in `docs/threads.md`.
+
+## Project Metadata And Resources
+
+Projects use a root `proj.meta.toml` for build-facing metadata rather than
+scattering flags through shell commands. The first implementation covers the
+project name and version, entrypoint, target, output kind, application icon,
+and a list of resources to embed. Resource paths are normalized relative to the
+project root, duplicate logical names are rejected, and the resulting bundle
+is deterministic. The `resource` APL library exposes read-only text/bytes,
+existence, size, and prefix listing; `apl run` uses the same logical names from
+the project root, while native packages embed the bytes. The old sibling
+`file.build.toml` icon form remains a compatibility fallback.
+
+Small and medium resources such as `.ico`, `.png`, audio, and shader files may
+be linked into the executable. The runtime sees them through logical names and
+read-only handles; target-specific packaging decides whether the bytes become
+a PE resource, an ELF section, or an AppImage `AppDir` file. Resource data is
+not executable APL code.
+
+## APL Data Format
+
+`.apd` is a source-shaped data format, not a JSON replacement with an implicit
+dynamic object model. The implemented slice stores typed declarations and
+values, including per-value `AV`/`ASV` labels, lists, dictionaries, and `NONE`.
+Struct-valued records are reserved for the next data-format revision.
+
+`data::read("force", "file.apd")` is a compile-time overlay: matching
+declarations replace source defaults, while `soft` leaves existing declarations
+untouched and fills only missing names. The checker validates types, secrecy,
+and source positions before an executable is produced. Runtime data loading is
+separate: `data::getline(index, path)` returns one parsed value with its type
+and protection, and `data::count(path)` reports the number of logical records.
+The runtime parser accepts literals and data containers only; it never executes
+functions or statements from an `.apd` file. Open `SASV` values cannot be
+serialized without an explicit sealed/encrypted operation.
+
+## Named Arguments
+
+Calls may annotate any positional argument for readability:
+
+```apl
+foo(param, looped=true)
+```
+
+Names are checked against the declared parameter at the same position. They do
+not reorder arguments, create defaults, or change the runtime ABI; after
+checking, the labels are erased. Unknown, duplicated, or out-of-order names are
+compile errors, and parameter names travel in `.aplmod` signatures for
+separately compiled libraries.
+
+## Graphics
+
+Graphics will have two layers. The low-level `gfx` contract owns surfaces,
+textures, buffers, drawing, and presentation behind a target-neutral backend
+(initially Vulkan, `wgpu`, or another suitable system backend). The higher-level
+animation layer owns immutable frame handles, named fragments, loop modes, and
+non-blocking playback/update operations. It should support operations equivalent
+to creating a frame list, defining a fragment over an inclusive frame range,
+and playing that fragment without exposing backend pointers or requiring a
+global animation state.
 
 ## Data And Object Facilities
 

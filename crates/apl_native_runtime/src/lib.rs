@@ -8,6 +8,8 @@
 //! caller and satisfies that contract.
 
 use apl_crypto::{sha1, sha256, sha3_384, sha512};
+use apl_core::{Expression, ProtectionLevel, Statement, Value as AstValue, VariableKind};
+use apl_parser;
 use apl_raw_memory::{
     AbiSignature, Descriptor, RawMemoryTable, ScopePolicy, State as RawMemoryState,
     DESCRIPTOR_MAGIC,
@@ -25,7 +27,7 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, IsTerminal, Read, Write},
-    net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs},
+    net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket},
     process::{Command, Stdio},
     ptr,
     rc::Rc,
@@ -206,6 +208,123 @@ enum Data {
     List(Rc<Vec<Value>>),
     Dict(Rc<Dictionary>),
     None,
+}
+
+const RESOURCE_BUNDLE_MAGIC: &[u8] = b"APLRES1\0";
+const RESOURCE_URI_PREFIX: &str = "resource://";
+
+#[derive(Debug, Default)]
+struct ResourceBundle {
+    entries: BTreeMap<String, Vec<u8>>,
+}
+
+impl ResourceBundle {
+    fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() < RESOURCE_BUNDLE_MAGIC.len() + 4
+            || &bytes[..RESOURCE_BUNDLE_MAGIC.len()] != RESOURCE_BUNDLE_MAGIC
+        {
+            return Err("invalid APL resource bundle magic".to_owned());
+        }
+        let mut cursor = RESOURCE_BUNDLE_MAGIC.len();
+        let count = read_bundle_u32(bytes, &mut cursor)? as usize;
+        let mut entries = BTreeMap::new();
+        for _ in 0..count {
+            let name_len = read_bundle_u32(bytes, &mut cursor)? as usize;
+            let data_len = usize::try_from(read_bundle_u64(bytes, &mut cursor)?)
+                .map_err(|_| "APL resource bundle entry is too large".to_owned())?;
+            let name_bytes = read_bundle_slice(bytes, &mut cursor, name_len)?;
+            let name = std::str::from_utf8(name_bytes)
+                .map_err(|_| "APL resource bundle contains a non-UTF-8 name".to_owned())?;
+            let name = normalize_resource_name(name)?;
+            let data = read_bundle_slice(bytes, &mut cursor, data_len)?.to_vec();
+            if entries.insert(name.clone(), data).is_some() {
+                return Err(format!("APL resource bundle contains duplicate `{name}`"));
+            }
+        }
+        if cursor != bytes.len() {
+            return Err("APL resource bundle has trailing bytes".to_owned());
+        }
+        Ok(Self { entries })
+    }
+
+    fn read(&self, name: &str) -> Option<&[u8]> {
+        self.entries.get(name).map(Vec::as_slice)
+    }
+
+    fn exists(&self, name: &str) -> bool {
+        self.entries.contains_key(name)
+    }
+
+    fn list(&self, prefix: &str) -> Vec<String> {
+        let prefix = if prefix.is_empty() {
+            String::new()
+        } else {
+            format!("{prefix}/")
+        };
+        let mut names = BTreeMap::<String, ()>::new();
+        for name in self.entries.keys() {
+            if let Some(rest) = name.strip_prefix(&prefix) {
+                if rest.is_empty() {
+                    continue;
+                }
+                let first = rest.split('/').next().unwrap_or(rest);
+                names.insert(first.to_owned(), ());
+            }
+        }
+        names.into_keys().collect()
+    }
+}
+
+fn read_bundle_slice<'a>(bytes: &'a [u8], cursor: &mut usize, length: usize) -> Result<&'a [u8], String> {
+    let end = cursor
+        .checked_add(length)
+        .filter(|end| *end <= bytes.len())
+        .ok_or_else(|| "truncated APL resource bundle".to_owned())?;
+    let value = &bytes[*cursor..end];
+    *cursor = end;
+    Ok(value)
+}
+
+fn read_bundle_u32(bytes: &[u8], cursor: &mut usize) -> Result<u32, String> {
+    let value = read_bundle_slice(bytes, cursor, 4)?;
+    Ok(u32::from_le_bytes(value.try_into().expect("resource bundle u32")))
+}
+
+fn read_bundle_u64(bytes: &[u8], cursor: &mut usize) -> Result<u64, String> {
+    let value = read_bundle_slice(bytes, cursor, 8)?;
+    Ok(u64::from_le_bytes(value.try_into().expect("resource bundle u64")))
+}
+
+fn normalize_resource_name(name: &str) -> Result<String, String> {
+    if name.is_empty() || name.contains('\0') {
+        return Err("resource name must not be empty or contain NUL".to_owned());
+    }
+    let name = name.replace('\\', "/");
+    if name.starts_with('/') || name.split('/').next().is_some_and(|part| part.ends_with(':')) {
+        return Err(format!("resource name `{name}` must be relative"));
+    }
+    let mut parts = Vec::new();
+    for part in name.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return Err(format!("resource name `{name}` may not contain `..`")),
+            value => parts.push(value),
+        }
+    }
+    if parts.is_empty() {
+        return Err(format!("resource name `{name}` must not be empty"));
+    }
+    Ok(parts.join("/"))
+}
+
+fn resource_uri_name(path: &str) -> Result<String, String> {
+    let name = path
+        .strip_prefix(RESOURCE_URI_PREFIX)
+        .ok_or_else(|| "not a resource URI".to_owned())?;
+    if name.is_empty() {
+        return Ok(String::new());
+    }
+    normalize_resource_name(name)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -401,6 +520,108 @@ impl Value {
     }
 }
 
+fn native_apd_records(path: &str) -> Result<Vec<Statement>, String> {
+    let source = fs::read_to_string(path)
+        .map_err(|error| format!("data file `{path}` could not be read: {error}"))?;
+    let program = apl_parser::parse_program(&source).map_err(|error| {
+        format!("invalid APD file `{path}` at {}:{}: {}", error.line, error.column, error.message)
+    })?;
+    if program.statements.iter().all(|statement| matches!(
+        statement,
+        Statement::VariableDecl(_) | Statement::ListDecl(_) | Statement::DictDecl(_)
+    )) {
+        Ok(program.statements)
+    } else {
+        Err(format!("APD file `{path}` may contain only typed, list, and dict declarations"))
+    }
+}
+
+fn native_apd_protection(kind: VariableKind) -> Protection {
+    match kind {
+        VariableKind::Av => Protection::Av,
+        VariableKind::Asv => Protection::Asv,
+        VariableKind::Sasv => Protection::Sasv,
+    }
+}
+
+fn native_apd_value(expression: &Expression) -> Result<Value, String> {
+    match expression {
+        Expression::Literal(value) => Ok(match value {
+            AstValue::Int(value) => Value::new(Data::Int(*value), Protection::Av),
+            AstValue::Float(value) => Value::new(Data::Float(*value), Protection::Av),
+            AstValue::Bool(value) => Value::new(Data::Bool(*value), Protection::Av),
+            AstValue::Str(value) => Value::str(value.clone()),
+            AstValue::Bytes(value) => Value::new(Data::Bytes(value.clone()), Protection::Av),
+            AstValue::Json(value) => Value::new(Data::Json(value.clone()), Protection::Av),
+        }),
+        Expression::None => Ok(Value::none(Protection::Av)),
+        Expression::ListLiteral(elements) => {
+            let values = elements
+                .iter()
+                .map(|element| {
+                    let value = native_apd_value(&element.value)?;
+                    Ok(match element.protection {
+                        Some(ProtectionLevel::Sasv) => return Err("SASV values require an explicit sealed APD operation".to_owned()),
+                        Some(ProtectionLevel::Av) => value.with_protection(Protection::Av),
+                        Some(ProtectionLevel::Asv) => value.with_protection(Protection::Asv),
+                        None => value,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(Value::list(values))
+        }
+        _ => Err("APD values may not execute expressions or reference program state".to_owned()),
+    }
+}
+
+fn native_apd_statement_value(statement: &Statement) -> Result<Value, String> {
+    match statement {
+        Statement::VariableDecl(decl) => {
+            if decl.kind == VariableKind::Sasv {
+                return Err("SASV values require an explicit sealed APD operation".to_owned());
+            }
+            Ok(native_apd_value(&decl.initial_value)?.with_protection(native_apd_protection(decl.kind)))
+        }
+        Statement::ListDecl(decl) => {
+            let values = decl.elements.iter().map(|element| {
+                let value = native_apd_value(&element.value)?;
+                match element.protection {
+                    Some(ProtectionLevel::Sasv) => Err("SASV values require an explicit sealed APD operation".to_owned()),
+                    Some(ProtectionLevel::Av) => Ok(value.with_protection(Protection::Av)),
+                    Some(ProtectionLevel::Asv) => Ok(value.with_protection(Protection::Asv)),
+                    None => Ok(value),
+                }
+            }).collect::<Result<Vec<_>, String>>()?;
+            Ok(Value::list(values))
+        }
+        Statement::DictDecl(decl) => {
+            let mut entries = HashMap::new();
+            let mut protection = Protection::Av;
+            for entry in &decl.entries {
+                if entry.kind == VariableKind::Sasv {
+                    return Err("SASV values require an explicit sealed APD operation".to_owned());
+                }
+                let entry_protection = native_apd_protection(entry.kind);
+                let descriptor = DictionaryEntry {
+                    value_type: entry.value_type.to_string(),
+                    protection: entry_protection,
+                    values: Vec::new(),
+                };
+                let mut values = Vec::with_capacity(entry.reserves.len() + 1);
+                for expression in std::iter::once(&entry.value).chain(entry.reserves.iter()) {
+                    values.push(dictionary_store(&descriptor, native_apd_value(expression)?.with_protection(entry_protection))?);
+                }
+                protection = protection.max(entry_protection);
+                if entries.insert(DictionaryKey::Text(entry.key.clone()), DictionaryEntry { values, ..descriptor }).is_some() {
+                    return Err(format!("duplicate APD dict key `{}`", entry.key));
+                }
+            }
+            Ok(Value::new(Data::Dict(Rc::new(Dictionary { entries, depth: 0 })), protection))
+        }
+        _ => Err("invalid APD record".to_owned()),
+    }
+}
+
 fn native_descriptor(descriptor: Descriptor) -> Value {
     Value::list(vec![
         Value::str(DESCRIPTOR_MAGIC),
@@ -429,6 +650,27 @@ fn native_net_port(value: &Value, label: &str) -> Result<u16, String> {
     u16::try_from(port)
         .ok()
         .ok_or_else(|| format!("{label} must be between 0 and 65535"))
+}
+
+fn native_hostname() -> String {
+    std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            #[cfg(unix)]
+            {
+                std::fs::read_to_string("/etc/hostname")
+                    .ok()
+                    .map(|value| value.trim().to_owned())
+                    .filter(|value| !value.is_empty())
+            }
+            #[cfg(not(unix))]
+            {
+                None
+            }
+        })
+        .unwrap_or_default()
 }
 
 fn native_str(value: &Value, label: &str) -> Result<String, String> {
@@ -659,6 +901,7 @@ enum NativeNetSocket {
     #[cfg(target_os = "linux")]
     TlsStream(StreamOwned<ClientConnection, TcpStream>),
     Listener(TcpListener),
+    Datagram(UdpSocket),
 }
 
 #[cfg(target_os = "linux")]
@@ -724,6 +967,7 @@ impl NativeNet {
             #[cfg(target_os = "linux")]
             Some(NativeNetSocket::TlsStream(stream)) => stream.write(payload).map_err(|error| error.to_string()),
             Some(NativeNetSocket::Listener(_)) => Err(format!("network ID `{id}` is a listener, not a stream")),
+            Some(NativeNetSocket::Datagram(_)) => Err(format!("network ID `{id}` is a datagram socket; use net::udp_send_to")),
             None => Err(format!("unknown network socket ID `{id}`")),
         }
     }
@@ -738,6 +982,10 @@ impl NativeNet {
             Some(NativeNetSocket::Listener(_)) => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "network ID is a listener, not a stream",
+            )),
+            Some(NativeNetSocket::Datagram(_)) => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "network ID is a datagram socket; use net::udp_receive_from",
             )),
             None => Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -763,6 +1011,11 @@ impl NativeNet {
                 stream.get_mut().set_write_timeout(timeout).map_err(|error| error.to_string())?;
             }
             Some(NativeNetSocket::Listener(_)) => return Err(format!("network ID `{id}` is a listener, not a stream")),
+            Some(NativeNetSocket::Datagram(socket)) => {
+                socket.set_nonblocking(timeout.is_none()).map_err(|error| error.to_string())?;
+                socket.set_read_timeout(timeout).map_err(|error| error.to_string())?;
+                socket.set_write_timeout(timeout).map_err(|error| error.to_string())?;
+            }
             None => return Err(format!("unknown network socket ID `{id}`")),
         }
         Ok(())
@@ -782,12 +1035,38 @@ impl NativeNet {
             Some(NativeNetSocket::TlsStream(_)) => {
                 return Err(format!("network ID `{id}` is a stream, not a listener"));
             }
+            Some(NativeNetSocket::Datagram(_)) => {
+                return Err(format!("network ID `{id}` is a datagram socket, not a listener"));
+            }
             None => return Err(format!("unknown network listener ID `{id}`")),
         };
         match listener.accept() {
             Ok((stream, _)) => Ok(Some(stream)),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
             Err(_) => Ok(None),
+        }
+    }
+
+    fn send_datagram(&mut self, id: i64, target: &str, port: u16, payload: &[u8]) -> Result<usize, String> {
+        let socket = match self.sockets.get_mut(&id) {
+            Some(NativeNetSocket::Datagram(socket)) => socket,
+            Some(_) => return Err("net::udp_send_to requires a datagram socket".to_owned()),
+            None => return Err(format!("unknown network socket ID `{id}`")),
+        };
+        let Ok(addresses) = (target, port).to_socket_addrs() else {
+            return Err("net::udp_send_to could not resolve target".to_owned());
+        };
+        let Some(address) = addresses.into_iter().next() else {
+            return Err("net::udp_send_to target has no addresses".to_owned());
+        };
+        socket.send_to(payload, address).map_err(|error| error.to_string())
+    }
+
+    fn receive_datagram(&mut self, id: i64, buffer: &mut [u8]) -> Result<(usize, SocketAddr), io::Error> {
+        match self.sockets.get_mut(&id) {
+            Some(NativeNetSocket::Datagram(socket)) => socket.recv_from(buffer),
+            Some(_) => Err(io::Error::new(io::ErrorKind::InvalidInput, "net::udp_receive_from requires a datagram socket")),
+            None => Err(io::Error::new(io::ErrorKind::NotFound, "unknown network socket ID")),
         }
     }
 
@@ -829,6 +1108,10 @@ impl RuntimeInput {
     }
 }
 
+/// Compatibility parser for users who launch a native executable directly.
+/// CLI-launched programs use `APLARGS2` after APL has validated the raw flags;
+/// keeping this fallback preserves existing standalone binaries while the
+/// process boundary is migrated away from Rust-owned flag policy.
 fn parse_numbered_input_arguments(arguments: &[String]) -> Result<InputArguments, String> {
     let mut values = InputArguments::default();
     let mut cursor = 0;
@@ -883,12 +1166,100 @@ pub struct NativeContext {
     net: NativeNet,
     raw_memory: RawMemoryTable,
     windows: WindowsHost,
+    resources: ResourceBundle,
 }
 
 const INTERACTIVE_STDIN_ENV: &str = "APL_INTERACTIVE_STDIN";
+const INPUT_ARGUMENTS_FRAME_ENV: &str = "APL_INPUT_ARGUMENTS_FRAME";
+const INPUT_ARGUMENTS_FRAME_PROTOCOL: &str = "APLARGS2:";
 
 fn interactive_stdin_requested(value: Option<&OsStr>) -> bool {
     value.is_some_and(|value| value == "1" || value == "true")
+}
+
+fn take_argument_field<'a>(payload: &mut &'a str) -> Option<&'a str> {
+    let end = payload.find(':')?;
+    let field = &payload[..end];
+    *payload = &payload[end + 1..];
+    Some(field)
+}
+
+fn take_argument_count(payload: &mut &str) -> Option<usize> {
+    take_argument_field(payload)?.parse().ok()
+}
+
+fn take_argument_chars<'a>(payload: &mut &'a str, count: usize) -> Option<&'a str> {
+    if count == 0 {
+        return Some("");
+    }
+    let mut byte_end = 0;
+    let mut chars = payload.char_indices();
+    for _ in 0..count {
+        let (offset, ch) = chars.next()?;
+        byte_end = offset + ch.len_utf8();
+    }
+    let value = &payload[..byte_end];
+    *payload = &payload[byte_end..];
+    Some(value)
+}
+
+/// Decode the already-normalized argument transport emitted by the APL/CLI
+/// boundary.  This deliberately does not accept flag spelling: grammar and
+/// duplicate checks happened in `bootstrap.parse_input_arguments_report`.
+fn decode_input_arguments_frame(frame: &str) -> Result<InputArguments, String> {
+    let Some(mut payload) = frame.strip_prefix(INPUT_ARGUMENTS_FRAME_PROTOCOL) else {
+        return Err("invalid APL input argument frame protocol".to_owned());
+    };
+    let pair_count = take_argument_count(&mut payload)
+        .ok_or_else(|| "invalid APL input argument frame count".to_owned())?;
+    let mut values = InputArguments::default();
+    enum ArgumentKey {
+        Number(usize),
+        Name(String),
+    }
+
+    for _ in 0..pair_count {
+        let kind = take_argument_field(&mut payload)
+            .ok_or_else(|| "truncated APL input argument frame kind".to_owned())?;
+        let key = match kind {
+            "N" => {
+                let slot = take_argument_count(&mut payload)
+                    .filter(|slot| *slot > 0)
+                    .ok_or_else(|| "invalid normalized input slot".to_owned())?;
+                ArgumentKey::Number(slot)
+            }
+            "S" => {
+                let name_count = take_argument_count(&mut payload)
+                    .ok_or_else(|| "invalid normalized input name length".to_owned())?;
+                let name = take_argument_chars(&mut payload, name_count)
+                    .ok_or_else(|| "truncated normalized input name".to_owned())?;
+                ArgumentKey::Name(name.to_owned())
+            }
+            _ => return Err("invalid normalized input argument kind".to_owned()),
+        };
+
+        let value_count = take_argument_count(&mut payload)
+            .ok_or_else(|| "invalid normalized input value length".to_owned())?;
+        let value = take_argument_chars(&mut payload, value_count)
+            .ok_or_else(|| "truncated normalized input value".to_owned())?;
+        match key {
+            ArgumentKey::Number(slot) => {
+                if values.numbered.insert(slot, value.to_owned()).is_some() {
+                    return Err(format!("duplicate normalized input slot `-{slot}`"));
+                }
+            }
+            ArgumentKey::Name(name) => {
+                if values.named.insert(name.clone(), value.to_owned()).is_some() {
+                    return Err(format!("duplicate normalized input name `-{name}`"));
+                }
+            }
+        }
+    }
+
+    if !payload.is_empty() {
+        return Err("trailing bytes in APL input argument frame".to_owned());
+    }
+    Ok(values)
 }
 
 impl NativeContext {
@@ -897,6 +1268,14 @@ impl NativeContext {
     }
 
     fn new_with_arguments(input: Vec<String>, arguments: InputArguments) -> Self {
+        Self::new_with_arguments_and_resources(input, arguments, ResourceBundle::default())
+    }
+
+    fn new_with_arguments_and_resources(
+        input: Vec<String>,
+        arguments: InputArguments,
+        resources: ResourceBundle,
+    ) -> Self {
         Self {
             stack: Vec::new(),
             absolute: HashMap::new(),
@@ -915,6 +1294,7 @@ impl NativeContext {
             net: NativeNet::default(),
             raw_memory: RawMemoryTable::new(),
             windows: WindowsHost::default(),
+            resources,
         }
     }
 
@@ -942,6 +1322,25 @@ impl NativeContext {
     }
 
     pub fn from_process() -> io::Result<Self> {
+        Self::from_process_with_resources(&[])
+    }
+
+    pub fn from_process_with_resources(bundle: &[u8]) -> io::Result<Self> {
+        let resources = if bundle.is_empty() {
+            ResourceBundle::default()
+        } else {
+            ResourceBundle::from_bytes(bundle)
+                .map_err(|message| io::Error::new(io::ErrorKind::InvalidData, message))?
+        };
+        if let Some(frame) = env::var_os(INPUT_ARGUMENTS_FRAME_ENV) {
+            let frame = frame.into_string().map_err(|_| {
+                invalid_input_frame("APL input argument frame must contain valid Unicode")
+            })?;
+            return Self::from_stdin_with_bound_arguments_and_resources(
+                decode_input_arguments_frame(&frame), resources,
+            );
+        }
+
         let arguments = env::args_os()
             .skip(1)
             .map(|argument| {
@@ -950,28 +1349,52 @@ impl NativeContext {
                 })
             })
             .collect::<io::Result<Vec<_>>>()?;
-        Self::from_stdin_with_arguments(arguments)
+        Self::from_stdin_with_arguments_and_resources(arguments, resources)
+    }
+
+    fn from_stdin_with_bound_arguments_and_resources(
+        arguments: Result<InputArguments, String>,
+        resources: ResourceBundle,
+    ) -> io::Result<Self> {
+        let arguments = arguments
+            .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
+        Self::from_stdin_with_parsed_arguments_and_resources(arguments, resources)
     }
 
     fn from_stdin_with_arguments(arguments: Vec<String>) -> io::Result<Self> {
+        Self::from_stdin_with_arguments_and_resources(arguments, ResourceBundle::default())
+    }
+
+    fn from_stdin_with_arguments_and_resources(
+        arguments: Vec<String>,
+        resources: ResourceBundle,
+    ) -> io::Result<Self> {
         let arguments = parse_numbered_input_arguments(&arguments)
             .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
+        Self::from_stdin_with_parsed_arguments_and_resources(arguments, resources)
+    }
+
+    fn from_stdin_with_parsed_arguments_and_resources(
+        arguments: InputArguments,
+        resources: ResourceBundle,
+    ) -> io::Result<Self> {
         let forced_interactive = interactive_stdin_requested(env::var_os(INTERACTIVE_STDIN_ENV).as_deref());
         if io::stdin().is_terminal() || forced_interactive {
-            let mut context = Self::new_with_arguments(Vec::new(), arguments);
+            let mut context = Self::new_with_arguments_and_resources(Vec::new(), arguments, resources);
             context.interactive_input = true;
             return Ok(context);
         }
         let mut source = Vec::new();
         io::stdin().read_to_end(&mut source)?;
         if let Some(values) = decode_input_frame(&source)? {
-            return Ok(Self::new_with_arguments(values, arguments));
+            return Ok(Self::new_with_arguments_and_resources(values, arguments, resources));
         }
         let source =
             String::from_utf8(source).map_err(|_| invalid_input_frame("APL stdin is not UTF-8"))?;
-        Ok(Self::new_with_arguments(
+        Ok(Self::new_with_arguments_and_resources(
             source.lines().map(str::to_owned).collect(),
             arguments,
+            resources,
         ))
     }
 
@@ -1724,6 +2147,48 @@ pub unsafe extern "C" fn apl_rt_builtin_sys_cpu_count(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_sys_pid(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 0, |_, _| {
+        Ok(Value::new(Data::Int(std::process::id() as i64), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_sys_hostname(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 0, |_, _| Ok(Value::str(native_hostname())))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_sys_executable(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 0, |_, _| {
+        let path = std::env::current_exe()
+            .map_err(|error| format!("sys::executable failed: {error}"))?
+            .to_string_lossy()
+            .into_owned();
+        Ok(Value::str(path))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_sys_temp_dir(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 0, |_, _| {
+        Ok(Value::str(std::env::temp_dir().to_string_lossy().into_owned()))
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn apl_rt_builtin_sys_path_separator(
     context: *mut NativeContext,
     _targets: *const *const AbiRecord,
@@ -1763,7 +2228,11 @@ pub unsafe extern "C" fn apl_rt_builtin_windows_get_procedure(
             1,
             "rx",
             Some(AbiSignature {
-                convention: "win64".to_owned(),
+                convention: if cfg!(windows) {
+                    "win64".to_owned()
+                } else {
+                    "sysv64".to_owned()
+                },
                 argument_types,
                 result_type,
             }),
@@ -3142,6 +3611,25 @@ pub unsafe extern "C" fn apl_rt_builtin_net_listen(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_net_udp_bind(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 2, |context, args| {
+        native_net_public(&args[0], "network UDP host")?;
+        native_net_public(&args[1], "network UDP port")?;
+        let host = native_str(&args[0], "net::udp_bind host")?;
+        let port = native_net_port(&args[1], "net::udp_bind port")?;
+        let Ok(socket) = UdpSocket::bind((host.as_str(), port)) else {
+            return Ok(Value::none(Protection::Av));
+        };
+        let _ = socket.set_nonblocking(true);
+        let id = context.net.insert(NativeNetSocket::Datagram(socket))?;
+        Ok(Value::new(Data::Int(id), Protection::Av))
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn apl_rt_builtin_net_accept(
     context: *mut NativeContext,
     _targets: *const *const AbiRecord,
@@ -3206,6 +3694,60 @@ pub unsafe extern "C" fn apl_rt_builtin_net_receive(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_net_udp_send_to(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 4, |context, args| {
+        native_net_public(&args[0], "network UDP socket ID")?;
+        native_net_public(&args[1], "network UDP host")?;
+        native_net_public(&args[2], "network UDP port")?;
+        native_net_public(&args[3], "network UDP payload")?;
+        let socket = native_int(&args[0], "net::udp_send_to socket")?;
+        let host = native_str(&args[1], "net::udp_send_to host")?;
+        let port = native_net_port(&args[2], "net::udp_send_to port")?;
+        let Data::Bytes(payload) = &args[3].data else {
+            return Err("net::udp_send_to payload must be Bytes".to_owned());
+        };
+        let sent = context
+            .net
+            .send_datagram(socket, &host, port, payload)
+            .map_err(|error| format!("net::udp_send_to failed: {error}"))?;
+        Ok(Value::new(Data::Int(sent as i64), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_net_udp_receive_from(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 2, |context, args| {
+        native_net_public(&args[0], "network UDP socket ID")?;
+        native_net_public(&args[1], "network UDP receive limit")?;
+        let socket = native_int(&args[0], "net::udp_receive_from socket")?;
+        let limit = native_int(&args[1], "net::udp_receive_from limit")?;
+        if !(0..=16 * 1024 * 1024).contains(&limit) {
+            return Err("net::udp_receive_from limit must be between 0 and 16777216".to_owned());
+        }
+        let mut buffer = vec![0u8; limit as usize];
+        let (received, address) = match context.net.receive_datagram(socket, &mut buffer) {
+            Ok(value) => value,
+            Err(error)
+                if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) =>
+                    return Ok(Value::none(Protection::Av)),
+            Err(error) => return Err(format!("net::udp_receive_from failed: {error}")),
+        };
+        buffer.truncate(received);
+        Ok(Value::list(vec![
+            Value::new(Data::Bytes(buffer), Protection::Av),
+            Value::str(address.ip().to_string()),
+            Value::new(Data::Int(i64::from(address.port())), Protection::Av),
+        ]))
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn apl_rt_builtin_net_close(
     context: *mut NativeContext,
     _targets: *const *const AbiRecord,
@@ -3223,6 +3765,7 @@ pub unsafe extern "C" fn apl_rt_builtin_net_close(
             #[cfg(target_os = "linux")]
             NativeNetSocket::TlsStream(mut stream) => { let _ = stream.get_mut().shutdown(Shutdown::Both); }
             NativeNetSocket::Listener(_) => {}
+            NativeNetSocket::Datagram(_) => {}
         }
         Ok(Value::new(Data::Bool(true), Protection::Av))
     })
@@ -3253,14 +3796,23 @@ pub unsafe extern "C" fn apl_rt_builtin_fs_read(
     context: *mut NativeContext,
     _targets: *const *const AbiRecord,
 ) -> i32 {
-    builtin(context, 1, |_, args| {
+    builtin(context, 1, |context, args| {
         if args[0].protection != Protection::Av {
             return Err("refusing secret filesystem path".to_owned());
         }
         let path = native_str(&args[0], "fs::read path")?;
-        Ok(match fs::read_to_string(path) {
-            Ok(value) => Value::str(value),
-            Err(_) => Value::none(Protection::Av),
+        let result = if path.starts_with(RESOURCE_URI_PREFIX) {
+            resource_uri_name(&path)
+                .ok()
+                .and_then(|name| context.resources.read(&name))
+                .map(|value| String::from_utf8(value.to_vec()).ok())
+                .flatten()
+        } else {
+            fs::read_to_string(path).ok()
+        };
+        Ok(match result {
+            Some(value) => Value::str(value),
+            None => Value::none(Protection::Av),
         })
     })
 }
@@ -3270,15 +3822,60 @@ pub unsafe extern "C" fn apl_rt_builtin_fs_read_bytes(
     context: *mut NativeContext,
     _targets: *const *const AbiRecord,
 ) -> i32 {
-    builtin(context, 1, |_, args| {
+    builtin(context, 1, |context, args| {
         if args[0].protection != Protection::Av {
             return Err("refusing secret filesystem path".to_owned());
         }
         let path = native_str(&args[0], "fs::read_bytes path")?;
-        Ok(match fs::read(path) {
-            Ok(value) => Value::new(Data::Bytes(value), Protection::Av),
-            Err(_) => Value::none(Protection::Av),
-        })
+        let value = if path.starts_with(RESOURCE_URI_PREFIX) {
+            resource_uri_name(&path)
+                .ok()
+                .and_then(|name| context.resources.read(&name))
+                .map(ToOwned::to_owned)
+        } else {
+            fs::read(path).ok()
+        };
+        Ok(value
+            .map(|value| Value::new(Data::Bytes(value), Protection::Av))
+            .unwrap_or_else(|| Value::none(Protection::Av)))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_data_getline(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 2, |_, args| {
+        if args[1].effective_protection() != Protection::Av {
+            return Err("refusing secret APD path".to_owned());
+        }
+        let index = native_int(&args[0], "data::getline index")?;
+        if index < 0 {
+            return Ok(Value::none(Protection::Av));
+        }
+        let path = native_str(&args[1], "data::getline path")?;
+        let records = native_apd_records(&path)?;
+        let Some(statement) = records.get(usize::try_from(index).map_err(|_| "data::getline index is too large".to_owned())?) else {
+            return Ok(Value::none(Protection::Av));
+        };
+        native_apd_statement_value(statement)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_data_count(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 1, |_, args| {
+        if args[0].effective_protection() != Protection::Av {
+            return Err("refusing secret APD path".to_owned());
+        }
+        let path = native_str(&args[0], "data::count path")?;
+        let count = native_apd_records(&path)?.len();
+        let count = i64::try_from(count).map_err(|_| "APD record count is too large".to_owned())?;
+        Ok(Value::new(Data::Int(count), Protection::Av))
     })
 }
 
@@ -3329,12 +3926,34 @@ pub unsafe extern "C" fn apl_rt_builtin_fs_write_bytes(
 
 #[no_mangle]
 pub unsafe extern "C" fn apl_rt_builtin_fs_exists(context: *mut NativeContext, _targets: *const *const AbiRecord) -> i32 {
-    builtin(context, 1, |_, args| {
+    builtin(context, 1, |context, args| {
         if args[0].protection != Protection::Av {
             return Err("refusing secret filesystem path".to_owned());
         }
         let path = native_str(&args[0], "fs::exists path")?;
-        Ok(Value::new(Data::Bool(fs::metadata(path).is_ok()), Protection::Av))
+        let exists = if path.starts_with(RESOURCE_URI_PREFIX) {
+            resource_uri_name(&path).ok().is_some_and(|name| context.resources.exists(&name))
+        } else {
+            fs::metadata(path).is_ok()
+        };
+        Ok(Value::new(Data::Bool(exists), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_fs_canonicalize(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 1, |_, args| {
+        if args[0].protection != Protection::Av {
+            return Err("refusing secret filesystem path".to_owned());
+        }
+        let path = native_str(&args[0], "fs::canonicalize path")?;
+        Ok(match fs::canonicalize(path) {
+            Ok(value) => Value::str(value.to_string_lossy().into_owned()),
+            Err(_) => Value::none(Protection::Av),
+        })
     })
 }
 
@@ -3358,6 +3977,99 @@ pub unsafe extern "C" fn apl_rt_builtin_fs_copy(context: *mut NativeContext, _ta
         let source = native_str(&args[0], "fs::copy source")?;
         let target = native_str(&args[1], "fs::copy target")?;
         Ok(Value::new(Data::Bool(fs::copy(source, target).is_ok()), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_fs_list(context: *mut NativeContext, _targets: *const *const AbiRecord) -> i32 {
+    builtin(context, 1, |context, args| {
+        if args[0].protection != Protection::Av {
+            return Err("refusing secret filesystem path".to_owned());
+        }
+        let path = native_str(&args[0], "fs::list path")?;
+        if path.starts_with(RESOURCE_URI_PREFIX) {
+            let Ok(name) = resource_uri_name(&path) else {
+                return Ok(Value::none(Protection::Av));
+            };
+            return Ok(Value::list(
+                context.resources.list(&name).into_iter().map(Value::str).collect(),
+            ));
+        }
+        let mut names = match fs::read_dir(path) {
+            Ok(entries) => entries
+                .filter_map(|entry| entry.ok())
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .collect::<Vec<_>>(),
+            Err(_) => return Ok(Value::none(Protection::Av)),
+        };
+        names.sort();
+        Ok(Value::list(names.into_iter().map(Value::str).collect()))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_fs_is_dir(context: *mut NativeContext, _targets: *const *const AbiRecord) -> i32 {
+    builtin(context, 1, |context, args| {
+        if args[0].protection != Protection::Av {
+            return Err("refusing secret filesystem path".to_owned());
+        }
+        let path = native_str(&args[0], "fs::is_dir path")?;
+        let is_dir = if path.starts_with(RESOURCE_URI_PREFIX) {
+            resource_uri_name(&path).ok().is_some_and(|name| !context.resources.list(&name).is_empty())
+        } else {
+            fs::metadata(path).map(|metadata| metadata.is_dir()).unwrap_or(false)
+        };
+        Ok(Value::new(Data::Bool(is_dir), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_fs_size(context: *mut NativeContext, _targets: *const *const AbiRecord) -> i32 {
+    builtin(context, 1, |context, args| {
+        if args[0].protection != Protection::Av {
+            return Err("refusing secret filesystem path".to_owned());
+        }
+        let path = native_str(&args[0], "fs::size path")?;
+        let size = if path.starts_with(RESOURCE_URI_PREFIX) {
+            resource_uri_name(&path)
+                .ok()
+                .and_then(|name| context.resources.read(&name))
+                .and_then(|value| i64::try_from(value.len()).ok())
+        } else {
+            fs::metadata(path).ok().and_then(|metadata| i64::try_from(metadata.len()).ok())
+        };
+        Ok(match size {
+            Some(size) => Value::new(Data::Int(size), Protection::Av),
+            None => Value::none(Protection::Av),
+        })
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_fs_rename(context: *mut NativeContext, _targets: *const *const AbiRecord) -> i32 {
+    builtin(context, 2, |_, args| {
+        if args[0].protection != Protection::Av || args[1].protection != Protection::Av {
+            return Err("refusing secret filesystem path".to_owned());
+        }
+        let source = native_str(&args[0], "fs::rename source")?;
+        let target = native_str(&args[1], "fs::rename target")?;
+        Ok(Value::new(Data::Bool(fs::rename(source, target).is_ok()), Protection::Av))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_fs_remove_all(context: *mut NativeContext, _targets: *const *const AbiRecord) -> i32 {
+    builtin(context, 1, |_, args| {
+        if args[0].protection != Protection::Av {
+            return Err("refusing secret filesystem path".to_owned());
+        }
+        let path = native_str(&args[0], "fs::remove_all path")?;
+        let result = match fs::metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path),
+            Ok(_) => fs::remove_file(path),
+            Err(error) => Err(error),
+        };
+        Ok(Value::new(Data::Bool(result.is_ok()), Protection::Av))
     })
 }
 
@@ -3485,6 +4197,18 @@ pub unsafe extern "C" fn apl_rt_builtin_raw_malloc(
     builtin(context, 1, |context, args| {
         let size = native_int(&args[0], "memory::malloc size")?;
         Ok(native_descriptor(context.raw_memory.malloc(size)?))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn apl_rt_builtin_raw_realloc(
+    context: *mut NativeContext,
+    _targets: *const *const AbiRecord,
+) -> i32 {
+    builtin(context, 2, |context, args| {
+        let id = native_pointer_id(&context.raw_memory, &args[0])?;
+        let size = native_int(&args[1], "memory::realloc size")?;
+        Ok(native_descriptor(context.raw_memory.realloc(id, size)?))
     })
 }
 
@@ -5291,6 +6015,17 @@ mod tests {
         );
         assert!(decode_input_frame(b"ordinary\ninput").unwrap().is_none());
         assert!(decode_input_frame(b"\0APLIN1:1:4:bad").is_err());
+    }
+
+    #[test]
+    fn normalized_argument_frame_preserves_numbered_named_and_unicode_values() {
+        let frame = "APLARGS2:2:N:2:5:valueS:4:sell6:привет";
+        let arguments = decode_input_arguments_frame(frame).unwrap();
+        assert_eq!(arguments.numbered.get(&2), Some(&"value".to_owned()));
+        assert_eq!(arguments.named.get("sell"), Some(&"привет".to_owned()));
+        assert!(decode_input_arguments_frame("APLARGS2:1:N:0:1:x").is_err());
+        assert!(decode_input_arguments_frame("APLARGS2:1:S:4:sell1:x").is_ok());
+        assert!(decode_input_arguments_frame("APLARGS2:0:trailing").is_err());
     }
 
     #[test]

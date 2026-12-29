@@ -1,7 +1,7 @@
 AVInt datetime.TIMEZONE_OFFSET_MINUTES = 0
 
 func anys VTime datetime.now_utc() {
-  return std::now_utc()
+  return host::now_utc()
 }
 
 func anys VTime datetime.now_local() {

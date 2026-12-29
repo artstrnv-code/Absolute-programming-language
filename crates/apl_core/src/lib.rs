@@ -358,6 +358,10 @@ pub enum Expression {
     Call {
         name: String,
         args: Vec<Expression>,
+        /// Optional source labels for positional arguments.  Labels are
+        /// checked against the declared parameter at the same position and
+        /// erased before runtime lowering.
+        arg_names: Vec<Option<String>>,
     },
     Index {
         target: Box<Expression>,
@@ -599,7 +603,8 @@ pub fn validate_executable_structure(program: &Program) -> Result<(), CheckError
         .collect::<Vec<_>>();
     checker.validate_executable_shape(&statements)?;
     validate_station_graph(&statements)?;
-    validate_standard_call_prefixes(&statements, std_open)
+    validate_standard_call_prefixes(&statements, std_open)?;
+    validate_named_call_labels(&statements)
 }
 
 pub fn validate_program_with_prelude(
@@ -904,6 +909,7 @@ enum VisibleProjectionState {
 
 #[derive(Debug, Clone)]
 struct FunctionSignature {
+    param_names: Vec<String>,
     params: Vec<FunctionContract>,
     return_contract: FunctionContract,
 }
@@ -1053,6 +1059,7 @@ impl Checker {
                     )));
                 }
                 self.functions.insert(function.name.clone(), FunctionSignature {
+                    param_names: function.params.clone(),
                     params: function.param_contracts.clone(),
                     return_contract: function.return_contract,
                 });
@@ -1513,6 +1520,12 @@ impl Checker {
         self.checking_main = function.name == "std::main";
         self.return_contract = Some(function.return_contract);
         self.function_depth += 1;
+        // Function locals must not leak into the next function.  Keep the
+        // global symbol table available while checking this body, then retain
+        // only updates to symbols that existed before entering the function.
+        // Without this boundary two unrelated functions using the same local
+        // name (for example `i`) were reported as DuplicateVariable.
+        let enclosing_symbols = self.symbols.clone();
         let result = self.with_scope(|checker| {
             for (param, contract) in function.params.iter().zip(&function.param_contracts) {
                 match contract.value_type {
@@ -1535,6 +1548,13 @@ impl Checker {
             }
             checker.check_statements(&function.body)
         });
+        let mut restored_symbols = enclosing_symbols.clone();
+        for (name, symbol) in &self.symbols {
+            if enclosing_symbols.contains_key(name) {
+                restored_symbols.insert(name.clone(), *symbol);
+            }
+        }
+        self.symbols = restored_symbols;
         self.function_depth -= 1;
         self.loop_depth = enclosing_loop_depth;
         self.checking_main = enclosing_main;
@@ -2223,7 +2243,7 @@ impl Checker {
             }),
             Expression::Unpack(inner) => self.check_expression(inner),
             Expression::Variable(name) => self.check_variable_reference(name),
-            Expression::Call { name, args } => self.check_call(name, args),
+            Expression::Call { name, args, arg_names } => self.check_call(name, args, arg_names),
             Expression::Index { target, index } => self.check_index(target, index),
             Expression::Slice {
                 target,
@@ -2297,11 +2317,23 @@ impl Checker {
         &mut self,
         name: &str,
         args: &[Expression],
+        arg_names: &[Option<String>],
     ) -> Result<ExpressionInfo, CheckError> {
+        if arg_names.len() != args.len() {
+            return Err(CheckError::InvalidOperation(format!(
+                "call `{name}` has malformed named-argument metadata"
+            )));
+        }
         let resolved_name = self.resolve_call_name(name)?;
         let name = resolved_name.as_str();
         if is_base_export(name) {
             self.require_base_export(name)?;
+        }
+        let has_named_arguments = arg_names.iter().any(Option::is_some);
+        if has_named_arguments && !self.functions.contains_key(name) {
+            return Err(CheckError::InvalidOperation(format!(
+                "{name} does not expose named parameters"
+            )));
         }
 
         match name {
@@ -2315,10 +2347,11 @@ impl Checker {
                 }
                 return self.check_expression(&args[0]);
             }
-            "raw_malloc" | "raw_load" | "raw_mark" | "raw_free" | "raw_where" | "raw_read"
+            "raw_malloc" | "raw_realloc" | "raw_load" | "raw_mark" | "raw_free" | "raw_where" | "raw_read"
             | "raw_write" | "raw_write_le" | "raw_call" | "raw_scope_enter" | "raw_scope_exit" => {
                 let expected = match name {
                     "raw_malloc" | "raw_mark" | "raw_scope_enter" => 1,
+                    "raw_realloc" => 2,
                     "raw_free" | "raw_scope_exit" => 0,
                     "raw_where" | "raw_call" => 2,
                     "raw_read" | "raw_write" => 3,
@@ -2337,7 +2370,7 @@ impl Checker {
                     protection = protection.max(self.check_expression(arg)?.protection);
                 }
                 let value_type = match name {
-                    "raw_malloc" | "raw_load" => DynamicType::Value(ValueType::List),
+                    "raw_malloc" | "raw_realloc" | "raw_load" => DynamicType::Value(ValueType::List),
                     "raw_mark" | "raw_write" | "raw_write_le" | "raw_scope_enter" => {
                         DynamicType::Value(ValueType::Bool)
                     }
@@ -2397,10 +2430,11 @@ impl Checker {
                     .insert(source_name.to_owned(), VisibleProjectionState::Clear);
                 return Ok(ExpressionInfo::value(ValueType::Bool, ProtectionLevel::Av));
             }
-            "net_connect" | "net_tls_connect" | "net_listen" | "net_accept" | "net_send"
-            | "net_receive" | "net_close" | "net_set_timeout" => {
+            "net_connect" | "net_tls_connect" | "net_listen" | "net_udp_bind" | "net_accept" | "net_send"
+            | "net_receive" | "net_udp_send_to" | "net_udp_receive_from" | "net_close" | "net_set_timeout" => {
                 let expected = match name {
-                    "net_connect" | "net_tls_connect" | "net_listen" | "net_send" | "net_receive" | "net_set_timeout" => 2,
+                    "net_connect" | "net_tls_connect" | "net_listen" | "net_udp_bind" | "net_send" | "net_receive" | "net_udp_receive_from" | "net_set_timeout" => 2,
+                    "net_udp_send_to" => 4,
                     "net_accept" | "net_close" => 1,
                     _ => unreachable!(),
                 };
@@ -2413,10 +2447,12 @@ impl Checker {
                     .map(|arg| self.check_expression(arg))
                     .collect::<Result<Vec<_>, _>>()?;
                 let expected_types: &[ValueType] = match name {
-                    "net_connect" | "net_tls_connect" | "net_listen" => &[ValueType::Str, ValueType::Int],
+                    "net_connect" | "net_tls_connect" | "net_listen" | "net_udp_bind" => &[ValueType::Str, ValueType::Int],
                     "net_accept" | "net_close" => &[ValueType::Int],
                     "net_send" => &[ValueType::Int, ValueType::Bytes],
+                    "net_udp_send_to" => &[ValueType::Int, ValueType::Str, ValueType::Int, ValueType::Bytes],
                     "net_receive" | "net_set_timeout" => &[ValueType::Int, ValueType::Int],
+                    "net_udp_receive_from" => &[ValueType::Int, ValueType::Int],
                     _ => unreachable!(),
                 };
                 for (index, (info, expected_type)) in checked.iter().zip(expected_types).enumerate() {
@@ -2436,10 +2472,12 @@ impl Checker {
                 let value_type = match name {
                     "net_send" => ValueType::Int,
                     "net_receive" => ValueType::Bytes,
+                    "net_udp_send_to" => ValueType::Int,
+                    "net_udp_receive_from" => ValueType::List,
                     "net_close" | "net_set_timeout" => ValueType::Bool,
                     _ => ValueType::List,
                 };
-                return Ok(if matches!(name, "net_connect" | "net_tls_connect" | "net_listen" | "net_accept") {
+                return Ok(if matches!(name, "net_connect" | "net_tls_connect" | "net_listen" | "net_udp_bind" | "net_accept" | "net_udp_receive_from") {
                     ExpressionInfo { value_type: DynamicType::VTime, protection: ProtectionLevel::Av }
                 } else {
                     ExpressionInfo::value(value_type, ProtectionLevel::Av)
@@ -2676,7 +2714,8 @@ impl Checker {
                 };
                 return Ok(ExpressionInfo::value(value_type, protection));
             }
-            "sys_cwd" | "sys_os" | "sys_arch" | "sys_cpu_count" | "sys_path_separator" => {
+            "sys_cwd" | "sys_os" | "sys_arch" | "sys_cpu_count" | "sys_path_separator"
+            | "sys_hostname" | "sys_executable" | "sys_temp_dir" => {
                 if !args.is_empty() {
                     return Err(CheckError::WrongArgumentCount {
                         name: name.to_owned(),
@@ -2690,6 +2729,16 @@ impl Checker {
                     ValueType::Str
                 };
                 return Ok(ExpressionInfo::value(value_type, ProtectionLevel::Av));
+            }
+            "sys_pid" => {
+                if !args.is_empty() {
+                    return Err(CheckError::WrongArgumentCount {
+                        name: name.to_owned(),
+                        expected: 0,
+                        actual: args.len(),
+                    });
+                }
+                return Ok(ExpressionInfo::value(ValueType::Int, ProtectionLevel::Av));
             }
             "sys_env" => {
                 if args.len() != 1 {
@@ -2727,24 +2776,47 @@ impl Checker {
                 };
                 return Ok(ExpressionInfo::value(value_type, ProtectionLevel::Av));
             }
-            "fs_read" | "fs_read_bytes" | "fs_write" | "fs_append" | "fs_write_bytes"
-            | "fs_exists" | "fs_remove" | "fs_mkdir" | "fs_copy" => {
+            "data_getline" | "data_count" | "fs_read" | "fs_read_bytes" | "fs_write" | "fs_append" | "fs_write_bytes"
+            | "fs_exists" | "fs_canonicalize" | "fs_remove" | "fs_mkdir" | "fs_copy" | "fs_list"
+            | "fs_is_dir" | "fs_size" | "fs_rename" | "fs_remove_all" => {
                 let expected = match name {
-                    "fs_read" | "fs_read_bytes" | "fs_exists" | "fs_remove" | "fs_mkdir" => 1,
+                    "data_getline" => 2,
+                    "data_count" => 1,
+                    "fs_read" | "fs_read_bytes" | "fs_exists" | "fs_canonicalize" | "fs_remove" | "fs_mkdir"
+                    | "fs_list" | "fs_is_dir" | "fs_size" | "fs_remove_all" => 1,
                     "fs_write" | "fs_append" | "fs_write_bytes" => 2,
-                    "fs_copy" => 2,
+                    "fs_copy" | "fs_rename" => 2,
                     _ => unreachable!(),
                 };
                 if args.len() != expected {
                     return Err(CheckError::WrongArgumentCount { name: name.to_owned(), expected, actual: args.len() });
                 }
-                let path = self.check_expression(&args[0])?;
+                let index = if name == "data_getline" {
+                    let info = self.check_expression(&args[0])?;
+                    if !matches!(info.value_type, DynamicType::Value(ValueType::Int) | DynamicType::VTime) {
+                        return Err(CheckError::InvalidOperation("data_getline(index, path) requires Int index".to_owned()));
+                    }
+                    Some(args[1].clone())
+                } else {
+                    None
+                };
+                let path = self.check_expression(index.as_ref().unwrap_or(&args[0]))?;
                 if !matches!(path.value_type, DynamicType::Value(ValueType::Str) | DynamicType::VTime) {
                     return Err(CheckError::InvalidOperation(format!("{name}(path) requires Str")));
                 }
+                if name == "fs_rename" {
+                    let target = self.check_expression(&args[1])?;
+                    if !matches!(target.value_type, DynamicType::Value(ValueType::Str) | DynamicType::VTime) {
+                        return Err(CheckError::InvalidOperation(format!("{name}(source, target) requires Str and Str")));
+                    }
+                }
                 let value_type = match name {
-                    "fs_read" => ValueType::Str,
+                    "data_getline" => ValueType::Str,
+                    "data_count" => ValueType::Int,
+                    "fs_read" | "fs_canonicalize" => ValueType::Str,
                     "fs_read_bytes" => ValueType::Bytes,
+                    "fs_list" => ValueType::List,
+                    "fs_size" => ValueType::Int,
                     _ => ValueType::Bool,
                 };
                 return Ok(ExpressionInfo::value(value_type, ProtectionLevel::Av));
@@ -3124,6 +3196,21 @@ impl Checker {
                 expected: signature.params.len(),
                 actual: args.len(),
             });
+        }
+        for (index, label) in arg_names.iter().enumerate() {
+            if let Some(label) = label {
+                let expected = signature.param_names.get(index).ok_or_else(|| {
+                    CheckError::InvalidOperation(format!(
+                        "named argument `{label}` is out of range for `{name}`"
+                    ))
+                })?;
+                if label != expected {
+                    return Err(CheckError::InvalidOperation(format!(
+                        "named argument `{label}` is out of order; parameter {} is `{expected}`",
+                        index + 1
+                    )));
+                }
+            }
         }
         let mut protection = ProtectionLevel::Av;
         for (arg, contract) in args.iter().zip(signature.params) {
@@ -3725,22 +3812,36 @@ const STANDARD_EXPORTS: &[&str] = &[
     "sys_arch",
     "sys_cpu_count",
     "sys_path_separator",
+    "sys_pid",
+    "sys_hostname",
+    "sys_executable",
+    "sys_temp_dir",
+    "data_getline", "data_count",
     "fs_read",
     "fs_read_bytes",
     "fs_write",
     "fs_append",
     "fs_write_bytes",
     "fs_exists",
+    "fs_canonicalize",
     "fs_remove",
     "fs_mkdir",
     "fs_copy",
+    "fs_list",
+    "fs_is_dir",
+    "fs_size",
+    "fs_rename",
+    "fs_remove_all",
     "process_run",
     "net_connect",
     "net_tls_connect",
     "net_listen",
+    "net_udp_bind",
     "net_accept",
     "net_send",
     "net_receive",
+    "net_udp_send_to",
+    "net_udp_receive_from",
     "net_close",
     "net_set_timeout",
     "sha1",
@@ -3823,6 +3924,7 @@ const STANDARD_EXPORTS: &[&str] = &[
     "windows_wait_process",
     "windows_terminate_process",
     "windows_load_resource_icon",
+    "raw_realloc",
 ];
 
 fn is_base_export(name: &str) -> bool {
@@ -4128,7 +4230,7 @@ fn validate_standard_call_prefixes(
 
 fn validate_expression_prefixes(expression: &Expression, std_open: bool) -> Result<(), CheckError> {
     match expression {
-        Expression::Call { name, args } => {
+        Expression::Call { name, args, .. } => {
             if is_base_export(name) && !std_open {
                 return Err(CheckError::StandardPrefixRequired(name.clone()));
             }
@@ -4175,6 +4277,248 @@ fn validate_expression_prefixes(expression: &Expression, std_open: bool) -> Resu
         | Expression::SelfCheck(_) => {}
     }
     Ok(())
+}
+
+/// Validate the source-only part of named call arguments before a linked
+/// program is handed to the self-hosted checker.  The bootstrap IR erases
+/// `name=` labels deliberately, so letting malformed labels through here would
+/// turn a readability annotation into silent argument reordering.
+fn validate_named_call_labels(statements: &[Statement]) -> Result<(), CheckError> {
+    let mut functions = HashMap::<&str, &[String]>::new();
+    collect_named_call_functions(statements, &mut functions);
+    for statement in statements {
+        validate_named_call_statement(statement, &functions)?;
+    }
+    Ok(())
+}
+
+fn collect_named_call_functions<'a>(
+    statements: &'a [Statement],
+    functions: &mut HashMap<&'a str, &'a [String]>,
+) {
+    for statement in statements {
+        match statement {
+            Statement::FunctionDecl(function) => {
+                functions.insert(function.name.as_str(), function.params.as_slice());
+                collect_named_call_functions(&function.body, functions);
+            }
+            Statement::If(branches) | Statement::TimedIf(branches) => {
+                collect_named_call_functions(&branches.body, functions);
+                for branch in &branches.else_if_branches {
+                    collect_named_call_functions(&branch.body, functions);
+                }
+                if let Some(body) = &branches.else_body {
+                    collect_named_call_functions(body, functions);
+                }
+            }
+            Statement::While(loop_body) => {
+                collect_named_call_functions(&loop_body.body, functions);
+                if let Some(body) = &loop_body.limit_body {
+                    collect_named_call_functions(body, functions);
+                }
+                if let Some(body) = &loop_body.else_body {
+                    collect_named_call_functions(body, functions);
+                }
+            }
+            Statement::Match(match_statement) => {
+                for case in &match_statement.cases {
+                    collect_named_call_functions(&case.body, functions);
+                }
+                if let Some(body) = &match_statement.default_body {
+                    collect_named_call_functions(body, functions);
+                }
+            }
+            Statement::Pick(pick_statement) => {
+                collect_named_call_functions(&pick_statement.body, functions);
+            }
+            Statement::StationDecl(station) => {
+                for field in &station.fields {
+                    collect_named_call_functions(std::slice::from_ref(field.declaration.as_ref()), functions);
+                }
+            }
+            Statement::ThreadDecl(thread) => {
+                collect_named_call_functions(&thread.fields, functions);
+                collect_named_call_functions(&thread.body, functions);
+            }
+            Statement::SecretVisibleBlock { body, .. } => {
+                collect_named_call_functions(body, functions);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn validate_named_call_statement(
+    statement: &Statement,
+    functions: &HashMap<&str, &[String]>,
+) -> Result<(), CheckError> {
+    let mut validate = |expression: &Expression| validate_named_call_expression(expression, functions);
+    match statement {
+        Statement::VariableDecl(decl) => validate(&decl.initial_value),
+        Statement::InferredDecl { initial_value, .. } => validate(initial_value),
+        Statement::ListDecl(decl) => decl.elements.iter().try_for_each(|element| validate(&element.value)),
+        Statement::DictDecl(decl) => decl.entries.iter().try_for_each(|entry| {
+            validate(&entry.value)?;
+            entry.reserves.iter().try_for_each(&mut validate)
+        }),
+        Statement::SetDictElement { key, value, .. } => {
+            validate(key)?;
+            validate(value)
+        }
+        Statement::VTimeDecl(decl) => validate(&decl.initial_value),
+        Statement::FunctionDecl(function) => function.body.iter().try_for_each(|item| validate_named_call_statement(item, functions)),
+        Statement::StationDecl(station) => station.fields.iter().try_for_each(|field| {
+            validate_named_call_statement(field.declaration.as_ref(), functions)
+        }),
+        Statement::ThreadDecl(thread) => {
+            thread.fields.iter().try_for_each(|item| validate_named_call_statement(item, functions))?;
+            thread.body.iter().try_for_each(|item| validate_named_call_statement(item, functions))
+        }
+        Statement::SecretVisibleBlock { source, body } => {
+            validate(source)?;
+            body.iter().try_for_each(|item| validate_named_call_statement(item, functions))
+        }
+        Statement::TimedIf(branches) | Statement::If(branches) => {
+            validate(&branches.condition)?;
+            branches.body.iter().try_for_each(|item| validate_named_call_statement(item, functions))?;
+            for branch in &branches.else_if_branches {
+                validate(&branch.condition)?;
+                branch.body.iter().try_for_each(|item| validate_named_call_statement(item, functions))?;
+            }
+            if let Some(body) = &branches.else_body {
+                body.iter().try_for_each(|item| validate_named_call_statement(item, functions))?;
+            }
+            Ok(())
+        }
+        Statement::Go { guard, .. } => guard.as_ref().map_or(Ok(()), |guard| validate(guard)),
+        Statement::Assignment(assignment) => validate(&assignment.value),
+        Statement::AddToList { element, .. } => validate(&element.value),
+        Statement::SetListElement { index, element, .. } => {
+            validate(index)?;
+            validate(&element.value)
+        }
+        Statement::Expression(expression)
+        | Statement::Out(expression)
+        | Statement::Fail(expression)
+        | Statement::Return(expression) => validate(expression),
+        Statement::ErrorReturn { message, code } => {
+            validate(message)?;
+            validate(code)
+        }
+        Statement::Stop(Some(expression)) => validate(expression),
+        Statement::Stop(None)
+        | Statement::Include(_)
+        | Statement::Exclude { .. }
+        | Statement::UsingNamespace(_)
+        | Statement::NoConflicts(_)
+        | Statement::InfoAssignment(_)
+        | Statement::SecretUp(_)
+        | Statement::Break
+        | Statement::Continue => Ok(()),
+        Statement::While(loop_body) => {
+            validate(&loop_body.condition)?;
+            validate(&loop_body.limit)?;
+            loop_body.body.iter().try_for_each(|item| validate_named_call_statement(item, functions))?;
+            if let Some(body) = &loop_body.limit_body {
+                body.iter().try_for_each(|item| validate_named_call_statement(item, functions))?;
+            }
+            if let Some(body) = &loop_body.else_body {
+                body.iter().try_for_each(|item| validate_named_call_statement(item, functions))?;
+            }
+            Ok(())
+        }
+        Statement::Match(match_statement) => {
+            validate(&match_statement.value)?;
+            for case in &match_statement.cases {
+                for pattern in &case.patterns {
+                    match pattern {
+                        MatchPattern::Value(value) => validate(value)?,
+                        MatchPattern::InclusiveRange { start, end } => {
+                            validate(start)?;
+                            validate(end)?;
+                        }
+                    }
+                }
+                case.body.iter().try_for_each(|item| validate_named_call_statement(item, functions))?;
+            }
+            if let Some(body) = &match_statement.default_body {
+                body.iter().try_for_each(|item| validate_named_call_statement(item, functions))?;
+            }
+            Ok(())
+        }
+        Statement::Pick(pick_statement) => {
+            validate(&pick_statement.value)?;
+            pick_statement.body.iter().try_for_each(|item| validate_named_call_statement(item, functions))
+        }
+    }
+}
+
+fn validate_named_call_expression(
+    expression: &Expression,
+    functions: &HashMap<&str, &[String]>,
+) -> Result<(), CheckError> {
+    match expression {
+        Expression::Call { name, args, arg_names } => {
+            if arg_names.len() != args.len() {
+                return Err(CheckError::InvalidOperation(format!(
+                    "call `{name}` has malformed named-argument metadata"
+                )));
+            }
+            if arg_names.iter().any(Option::is_some) {
+                let Some(parameters) = functions.get(name.as_str()) else {
+                    return Err(CheckError::InvalidOperation(format!(
+                        "{name} does not expose named parameters"
+                    )));
+                };
+                for (index, label) in arg_names
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, label)| label.as_ref().map(|label| (index, label)))
+                {
+                    let Some(expected) = parameters.get(index) else {
+                        return Err(CheckError::InvalidOperation(format!(
+                            "named argument `{label}` is out of range for `{name}`"
+                        )));
+                    };
+                    if label != expected {
+                        return Err(CheckError::InvalidOperation(format!(
+                            "named argument `{label}` is out of order; parameter {} is `{expected}`",
+                            index + 1
+                        )));
+                    }
+                }
+            }
+            args.iter().try_for_each(|arg| validate_named_call_expression(arg, functions))
+        }
+        Expression::ListLiteral(elements) => elements
+            .iter()
+            .try_for_each(|element| validate_named_call_expression(&element.value, functions)),
+        Expression::Index { target, index } => {
+            validate_named_call_expression(target, functions)?;
+            validate_named_call_expression(index, functions)
+        }
+        Expression::Slice { target, start, end, step } => {
+            validate_named_call_expression(target, functions)?;
+            for bound in [start, end, step].into_iter().flatten() {
+                validate_named_call_expression(bound, functions)?;
+            }
+            Ok(())
+        }
+        Expression::Grouped(inner) | Expression::Unpack(inner) | Expression::Unary { expression: inner, .. } => {
+            validate_named_call_expression(inner, functions)
+        }
+        Expression::Binary { left, right, .. } => {
+            validate_named_call_expression(left, functions)?;
+            validate_named_call_expression(right, functions)
+        }
+        Expression::Literal(_)
+        | Expression::None
+        | Expression::Input
+        | Expression::NamedInput(_)
+        | Expression::SecretInput
+        | Expression::Variable(_)
+        | Expression::SelfCheck(_) => Ok(()),
+    }
 }
 
 fn is_ident_start(ch: char) -> bool {
@@ -4587,10 +4931,92 @@ mod tests {
                 Expression::Call {
                     name: "normalize".to_owned(),
                     args: vec![Expression::Literal(Value::Str("ok".to_owned()))],
+                    arg_names: vec![None],
                 },
             ),
         ]);
         assert_eq!(validate_program(&program), Ok(()));
+    }
+
+    #[test]
+    fn named_call_labels_match_declared_positions() {
+        let accepted = Program::new(vec![
+            Statement::FunctionDecl(FunctionDecl {
+                name: "pair".to_owned(),
+                params: vec!["first".to_owned(), "second".to_owned()],
+                param_contracts: vec![FunctionContract::anys_vtime(), FunctionContract::anys_vtime()],
+                return_contract: FunctionContract::anys_vtime(),
+                body: vec![Statement::Return(Expression::Variable("first".to_owned()))],
+            }),
+            Statement::VTimeDecl(VTimeDecl {
+                name: "value".to_owned(),
+                initial_value: Expression::Call {
+                    name: "pair".to_owned(),
+                    args: vec![
+                        Expression::Literal(Value::Int(1)),
+                        Expression::Literal(Value::Int(2)),
+                    ],
+                    arg_names: vec![None, Some("second".to_owned())],
+                },
+            }),
+        ]);
+        assert_eq!(validate_program(&accepted), Ok(()));
+
+        let rejected = Program::new(vec![
+            Statement::FunctionDecl(FunctionDecl {
+                name: "pair".to_owned(),
+                params: vec!["first".to_owned(), "second".to_owned()],
+                param_contracts: vec![FunctionContract::anys_vtime(), FunctionContract::anys_vtime()],
+                return_contract: FunctionContract::anys_vtime(),
+                body: vec![Statement::Return(Expression::Variable("first".to_owned()))],
+            }),
+            Statement::VTimeDecl(VTimeDecl {
+                name: "value".to_owned(),
+                initial_value: Expression::Call {
+                    name: "pair".to_owned(),
+                    args: vec![
+                        Expression::Literal(Value::Int(1)),
+                        Expression::Literal(Value::Int(2)),
+                    ],
+                    arg_names: vec![Some("second".to_owned()), Some("first".to_owned())],
+                },
+            }),
+        ]);
+        assert!(matches!(
+            validate_program(&rejected),
+            Err(CheckError::InvalidOperation(message)) if message.contains("out of order")
+        ));
+    }
+
+    #[test]
+    fn executable_structure_rejects_named_labels_before_bootstrap_erases_them() {
+        let program = Program::new(vec![
+            Statement::FunctionDecl(FunctionDecl {
+                name: "pair".to_owned(),
+                params: vec!["first".to_owned(), "second".to_owned()],
+                param_contracts: vec![FunctionContract::anys_vtime(), FunctionContract::anys_vtime()],
+                return_contract: FunctionContract::anys_vtime(),
+                body: vec![Statement::Return(Expression::Variable("first".to_owned()))],
+            }),
+            Statement::FunctionDecl(FunctionDecl {
+                name: "std::main".to_owned(),
+                params: vec![],
+                param_contracts: vec![],
+                return_contract: FunctionContract::exact(ValueType::Int, ProtectionLevel::Av),
+                body: vec![Statement::Return(Expression::Call {
+                    name: "pair".to_owned(),
+                    args: vec![
+                        Expression::Literal(Value::Int(1)),
+                        Expression::Literal(Value::Int(2)),
+                    ],
+                    arg_names: vec![Some("second".to_owned()), Some("first".to_owned())],
+                })],
+            }),
+        ]);
+        assert!(matches!(
+            validate_executable_structure(&program),
+            Err(CheckError::InvalidOperation(message)) if message.contains("out of order")
+        ));
     }
 
     #[test]
@@ -4620,6 +5046,7 @@ mod tests {
                 body: vec![Statement::Return(Expression::Call {
                     name: "increment".to_owned(),
                     args: vec![Expression::Variable("increment".to_owned())],
+                    arg_names: vec![None],
                 })],
             }),
         ]);
@@ -4707,6 +5134,7 @@ mod tests {
             Expression::Call {
                 name: "int".to_owned(),
                 args: vec![Expression::Literal(Value::Str("123".to_owned()))],
+                arg_names: vec![None],
             },
         )]);
         assert_eq!(validate_program(&program), Ok(()));
@@ -4782,6 +5210,7 @@ mod tests {
                     value: Expression::Literal(Value::Int(1)),
                     protection: None,
                 }])],
+                arg_names: vec![None],
             },
         })]);
         assert_eq!(
@@ -4799,6 +5228,7 @@ mod tests {
                     Expression::ListLiteral(vec![]),
                     Expression::Literal(Value::Int(1)),
                 ],
+                arg_names: vec![None, None],
             },
         })]);
         assert_eq!(
@@ -4862,6 +5292,7 @@ mod tests {
                     Expression::Variable("values".to_owned()),
                     Expression::Literal(Value::Int(1)),
                 ],
+                arg_names: vec![None, None],
             }),
         ]);
         // Element labels are resolved after the indexed lookup.  The checker
@@ -4878,6 +5309,7 @@ mod tests {
                     Expression::Literal(Value::Int(0)),
                     Expression::Literal(Value::Int(1)),
                 ],
+                arg_names: vec![None, None, None],
             },
         })]);
         assert_eq!(
@@ -4985,6 +5417,7 @@ mod tests {
             Statement::Out(Expression::Call {
                 name: "len".to_owned(),
                 args: vec![Expression::Literal(Value::Str("APL".to_owned()))],
+                arg_names: vec![None],
             }),
         ]);
         assert_eq!(
@@ -5061,6 +5494,7 @@ mod tests {
             body: vec![Statement::Return(Expression::Call {
                 name: "len".to_owned(),
                 args: vec![Expression::Variable("value".to_owned())],
+                arg_names: vec![None],
             })],
         })]);
         let program = Program::new(vec![
@@ -5081,6 +5515,7 @@ mod tests {
             Statement::Out(Expression::Call {
                 name: "len".to_owned(),
                 args: vec![Expression::Literal(Value::Str("APL".to_owned()))],
+                arg_names: vec![None],
             }),
         ]);
         assert_eq!(
@@ -5106,6 +5541,7 @@ mod tests {
                         initial_value: Expression::Call {
                             name: call_name.to_owned(),
                             args: vec![Expression::Literal(Value::Str("7".to_owned()))],
+                            arg_names: vec![None],
                         },
                     }),
                     Statement::Return(Expression::Literal(Value::Int(0))),

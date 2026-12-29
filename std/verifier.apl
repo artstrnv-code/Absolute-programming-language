@@ -72,6 +72,9 @@ func anys VTime verifier.builtin_arity(anys VTime name) {
   if name == "raw_malloc" {
     return 1
   }
+  if name == "raw_realloc" {
+    return 2
+  }
   if name == "raw_load" {
     return 4
   }
@@ -120,6 +123,12 @@ func anys VTime verifier.builtin_arity(anys VTime name) {
   if name == "now_utc" {
     return 0
   }
+  if name == "data_getline" {
+    return 2
+  }
+  if name == "data_count" {
+    return 1
+  }
   if name == "fs_read" {
     return 1
   }
@@ -127,6 +136,9 @@ func anys VTime verifier.builtin_arity(anys VTime name) {
     return 1
   }
   if name == "fs_exists" {
+    return 1
+  }
+  if name == "fs_canonicalize" {
     return 1
   }
   if name == "fs_remove" {
@@ -146,6 +158,21 @@ func anys VTime verifier.builtin_arity(anys VTime name) {
   }
   if name == "fs_copy" {
     return 2
+  }
+  if name == "fs_list" {
+    return 1
+  }
+  if name == "fs_is_dir" {
+    return 1
+  }
+  if name == "fs_size" {
+    return 1
+  }
+  if name == "fs_rename" {
+    return 2
+  }
+  if name == "fs_remove_all" {
+    return 1
   }
   if name == "process_run" {
     return 4
@@ -168,8 +195,26 @@ func anys VTime verifier.builtin_arity(anys VTime name) {
   if name == "sys_path_separator" {
     return 0
   }
+  if name == "sys_pid" {
+    return 0
+  }
+  if name == "sys_hostname" {
+    return 0
+  }
+  if name == "sys_executable" {
+    return 0
+  }
+  if name == "sys_temp_dir" {
+    return 0
+  }
   if (((name == "net_connect") or (name == "net_tls_connect")) or (name == "net_listen")) or (name == "net_send") {
     return 2
+  }
+  if (name == "net_udp_bind") or (name == "net_udp_receive_from") {
+    return 2
+  }
+  if name == "net_udp_send_to" {
+    return 4
   }
   if (name == "net_receive") or (name == "net_set_timeout") {
     return 2

@@ -75,13 +75,18 @@ AVInt std::main() {
   out ":"
   VTime pointer = retained()
   memory::write(pointer, 1, std::bytes("AB"))
+  VTime grown = memory::realloc(pointer, 8)
+  out memory::where(grown, 1) == memory::where(pointer, 1)
+  out ":"
+  out std::str(memory::read(grown, 0, 4))
+  out ":"
   out memory::where(pointer, 1) > 0
   out ":"
-  out memory::where(pointer, 2)
+  out memory::where(grown, 2)
   out ":"
-  out std::str(memory::read(pointer, 0, 4))
+  out std::str(memory::read(grown, 0, 4))
   out ":"
-  memory::mark(pointer)
+  memory::mark(grown)
   out memory::free()
   return 0
 }
@@ -102,7 +107,7 @@ fn raw_memory_runs_through_portable_and_native_cli_paths() {
     );
     assert_eq!(
         String::from_utf8(portable.stdout).unwrap(),
-        "5:true:pointer:[0, 65, 66, 0]:1"
+        "5:true:[0, 65, 66, 0]:true:grown:[0, 65, 66, 0]:1"
     );
 
     if std::env::consts::ARCH != "x86_64" || (!cfg!(windows) && !cfg!(target_os = "linux")) {
@@ -134,6 +139,6 @@ fn raw_memory_runs_through_portable_and_native_cli_paths() {
     );
     assert_eq!(
         String::from_utf8(native.stdout).unwrap(),
-        "5:true:pointer:[0, 65, 66, 0]:1"
+        "5:true:[0, 65, 66, 0]:true:grown:[0, 65, 66, 0]:1"
     );
 }

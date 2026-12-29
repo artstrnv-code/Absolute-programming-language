@@ -8,6 +8,8 @@ version = "0.1.0"
 crate-type = ["rlib"]
 
 [dependencies]
+apl_core = { path = "../apl_core" }
+apl_parser = { path = "../apl_parser" }
 apl_raw_memory = { path = "../apl_raw_memory" }
 apl_crypto = { path = "../apl_crypto" }
 apl_windows = { path = "../apl_windows" }

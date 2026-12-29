@@ -2,6 +2,25 @@
 # This module exposes the APL-owned source -> tokens -> AST -> IR -> VM pipeline
 # as one stable namespace for compiled APL programs.
 
+func anys VTime bootstrap.has_symbol(anys VTime symbols, anys VTime name) {
+  pick(symbols): symbol {
+    if get(symbol, 0) == name {
+      return true
+    }
+  }
+  return false
+}
+
+func anys VTime bootstrap.with_host_symbols(anys VTime symbols) {
+  VTime result = symbols[:]
+  pick(host.EXTERNAL_SYMBOLS): symbol {
+    if bootstrap.has_symbol(result, get(symbol, 0)) != true {
+      add(result, symbol)
+    }
+  }
+  return result
+}
+
 func anys VTime bootstrap.tokens(anys VTime source) {
   return lexer.tokenize(source)
 }
@@ -141,6 +160,26 @@ func anys VTime bootstrap.located_check_error_with_libraries(anys VTime source, 
 
 func anys VTime bootstrap.compile_with_symbols_report(anys VTime source) {
   VTime ast = bootstrap.ast(source)
+  VTime checked = checker.validate_report_with_symbols(ast, host.EXTERNAL_SYMBOLS)
+
+  if get(checked, 0) != checker.STATUS_OK {
+    return [vm.FLOW_FAIL, bootstrap.located_check_error(source, checked)]
+  }
+
+  VTime program = ir.compile_ast(get(checked, 1))
+
+  if bootstrap.ir_has_error(program) {
+    return [vm.FLOW_FAIL, bootstrap.ir_error(program)]
+  }
+
+  return [vm.FLOW_OK, program, get(checked, 2), get(checked, 3), get(checked, 4)]
+}
+
+func anys VTime bootstrap.compile_without_host_symbols_report(anys VTime source) {
+  VTime ast = bootstrap.ast(source)
+  # The base/runtime source contains the definitions of the host boundary
+  # itself.  Do not inject its external signatures while checking that source:
+  # doing so would make every host function look like a duplicate declaration.
   VTime checked = checker.validate_report(ast)
 
   if get(checked, 0) != checker.STATUS_OK {
@@ -156,6 +195,19 @@ func anys VTime bootstrap.compile_with_symbols_report(anys VTime source) {
   return [vm.FLOW_OK, program, get(checked, 2), get(checked, 3), get(checked, 4)]
 }
 
+func anys VTime bootstrap.validate_module_with_optional_host_symbols(anys VTime ast, anys VTime symbols, anys VTime source) {
+  # A standalone library normally calls host::... without declaring those
+  # functions.  Import the explicit contract only for sources that use the
+  # boundary.  Runtime sources that define `host.*` themselves therefore do
+  # not see duplicate external declarations, and unrelated module errors do
+  # not trigger a second full checker pass.
+  VTime available = symbols
+  if contains(source, "host::") {
+    available = bootstrap.with_host_symbols(symbols)
+  }
+  return checker.validate_report_with_symbols(ast, available)
+}
+
 func anys VTime bootstrap.compile_report(anys VTime source) {
   VTime compiled = bootstrap.compile_with_symbols_report(source)
 
@@ -167,13 +219,33 @@ func anys VTime bootstrap.compile_report(anys VTime source) {
 }
 
 func anys VTime bootstrap.module_report(anys VTime source) {
-  VTime compiled = bootstrap.compile_with_symbols_report(source)
+  VTime ast = bootstrap.ast(source)
+  VTime checked = bootstrap.validate_module_with_optional_host_symbols(ast, [], source)
+
+  if get(checked, 0) != checker.STATUS_OK {
+    return [vm.FLOW_FAIL, bootstrap.located_check_error(source, checked)]
+  }
+
+  VTime program = ir.compile_ast(get(checked, 1))
+  if bootstrap.ir_has_error(program) {
+    return [vm.FLOW_FAIL, bootstrap.ir_error(program)]
+  }
+
+  VTime compiled = [vm.FLOW_OK, program, get(checked, 2), get(checked, 3), get(checked, 4)]
 
   if get(compiled, 0) != vm.FLOW_OK {
     return compiled
   }
 
-  return artifact.encode_module_with_symbols_report(get(compiled, 1), get(compiled, 2))
+  # Keep locally declared class/struct surfaces in the module symbol table.
+  # Without this, a consumer can see generated getters/setters but cannot
+  # lower a typed value such as `Pair first = records::make(...)`.
+  VTime symbols = bootstrap.symbols_for_program_report(get(compiled, 1), get(compiled, 2), get(checked, 6))
+  if get(symbols, 0) != vm.FLOW_OK {
+    return symbols
+  }
+
+  return artifact.encode_module_with_symbols_report(get(compiled, 1), get(symbols, 1))
 }
 
 func anys VTime bootstrap.module(anys VTime source) {
@@ -186,10 +258,14 @@ func anys VTime bootstrap.modules_report(anys VTime sources) {
 
   pick(sources): source {
     VTime ast = bootstrap.ast(source)
-    VTime checked = checker.validate_report_with_symbols(ast, symbols)
+    VTime checked = bootstrap.validate_module_with_optional_host_symbols(ast, symbols, source)
 
     if get(checked, 0) != checker.STATUS_OK {
-      return [vm.FLOW_FAIL, bootstrap.located_check_error_with_symbols(source, checked, symbols)]
+      VTime available = symbols
+      if contains(source, "host::") {
+        available = bootstrap.with_host_symbols(symbols)
+      }
+      return [vm.FLOW_FAIL, bootstrap.located_check_error_with_symbols(source, checked, available)]
     }
 
     VTime extension = ir.compile_ast(get(checked, 1))
@@ -202,10 +278,17 @@ func anys VTime bootstrap.modules_report(anys VTime sources) {
       add(combined, instruction)
     }
 
-    symbols = get(checked, 2)
+    symbols = bootstrap.with_host_symbols(get(checked, 2))
+    pick(get(checked, 6)): local_symbol {
+      add(symbols, local_symbol)
+    }
   }
 
-  return artifact.encode_module_with_symbols_report(combined, symbols)
+  VTime exported = bootstrap.symbols_for_program_report(combined, symbols, [])
+  if get(exported, 0) != vm.FLOW_OK {
+    return exported
+  }
+  return artifact.encode_module_with_symbols_report(combined, get(exported, 1))
 }
 
 func anys VTime bootstrap.modules(anys VTime sources) {
@@ -229,10 +312,11 @@ func anys VTime bootstrap.extend_module_report(anys VTime encoded_module, anys V
 
   VTime module = get(module_report, 1)
   VTime ast = bootstrap.ast(source)
-  VTime checked = checker.validate_report_with_symbols(ast, artifact.module_symbols(module))
+  VTime available_symbols = bootstrap.with_host_symbols(artifact.module_symbols(module))
+  VTime checked = checker.validate_report_with_symbols(ast, available_symbols)
 
   if get(checked, 0) != checker.STATUS_OK {
-    return [vm.FLOW_FAIL, bootstrap.located_check_error_with_symbols(source, checked, artifact.module_symbols(module))]
+    return [vm.FLOW_FAIL, bootstrap.located_check_error_with_symbols(source, checked, available_symbols)]
   }
 
   VTime extension = ir.compile_ast(get(checked, 1))
@@ -247,7 +331,11 @@ func anys VTime bootstrap.extend_module_report(anys VTime encoded_module, anys V
     add(combined, instruction)
   }
 
-  return artifact.encode_module_with_symbols_report(combined, get(checked, 2))
+  VTime exported = bootstrap.symbols_for_program_report(combined, get(checked, 2), get(checked, 6))
+  if get(exported, 0) != vm.FLOW_OK {
+    return exported
+  }
+  return artifact.encode_module_with_symbols_report(combined, get(exported, 1))
 }
 
 func anys VTime bootstrap.extend_module(anys VTime encoded_module, anys VTime source) {
@@ -415,9 +503,9 @@ func anys VTime bootstrap.dependent_module_report(anys VTime encoded_libraries, 
 
   VTime catalog = get(decoded, 2)
   VTime ast = bootstrap.ast(source)
-  VTime checked = checker.validate_report_with_library_symbols(ast, [], catalog)
+  VTime checked = checker.validate_report_with_library_symbols(ast, host.EXTERNAL_SYMBOLS, catalog)
   if get(checked, 0) != checker.STATUS_OK {
-    return [vm.FLOW_FAIL, bootstrap.located_check_error_with_libraries(source, checked, [], catalog)]
+    return [vm.FLOW_FAIL, bootstrap.located_check_error_with_libraries(source, checked, host.EXTERNAL_SYMBOLS, catalog)]
   }
 
   VTime extension = ir.compile_ast(get(checked, 1))
@@ -499,9 +587,13 @@ func anys VTime bootstrap.linked_artifact_from_library_catalog_report(anys VTime
 
   VTime combined = base_program[:]
 
-  pick(get(checked, 3)): library_name {
+  # `libraries` is already dependency ordered by the host resolver.  Link the
+  # complete closure, not only the names explicitly written in the program:
+  # httpA, for example, needs net at runtime even when the source says only
+  # `include >> httpA`.
+  pick(libraries): library {
+    VTime library_name = get(library, 0)
     if library_name != "base" {
-      VTime library = get(libraries, bootstrap.named_library_index(libraries, library_name))
       combined = bootstrap.overlay_class_dispatch(combined, artifact.module_program(get(library, 1)))
     }
   }
@@ -518,7 +610,7 @@ func anys VTime bootstrap.linked_artifact_from_library_catalog_report(anys VTime
 }
 
 func anys VTime bootstrap.linked_artifact_with_libraries_report(anys VTime base_source, anys VTime encoded_libraries, anys VTime source) {
-  VTime base = bootstrap.compile_with_symbols_report(base_source)
+  VTime base = bootstrap.compile_without_host_symbols_report(base_source)
 
   if get(base, 0) != vm.FLOW_OK {
     return base
@@ -746,6 +838,93 @@ func anys VTime bootstrap.run_loaded_image_with_input_report(anys VTime loaded, 
 
 func anys VTime bootstrap.run_loaded_image_with_bound_input_report(anys VTime loaded, anys VTime inputs, anys VTime input_arguments) {
   return vm.run_loaded_with_bound_input_report(loaded, inputs, input_arguments)
+}
+
+# Command-line input binding belongs to the APL launch layer.  The host only
+# transports raw flag/value pairs; this function owns validation, duplicate
+# detection, and conversion of numbered flags to input slots.
+func anys VTime bootstrap.input_flag_name_is_digits(anys VTime name) {
+  if len(name) == 0 {
+    return false
+  }
+
+  pick(name): character {
+    VTime code = ord(character)
+    if (code < 48) or (code > 57) {
+      return false
+    }
+  }
+
+  return true
+}
+
+func anys VTime bootstrap.input_flag_name_is_identifier(anys VTime name) {
+  if len(name) == 0 {
+    return false
+  }
+
+  VTime first = ord(name[0])
+  if (first != 95) and (((first < 65) or (first > 90)) and ((first < 97) or (first > 122))) {
+    return false
+  }
+
+  VTime index = 1
+  while (index < len(name)) (-1) {
+    VTime code = ord(name[index])
+    if code != 95 {
+      if ((code < 48) or (code > 57)) and ((code < 65) or (code > 90)) and ((code < 97) or (code > 122)) {
+        return false
+      }
+    }
+    index += 1
+  }
+
+  return true
+}
+
+func anys VTime bootstrap.input_flag_is_duplicate(anys VTime pairs, anys VTime key) {
+  pick(pairs): pair {
+    if get(pair, 0) == key {
+      return true
+    }
+  }
+
+  return false
+}
+
+func anys VTime bootstrap.parse_input_arguments_report(anys VTime raw_pairs) {
+  VTime pairs = []
+
+  pick(raw_pairs): raw_pair {
+    VTime flag = get(raw_pair, 0)
+    VTime value = get(raw_pair, 1)
+
+    if (len(flag) < 2) or (flag[0] != "-") {
+      return [vm.FLOW_FAIL, join(["input argument error: expected an input flag such as `-1` or `-name`, got `", flag, "`"], "")]
+    }
+
+    VTime name = flag[1:]
+    if bootstrap.input_flag_name_is_digits(name) {
+      VTime slot = int(name)
+      if (slot == NONE) or (slot <= 0) {
+        return [vm.FLOW_FAIL, join(["input argument error: invalid numbered input flag `", flag, "`"], "")]
+      }
+      if bootstrap.input_flag_is_duplicate(pairs, slot) {
+        return [vm.FLOW_FAIL, join(["input argument error: duplicate input flag `", flag, "`"], "")]
+      }
+      add(pairs, [slot, value])
+    } else {
+      if bootstrap.input_flag_name_is_identifier(name) != true {
+        return [vm.FLOW_FAIL, join(["input argument error: invalid input flag `", flag, "`"], "")]
+      }
+      if bootstrap.input_flag_is_duplicate(pairs, name) {
+        return [vm.FLOW_FAIL, join(["input argument error: duplicate input flag `", flag, "`"], "")]
+      }
+      add(pairs, [name, value])
+    }
+  }
+
+  return [vm.FLOW_OK, pairs]
 }
 
 func anys VTime bootstrap.run(anys VTime source) {
