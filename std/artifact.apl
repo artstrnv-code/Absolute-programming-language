@@ -1127,11 +1127,14 @@ func anys VTime artifact.module_image_is_valid(anys VTime image) {
     return artifact.module_v1_image_is_valid(image)
   }
 
-  if len(image) != 3 {
+  if (len(image) != 3) and (len(image) != 4) {
     return false
   }
 
   if get(image, 0) == "APLMOD2" {
+    if len(image) != 3 {
+      return false
+    }
     VTime program = get(image, 1)
     VTime symbols = get(image, 2)
 
@@ -1154,6 +1157,12 @@ func anys VTime artifact.module_image_is_valid(anys VTime image) {
 
   if get(image, 0) != "APLMOD3" {
     return false
+  }
+
+  if len(image) == 4 {
+    if artifact.module_decorators_are_valid(get(image, 3)) != true {
+      return false
+    }
   }
 
   VTime program = get(image, 1)
@@ -1206,6 +1215,60 @@ func anys VTime artifact.module_symbols(anys VTime image) {
   }
 
   return get(image, 2)
+}
+
+func anys VTime artifact.module_decorators_are_valid(anys VTime decorators) {
+  if std::typeof(decorators) != "List" {
+    return false
+  }
+  VTime names = []
+  pick(decorators): declaration {
+    if std::typeof(declaration) != "List" {
+      return false
+    }
+    if len(declaration) < 3 {
+      return false
+    }
+    if parser.node_kind(declaration) != parser.NODE_DECORATOR {
+      return false
+    }
+    VTime name = get(declaration, 1)
+    if verifier.is_str(name) != true {
+      return false
+    }
+    if checker.name_part_is_valid(name) != true {
+      return false
+    }
+    if std::typeof(get(declaration, 2)) != "List" {
+      return false
+    }
+    add(names, name)
+  }
+  return verifier.values_are_unique(names)
+}
+
+func anys VTime artifact.module_decorators(anys VTime image) {
+  if len(image) == 4 {
+    return get(image, 3)
+  }
+  return []
+}
+
+func anys VTime artifact.encode_module_with_decorators_report(anys VTime program, anys VTime symbols, anys VTime decorators) {
+  if artifact.module_decorators_are_valid(decorators) != true {
+    return [vm.FLOW_FAIL, "invalid module decorator table"]
+  }
+  VTime report = artifact.encode_module_with_symbols_report(program, symbols)
+  if (get(report, 0) != vm.FLOW_OK) or (len(decorators) == 0) {
+    return report
+  }
+  VTime wrapped = artifact.node_list([
+    artifact.node_str("APLMOD3"),
+    artifact.wrap_program(program),
+    artifact.wrap_symbol_table(symbols),
+    artifact.wrap_value(decorators)
+  ])
+  return [vm.FLOW_OK, join([artifact.MODULE_HEADER, artifact.encode_node(wrapped)], "")]
 }
 
 func anys VTime artifact.encode_module_with_symbols_report(anys VTime program, anys VTime symbols) {

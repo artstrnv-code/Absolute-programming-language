@@ -6,11 +6,12 @@ Status: partial implementation. User-defined function and `while` decorators sup
 function with `NONE` or the supplied value. In a loop decorator it exits that
 loop's decorator scope; a loop has no value to return. The portable linked VM
 and generated native executable pass the trace, loop, and stoprun examples.
-The parser and binary IR preserve
-decorator declarations and applications rather than discarding them.
+The parser and binary IR preserve decorator declarations and applications.
+`.aplmod` metadata preserves definitions for import; an included module can
+supply `@name`, and `exclude "name" << module` removes it from scope.
 
 Still to implement: resumable `runstep(decor)`, structured step
-events, imported decorator definitions, runtime
+events, runtime
 event subscriptions, and moving the three memory decorators into declarations
 in `raw_memory`. The current function lowering is the first execution path;
 its wrapper does not yet provide the complete control-flow contract below.
@@ -88,6 +89,7 @@ reject unknown, duplicate, or wrongly placed decorators.
 
 The self-hosted parser represents applications as `NODE_ATTRIBUTED`, then
 `std/raw_memory.apl` lowers them. Both parsers now preserve user decorator
-declarations and applications. Imported decorator resolution, a resumable
-runtime protocol for `runstep`, and parity across all execution paths remain.
+declarations and applications. Imported definitions travel in optional module
+metadata. A resumable runtime protocol for `runstep` and parity across all
+execution paths remain.
 No source program should silently lose a decorator during this transition.

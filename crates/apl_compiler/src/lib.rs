@@ -5676,6 +5676,36 @@ AVInt std::main() {
     }
 
     #[test]
+    fn user_decorator_can_be_imported_from_module() {
+        let module = compile_module_artifact(r#"decorator prefix {
+  out "<"
+  run(decor)
+  out ">"
+}"#).expect("decorator module compiles");
+        let libraries = vec![NamedLibrary {
+            name: "decorators".to_owned(),
+            artifact: module,
+        }];
+        let source = r#"include >> decorators
+AVInt std::main() {
+  @prefix
+  while (true) (1) {
+    out "x"
+    break
+  }
+  return 0
+}"#;
+        let artifact = compile_linked_artifact_with_libraries(source, &libraries)
+            .expect("imported decorator resolves");
+        let output = run_linked_artifact(&artifact, vec![]).expect("imported decorator runs");
+        assert_eq!(output.stdout, "<x>");
+
+        let excluded = source.replace("include >> decorators", "include >> decorators\nexclude \"prefix\" << decorators");
+        let error = compile_linked_artifact_with_libraries(&excluded, &libraries).unwrap_err();
+        assert!(format!("{error:?}").contains("unknown decorator `prefix`"));
+    }
+
+    #[test]
     fn raw_memory_loop_scope_spans_iterations_and_closes_on_flow_exit() {
         let raw_memory = compile_module_artifact(include_str!("../../../libraries/raw_memory.apl"))
             .expect("raw-memory module");

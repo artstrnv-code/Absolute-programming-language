@@ -20,6 +20,15 @@ func anys VTime rawlower.includes(anys VTime values, anys VTime requested) {
   return false
 }
 
+func anys VTime rawlower.decorator_is_excluded(anys VTime exclusions, anys VTime library, anys VTime name) {
+  pick(exclusions): exclusion {
+    if (get(exclusion, 0) == library) and (get(exclusion, 1) == name) {
+      return true
+    }
+  }
+  return false
+}
+
 func anys VTime rawlower.unique(anys VTime prefix) {
   VTime id = rawlower.next_id
   rawlower.next_id += 1
@@ -994,14 +1003,38 @@ func anys VTime rawlower.lower_block(anys VTime statements, anys VTime includes)
   return rawlower.ok(result)
 }
 
-func anys VTime rawlower.lower(anys VTime statements, anys VTime includes) {
+func anys VTime rawlower.lower(anys VTime statements, anys VTime includes, anys VTime exclusions, anys VTime libraries) {
   rawlower.next_id = 0
   VTime source_statements = []
   while (len(rawlower.decorator_defs) > 0) (-1) {
     pop(rawlower.decorator_defs)
   }
+  pick(libraries): library {
+    if rawlower.includes(includes, get(library, 0)) {
+      if len(library) > 2 {
+        pick(get(library, 2)): declaration {
+          VTime imported_name = get(declaration, 1)
+          if rawlower.decorator_is_excluded(exclusions, get(library, 0), imported_name) {
+            continue
+          }
+          VTime imported_validation = rawlower.validate_block(get(declaration, 2), false)
+          if get(imported_validation, 0) != true {
+            return imported_validation
+          }
+          if rawlower.decorator_body(imported_name) != NONE {
+            return rawlower.fail(join(["duplicate imported decorator `", imported_name, "`"], ""), declaration)
+          }
+          add(rawlower.decorator_defs, [imported_name, get(declaration, 2)])
+        }
+      }
+    }
+  }
   pick(statements): statement {
     if parser.node_kind(statement) == parser.NODE_DECORATOR {
+      VTime decorator_validation = rawlower.validate_block(get(statement, 2), false)
+      if get(decorator_validation, 0) != true {
+        return decorator_validation
+      }
       if rawlower.decorator_body(get(statement, 1)) != NONE {
         return rawlower.fail(join(["duplicate decorator `", get(statement, 1), "`"], ""), statement)
       }

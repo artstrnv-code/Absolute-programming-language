@@ -370,6 +370,15 @@ func anys VTime checker.library_symbols_for_exclusion(anys VTime library, anys V
     }
   }
 
+  if len(library) > 2 {
+    pick(get(library, 2)): declaration {
+      VTime name = get(declaration, 1)
+      if name == requested {
+        add(matches, name)
+      }
+    }
+  }
+
   return matches
 }
 
@@ -5379,7 +5388,7 @@ func anys VTime checker.validate_report_with_library_symbols_mode(anys VTime sta
 
   VTime checked_statements = get(composition, 1)
 
-  VTime raw_report = rawlower.lower(checked_statements, get(composition, 2))
+  VTime raw_report = rawlower.lower(checked_statements, get(composition, 2), get(composition, 3), libraries)
   if get(raw_report, 0) != true {
     return checker.failure_report(checker.fail_at_node([], get(raw_report, 1), get(raw_report, 2)))
   }

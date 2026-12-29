@@ -218,6 +218,16 @@ func anys VTime bootstrap.compile_report(anys VTime source) {
   return [vm.FLOW_OK, get(compiled, 1)]
 }
 
+func anys VTime bootstrap.source_decorators(anys VTime ast) {
+  VTime decorators = []
+  pick(ast): statement {
+    if parser.node_kind(statement) == parser.NODE_DECORATOR {
+      add(decorators, statement)
+    }
+  }
+  return decorators
+}
+
 func anys VTime bootstrap.module_report(anys VTime source) {
   VTime ast = bootstrap.ast(source)
   VTime checked = bootstrap.validate_module_with_optional_host_symbols(ast, [], source)
@@ -245,7 +255,7 @@ func anys VTime bootstrap.module_report(anys VTime source) {
     return symbols
   }
 
-  return artifact.encode_module_with_symbols_report(get(compiled, 1), get(symbols, 1))
+  return artifact.encode_module_with_decorators_report(get(compiled, 1), get(symbols, 1), bootstrap.source_decorators(ast))
 }
 
 func anys VTime bootstrap.module(anys VTime source) {
@@ -255,9 +265,13 @@ func anys VTime bootstrap.module(anys VTime source) {
 func anys VTime bootstrap.modules_report(anys VTime sources) {
   VTime combined = []
   VTime symbols = []
+  VTime decorators = []
 
   pick(sources): source {
     VTime ast = bootstrap.ast(source)
+    pick(bootstrap.source_decorators(ast)): declaration {
+      add(decorators, declaration)
+    }
     VTime checked = bootstrap.validate_module_with_optional_host_symbols(ast, symbols, source)
 
     if get(checked, 0) != checker.STATUS_OK {
@@ -288,7 +302,7 @@ func anys VTime bootstrap.modules_report(anys VTime sources) {
   if get(exported, 0) != vm.FLOW_OK {
     return exported
   }
-  return artifact.encode_module_with_symbols_report(combined, get(exported, 1))
+  return artifact.encode_module_with_decorators_report(combined, get(exported, 1), decorators)
 }
 
 func anys VTime bootstrap.modules(anys VTime sources) {
@@ -335,7 +349,11 @@ func anys VTime bootstrap.extend_module_report(anys VTime encoded_module, anys V
   if get(exported, 0) != vm.FLOW_OK {
     return exported
   }
-  return artifact.encode_module_with_symbols_report(combined, get(exported, 1))
+  VTime decorators = artifact.module_decorators(module)[:]
+  pick(bootstrap.source_decorators(ast)): declaration {
+    add(decorators, declaration)
+  }
+  return artifact.encode_module_with_decorators_report(combined, get(exported, 1), decorators)
 }
 
 func anys VTime bootstrap.extend_module(anys VTime encoded_module, anys VTime source) {
@@ -469,7 +487,7 @@ func anys VTime bootstrap.decode_named_libraries_report(anys VTime encoded_libra
 
     VTime module = get(module_report, 1)
     add(libraries, [name, module])
-    add(catalog, [name, artifact.module_symbols(module)])
+    add(catalog, [name, artifact.module_symbols(module), artifact.module_decorators(module)])
   }
 
   return [vm.FLOW_OK, libraries, catalog]
@@ -517,7 +535,7 @@ func anys VTime bootstrap.dependent_module_report(anys VTime encoded_libraries, 
   if get(symbols_report, 0) != vm.FLOW_OK {
     return symbols_report
   }
-  return artifact.encode_module_with_symbols_report(extension, get(symbols_report, 1))
+  return artifact.encode_module_with_decorators_report(extension, get(symbols_report, 1), bootstrap.source_decorators(ast))
 }
 
 func anys VTime bootstrap.is_class_dispatch_name(anys VTime name) {
