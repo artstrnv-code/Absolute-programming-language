@@ -45,7 +45,8 @@ iterations. `continue` stays inside that scope; `break` and a surrounding
 `return` leave it.
 
 Decorator locals are created once per decorated invocation. A decorator may
-call `run(decor)` or drive that invocation with `runstep(decor)`. The default
+call `run(decor)` or drive that invocation with repeated `runstep(decor)` calls
+inside an explicit loop. The default
 return-value behavior, multiple `run` calls, and error unwinding still need
 explicit decisions before implementation.
 
