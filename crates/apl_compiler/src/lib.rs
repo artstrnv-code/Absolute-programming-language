@@ -5642,6 +5642,40 @@ AVInt std::main() {
     }
 
     #[test]
+    fn user_decorator_stoprun_exits_function_or_loop_scope() {
+        let function = include_str!("../../../examples/decorator_stoprun.apl");
+        let artifact = compile_linked_artifact(function).expect("function stoprun compiles");
+        let output = run_linked_artifact(&artifact, vec![]).expect("function stoprun runs");
+        assert_eq!(output.stdout, "quota ended:true");
+
+        let loop_source = include_str!("../../../examples/decorator_stoprun_loop.apl");
+        let artifact = compile_linked_artifact(loop_source).expect("loop stoprun compiles");
+        let output = run_linked_artifact(&artifact, vec![]).expect("loop stoprun runs");
+        assert_eq!(output.stdout, "before:done");
+
+        let conditional = r#"decorator quota {
+  VTime fuel = 0
+  if fuel > 0 {
+    run(decor)
+  } else {
+    stoprun("quota ended")
+  }
+}
+@quota
+func AVStr work() {
+  out "should not run"
+  return "unexpected"
+}
+AVInt std::main() {
+  out work()
+  return 0
+}"#;
+        let artifact = compile_linked_artifact(conditional).expect("conditional stoprun compiles");
+        let output = run_linked_artifact(&artifact, vec![]).expect("conditional stoprun runs");
+        assert_eq!(output.stdout, "quota ended");
+    }
+
+    #[test]
     fn raw_memory_loop_scope_spans_iterations_and_closes_on_flow_exit() {
         let raw_memory = compile_module_artifact(include_str!("../../../libraries/raw_memory.apl"))
             .expect("raw-memory module");

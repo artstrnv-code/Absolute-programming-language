@@ -2,12 +2,14 @@
 
 Status: partial implementation. User-defined function and `while` decorators support
 `decorator name { ... }`, `@name`, `decor` as the decorated function name, and
-`run(decor)`. The portable linked VM and generated native executable pass the
-`examples/decorator_trace.apl` and `examples/decorator_loop.apl` smoke tests.
+`run(decor)`. A standalone `stoprun()` or `stoprun(value)` exits a decorated
+function with `NONE` or the supplied value. In a loop decorator it exits that
+loop's decorator scope; a loop has no value to return. The portable linked VM
+and generated native executable pass the trace, loop, and stoprun examples.
 The parser and binary IR preserve
 decorator declarations and applications rather than discarding them.
 
-Still to implement: resumable `runstep(decor)`, `stoprun`, structured step
+Still to implement: resumable `runstep(decor)`, structured step
 events, imported decorator definitions, runtime
 event subscriptions, and moving the three memory decorators into declarations
 in `raw_memory`. The current function lowering is the first execution path;
@@ -59,15 +61,13 @@ Stepping is opt-in. The ordinary `run(decor)` path must not pay per-statement
 instrumentation cost. Event records must not expose secret values or make the
 chosen branch of an approved secret red zone visible to ordinary code.
 
-`stoprun()` terminates the decorated execution and yields `NONE` to the
-decorator. `stoprun(value)` yields that value instead. This is a distinct
-control-flow result, not a return from the decorator. A decorated function
-must still present a value matching its declared return contract to its
-caller. Forwarding `NONE` or a mismatched payload from a decorator around a
-typed function therefore produces a type error; the decorator may instead
-handle the stopped result and return a valid value. A loop has no return
-contract: its decorator may inspect the stopped result, and execution resumes
-after the loop when the decorator finishes.
+`stoprun()` terminates the decorated execution with `NONE`.
+`stoprun(value)` terminates it with the supplied value. The current function
+lowering returns that result directly from the wrapper. A loop has no return
+contract: `stoprun` exits the decorated loop scope and execution resumes after
+the loop. A richer stopped-result protocol for `runstep` remains to be built;
+its design must allow the decorator to inspect the result without accidentally
+executing the target again.
 
 ## Runtime events and existing memory decorators
 
@@ -86,9 +86,8 @@ reject unknown, duplicate, or wrongly placed decorators.
 
 ## Implementation boundary
 
-The self-hosted parser currently represents memory attributes as
-`NODE_ATTRIBUTED`, then `std/raw_memory.apl` lowers them. The Rust source parser
-recognizes the three names but discards them. Adding user decorators requires
-a declaration representation, imported decorator resolution, a lowering or
-runtime protocol for `run` and `runstep`, and parity in both execution paths.
+The self-hosted parser represents applications as `NODE_ATTRIBUTED`, then
+`std/raw_memory.apl` lowers them. Both parsers now preserve user decorator
+declarations and applications. Imported decorator resolution, a resumable
+runtime protocol for `runstep`, and parity across all execution paths remain.
 No source program should silently lose a decorator during this transition.

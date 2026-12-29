@@ -787,6 +787,17 @@ func anys VTime rawlower.decorator_block(anys VTime statements, anys VTime inner
     if kind == parser.NODE_EXPR {
       VTime expression = get(statement, 1)
       if parser.expr_kind(expression) == parser.EXPR_CALL {
+        if get(expression, 1) == "stoprun" {
+          VTime args = get(expression, 2)
+          VTime payload = [parser.EXPR_NONE]
+          if len(args) == 1 {
+            payload = rawlower.decorator_expr(get(args, 0), inner_name, call_args, target_name)
+          }
+          if len(args) <= 1 {
+            add(result, rawlower.with_source([parser.NODE_RETURN, payload], statement))
+            continue
+          }
+        }
         if get(expression, 1) == "run" {
           add(result, rawlower.with_source([parser.NODE_ASSIGN, result_name, "=", rawlower.decorator_expr(expression, inner_name, call_args, target_name)], statement))
           continue
@@ -848,6 +859,18 @@ func anys VTime rawlower.loop_decorator_block(anys VTime statements, anys VTime 
     if kind == parser.NODE_EXPR {
       VTime expression = get(statement, 1)
       if parser.expr_kind(expression) == parser.EXPR_CALL {
+        if get(expression, 1) == "stoprun" {
+          VTime args = get(expression, 2)
+          if len(args) > 1 {
+            add(result, statement)
+            continue
+          }
+          if len(args) == 1 {
+            add(result, rawlower.with_source([parser.NODE_EXPR, rawlower.decorator_expr(get(args, 0), NONE, [], target_name)], statement))
+          }
+          add(result, rawlower.with_source([parser.NODE_BREAK], statement))
+          continue
+        }
         if get(expression, 1) == "run" {
           VTime args = get(expression, 2)
           if len(args) == 1 {
@@ -896,7 +919,7 @@ func anys VTime rawlower.wrap_loop_decorator(anys VTime target, anys VTime decor
     return rawlower.fail(join(["unknown decorator `", decorator_name, "`"], ""), get(target, 0))
   }
   VTime wrapper = rawlower.loop_decorator_block(body, target, "while")
-  VTime scope = [parser.NODE_IF, [parser.EXPR_BOOL, true], wrapper, []]
+  VTime scope = [parser.NODE_WHILE, [parser.EXPR_BOOL, true], [parser.EXPR_INT, 1], wrapper, [], []]
   return rawlower.ok([scope])
 }
 
