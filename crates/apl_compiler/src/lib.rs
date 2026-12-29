@@ -5598,6 +5598,40 @@ AVInt std::main() {
     }
 
     #[test]
+    fn declared_memory_scope_effect_works_under_a_custom_decorator_name() {
+        let raw_memory = compile_module_artifact(include_str!("../../../libraries/raw_memory.apl"))
+            .expect("raw memory module compiles");
+        let libraries = vec![NamedLibrary {
+            name: "raw_memory".to_owned(),
+            artifact: raw_memory,
+        }];
+        let source = r#"include >> raw_memory
+decorator temporary {
+  memory._scope_enter(["marked"])
+  run(decor)
+  memory._scope_exit()
+}
+@temporary
+func AVInt value() {
+  VTime pointer = memory::malloc(1)
+  out "x"
+  return 7
+}
+AVInt std::main() {
+  out value()
+  return 0
+}"#;
+        let artifact = compile_linked_artifact_with_libraries(source, &libraries)
+            .expect("custom memory scope compiles");
+        let output = run_linked_artifact(&artifact, vec![]).expect("custom memory scope runs");
+        assert_eq!(output.stdout, "x7");
+
+        let escaping = source.replace("  out \"x\"\n  return 7", "  return pointer");
+        let error = compile_linked_artifact_with_libraries(&escaping, &libraries).unwrap_err();
+        assert!(format!("{error:?}").contains("cannot escape through return"));
+    }
+
+    #[test]
     fn user_decorator_runs_target_and_can_report_its_name() {
         let source = include_str!("../../../examples/decorator_trace.apl");
         let artifact = compile_linked_artifact(source).expect("decorated program compiles");

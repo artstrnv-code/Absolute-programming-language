@@ -10,10 +10,13 @@ The parser and binary IR preserve decorator declarations and applications.
 `.aplmod` metadata preserves definitions for import; an included module can
 supply `@name`, and `exclude "name" << module` removes it from scope.
 
+`raw_memory` now declares `marked`, `collector`, and `flee` as decorators.
+The compiler recognizes their declared scope effect, coalesces it, and retains
+the no-escape check for marked allocations. The same effect works under a
+different decorator name when declared in source.
+
 Still to implement: resumable `runstep(decor)`, structured step
-events, runtime
-event subscriptions, and moving the three memory decorators into declarations
-in `raw_memory`. The current function lowering is the first execution path;
+events, and general runtime event subscriptions. The current function lowering is the first execution path;
 its wrapper does not yet provide the complete control-flow contract below.
 
 ## Surface
@@ -73,12 +76,11 @@ executing the target again.
 
 ## Runtime events and existing memory decorators
 
-The general decorator system should also support subscription to selected
-runtime events. `memory::malloc` emits an allocation event directly from the
-raw-memory table, including allocations in nested calls. `@marked` can then
-track allocations without stepping every statement. `@collector` and `@flee`
-use scope-exit effects. Their definitions move into `raw_memory`; the parser
-must resolve decorator names rather than hard-code those three spellings.
+The raw-memory table already tracks `malloc` allocations in an entered marked
+scope, including nested calls, without stepping every statement. Decorator
+definitions in `raw_memory` use an enter/run/exit shape; the compiler turns
+the three known scope policies into one lifetime scope with a fixed exit order.
+General subscriptions to other runtime events remain to be designed.
 
 The existing no-escape check for `@marked` remains a compiler effect. Ordinary
 APL enter/exit statements cannot prove that a pointer will not escape.

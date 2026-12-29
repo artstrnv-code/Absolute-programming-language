@@ -739,6 +739,59 @@ func anys VTime rawlower.decorator_body(anys VTime name) {
   return NONE
 }
 
+func anys VTime rawlower.decorator_scope_policy(anys VTime name) {
+  VTime body = rawlower.decorator_body(name)
+  if body == NONE {
+    return NONE
+  }
+  if len(body) != 3 {
+    return NONE
+  }
+
+  VTime enter_statement = get(body, 0)
+  VTime run_statement = get(body, 1)
+  VTime exit_statement = get(body, 2)
+  if ((parser.node_kind(enter_statement) != parser.NODE_EXPR) or (parser.node_kind(run_statement) != parser.NODE_EXPR)) or (parser.node_kind(exit_statement) != parser.NODE_EXPR) {
+    return NONE
+  }
+  VTime enter = get(enter_statement, 1)
+  VTime run = get(run_statement, 1)
+  VTime exit_call = get(exit_statement, 1)
+  if ((parser.expr_kind(enter) != parser.EXPR_CALL) or (parser.expr_kind(run) != parser.EXPR_CALL)) or (parser.expr_kind(exit_call) != parser.EXPR_CALL) {
+    return NONE
+  }
+  if ((get(enter, 1) != "memory._scope_enter") or (get(run, 1) != "run")) or (get(exit_call, 1) != "memory._scope_exit") {
+    return NONE
+  }
+  if ((len(get(enter, 2)) != 1) or (len(get(run, 2)) != 1)) or (len(get(exit_call, 2)) != 0) {
+    return NONE
+  }
+  VTime run_target = get(get(run, 2), 0)
+  if parser.expr_kind(run_target) != parser.EXPR_VAR {
+    return NONE
+  }
+  if get(run_target, 1) != "decor" {
+    return NONE
+  }
+  VTime policy_list = get(get(enter, 2), 0)
+  if parser.expr_kind(policy_list) != parser.EXPR_LIST {
+    return NONE
+  }
+  VTime policies = get(policy_list, 1)
+  if len(policies) != 1 {
+    return NONE
+  }
+  VTime policy_expr = get(policies, 0)
+  if parser.expr_kind(policy_expr) != parser.EXPR_STR {
+    return NONE
+  }
+  VTime policy = get(policy_expr, 1)
+  if ((policy == "marked") or (policy == "collector")) or (policy == "flee") {
+    return policy
+  }
+  return NONE
+}
+
 func anys VTime rawlower.decorator_expr(anys VTime expression, anys VTime inner_name, anys VTime call_args, anys VTime target_name) {
   if expression == NONE {
     return NONE
@@ -940,13 +993,17 @@ func anys VTime rawlower.lower_attributed(anys VTime attributes, anys VTime targ
   VTime memory_attributes = []
   VTime custom_attributes = []
   pick(attributes): attribute {
-    if ((attribute == "marked") or (attribute == "collector")) or (attribute == "flee") {
-      add(memory_attributes, attribute)
-    } else {
-      if rawlower.decorator_body(attribute) == NONE {
-        return rawlower.fail(join(["unknown decorator `", attribute, "`"], ""), target)
+    if rawlower.decorator_body(attribute) == NONE {
+      if ((attribute == "marked") or (attribute == "collector")) or (attribute == "flee") {
+        return rawlower.fail("memory attributes require include >> raw_memory", target)
       }
+      return rawlower.fail(join(["unknown decorator `", attribute, "`"], ""), target)
+    }
+    VTime scope_policy = rawlower.decorator_scope_policy(attribute)
+    if scope_policy == NONE {
       add(custom_attributes, attribute)
+    } else {
+      add(memory_attributes, scope_policy)
     }
   }
   VTime lowered = NONE

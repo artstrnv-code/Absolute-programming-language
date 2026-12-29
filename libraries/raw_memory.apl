@@ -44,3 +44,23 @@ func anys VTime memory.write_le(anys VTime pointer, anys VTime offset, anys VTim
 func anys VTime memory.call(anys VTime pointer, anys VTime arguments) {
   return NONE
 }
+
+# Scope decorators are declared here so include >> raw_memory supplies them.
+# The compiler coalesces their scope effects and checks @marked escapes.
+decorator marked {
+  memory._scope_enter(["marked"])
+  run(decor)
+  memory._scope_exit()
+}
+
+decorator collector {
+  memory._scope_enter(["collector"])
+  run(decor)
+  memory._scope_exit()
+}
+
+decorator flee {
+  memory._scope_enter(["flee"])
+  run(decor)
+  memory._scope_exit()
+}
