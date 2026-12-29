@@ -2765,6 +2765,9 @@ impl StatementCompiler {
                 initial_value: compile_expression(&decl.initial_value),
             }),
             Statement::FunctionDecl(_) => return Ok(Vec::new()),
+            Statement::DecoratorDecl { .. } | Statement::Decorated { .. } => {
+                return Err(RuntimeError::Message("decorator declarations must be lowered before execution".to_owned()));
+            }
             Statement::StationDecl(_) => return Err(RuntimeError::Message("station execution is not connected to the APL runtime yet".to_owned())),
             Statement::ThreadDecl(_) => return Err(RuntimeError::Message("thread execution is not connected to the APL runtime yet".to_owned())),
             Statement::SecretVisibleBlock { source, body }

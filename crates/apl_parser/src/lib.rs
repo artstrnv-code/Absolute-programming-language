@@ -267,14 +267,9 @@ impl Parser<'_> {
             let mut attributes = Vec::new();
             loop {
                 let name = self.expect_ident()?;
-                if !matches!(name.as_str(), "marked" | "collector" | "flee") {
-                    return Err(
-                        self.error_at_previous(format!("unknown memory attribute `{name}`"))
-                    );
-                }
                 if attributes.contains(&name) {
                     return Err(
-                        self.error_at_previous(format!("duplicate memory attribute `{name}`"))
+                        self.error_at_previous(format!("duplicate decorator `{name}`"))
                     );
                 }
                 attributes.push(name);
@@ -284,15 +279,31 @@ impl Parser<'_> {
                 }
             }
             if self.looks_like_main_decl() {
-                return self.parse_main().map(Statement::FunctionDecl);
+                return self.parse_main().map(|function| Statement::Decorated {
+                    names: attributes,
+                    target: Box::new(Statement::FunctionDecl(function)),
+                });
             }
             if self.check_keyword("func") {
-                return self.parse_function().map(Statement::FunctionDecl);
+                return self.parse_function().map(|function| Statement::Decorated {
+                    names: attributes,
+                    target: Box::new(Statement::FunctionDecl(function)),
+                });
             }
             if self.check_keyword("while") {
-                return self.parse_while().map(Statement::While);
+                return self.parse_while().map(|loop_| Statement::Decorated {
+                    names: attributes,
+                    target: Box::new(Statement::While(loop_)),
+                });
             }
-            return Err(self.error("memory attributes require a function or while"));
+            return Err(self.error("decorators require a function or while"));
+        }
+
+        if self.eat_keyword("decorator") {
+            let name = self.expect_ident()?;
+            self.skip_newlines();
+            let body = self.parse_block(0)?;
+            return Ok(Statement::DecoratorDecl { name, body });
         }
 
         if self.eat_keyword("include") {
@@ -2543,6 +2554,7 @@ fn is_keyword(value: &str) -> bool {
             | "break"
             | "continue"
             | "func"
+            | "decorator"
             | "DLLfunc"
             | "return"
             | "ERR"
@@ -3283,11 +3295,30 @@ AVInt std::main() {
 }"#,
         )
         .unwrap();
-        assert!(
-            matches!(&program.statements[1], Statement::FunctionDecl(function) if function.name == "work")
-        );
+        assert!(matches!(&program.statements[1], Statement::Decorated { names, target }
+            if names == &["marked", "collector"]
+                && matches!(target.as_ref(), Statement::FunctionDecl(function) if function.name == "work")));
         assert!(parse_program("@marked AVInt value = 1").is_err());
-        assert!(parse_program("@unknown func anys VTime work() { return 1 }").is_err());
+        assert!(matches!(&parse_program("@unknown func anys VTime work() {\nreturn 1\n}").unwrap().statements[0],
+            Statement::Decorated { names, .. } if names == &["unknown"]));
+        assert!(parse_program("@marked @marked func anys VTime work() { return 1 }").is_err());
+    }
+
+    #[test]
+    fn parses_decorator_declaration_and_keeps_its_application() {
+        let program = parse_program(r#"decorator trace {
+  out decor
+  run(decor)
+}
+@trace
+func AVInt work() {
+  return 7
+}"#).unwrap();
+        assert!(matches!(&program.statements[0], Statement::DecoratorDecl { name, body }
+            if name == "trace" && body.len() == 2));
+        assert!(matches!(&program.statements[1], Statement::Decorated { names, target }
+            if names == &["trace"]
+                && matches!(target.as_ref(), Statement::FunctionDecl(function) if function.name == "work")));
     }
 
     #[test]

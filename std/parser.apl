@@ -36,6 +36,7 @@ AVStr parser.NODE_THREAD = "Thread"
 AVStr parser.NODE_GO = "Go"
 AVStr parser.NODE_CLASS_INSTANCE = "ClassInstance"
 AVStr parser.NODE_ATTRIBUTED = "Attributed"
+AVStr parser.NODE_DECORATOR = "Decorator"
 AVStr parser.NODE_ERROR = "Error"
 AVStr parser.MATCH_VALUE = "Value"
 AVStr parser.MATCH_RANGE = "InclusiveRange"
@@ -1189,14 +1190,11 @@ func anys VTime parser.parse_statement(anys VTime tokens, anys VTime index) {
     while (parser.is_symbol_token(get(tokens, attribute_index), "@")) (-1) {
       VTime name_token = get(tokens, attribute_index + 1)
       if parser.is_identifier_token(name_token) != true {
-        return parser.error(tokens, "memory attribute expects identifier", attribute_index + 1)
+        return parser.error(tokens, "decorator reference expects identifier", attribute_index + 1)
       }
       VTime name = lexer.token_value(name_token)
-      if ((name != "marked") and (name != "collector")) and (name != "flee") {
-        return parser.error(tokens, join(["unknown memory attribute `", name, "`"], ""), attribute_index + 1)
-      }
       if parser.includes_value(attributes, name) {
-        return parser.error(tokens, join(["duplicate memory attribute `", name, "`"], ""), attribute_index + 1)
+        return parser.error(tokens, join(["duplicate decorator `", name, "`"], ""), attribute_index + 1)
       }
       add(attributes, name)
       attribute_index += 2
@@ -1207,9 +1205,22 @@ func anys VTime parser.parse_statement(anys VTime tokens, anys VTime index) {
     VTime target = get(parsed_target, 0)
     VTime target_kind = parser.node_kind(target)
     if (target_kind != parser.NODE_FUNC) and (target_kind != parser.NODE_WHILE) {
-      return parser.error(tokens, "memory attributes require a function or while", attribute_index)
+      return parser.error(tokens, "decorators require a function or while", attribute_index)
     }
     return [parser.node_at([parser.NODE_ATTRIBUTED, attributes, target], index), get(parsed_target, 1)]
+  }
+
+  if parser.is_keyword_token(token, "decorator") {
+    VTime name_token = get(tokens, index + 1)
+    if parser.is_identifier_token(name_token) != true {
+      return parser.error(tokens, "decorator expects a name", index + 1)
+    }
+    VTime body_open_index = parser.skip_newlines(tokens, index + 2)
+    if parser.is_symbol_token(get(tokens, body_open_index), "{") != true {
+      return parser.error(tokens, "decorator expects {", body_open_index)
+    }
+    VTime parsed_body = parser.parse_block(tokens, body_open_index + 1, true)
+    return [parser.node_at([parser.NODE_DECORATOR, lexer.token_value(name_token), get(parsed_body, 0)], index), get(parsed_body, 1)]
   }
 
   if parser.is_keyword_token(token, "include") {

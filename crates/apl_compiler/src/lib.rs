@@ -5598,6 +5598,18 @@ AVInt std::main() {
     }
 
     #[test]
+    fn user_decorator_runs_target_and_can_report_its_name() {
+        let source = include_str!("../../../examples/decorator_trace.apl");
+        let artifact = compile_linked_artifact(source).expect("decorated program compiles");
+        let output = run_linked_artifact(&artifact, vec![]).expect("decorated program runs");
+        assert_eq!(output.stdout, "start work\ndone work\n7");
+
+        let unknown = source.replace("@trace", "@missing");
+        let error = compile_linked_artifact(&unknown).unwrap_err();
+        assert!(format!("{error:?}").contains("unknown decorator `missing`"));
+    }
+
+    #[test]
     fn raw_memory_loop_scope_spans_iterations_and_closes_on_flow_exit() {
         let raw_memory = compile_module_artifact(include_str!("../../../libraries/raw_memory.apl"))
             .expect("raw-memory module");

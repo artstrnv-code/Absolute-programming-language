@@ -32,6 +32,14 @@ pub enum Statement {
     },
     VTimeDecl(VTimeDecl),
     FunctionDecl(FunctionDecl),
+    DecoratorDecl {
+        name: String,
+        body: Vec<Statement>,
+    },
+    Decorated {
+        names: Vec<String>,
+        target: Box<Statement>,
+    },
     StationDecl(StationDecl),
     ThreadDecl(ThreadDecl),
     /// A controlled public projection of an ASV value.  The parser accepts
@@ -1082,6 +1090,10 @@ impl Checker {
             .iter()
             .filter_map(|statement| match statement {
                 Statement::FunctionDecl(function) if function.name == "std::main" => Some(function),
+                Statement::Decorated { target, .. } => match target.as_ref() {
+                    Statement::FunctionDecl(function) if function.name == "std::main" => Some(function),
+                    _ => None,
+                },
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -1106,8 +1118,10 @@ impl Checker {
                     | Statement::DictDecl(_)
                     | Statement::VTimeDecl(_)
                     | Statement::FunctionDecl(_)
+                    | Statement::DecoratorDecl { .. }
                     | Statement::StationDecl(_)
                     | Statement::ThreadDecl(_)
+                    | Statement::Decorated { .. }
             )
         }) {
             return Err(CheckError::TopLevelExecutableStatement);
@@ -1198,6 +1212,9 @@ impl Checker {
             | Statement::Exclude { .. }
             | Statement::UsingNamespace(_)
             | Statement::NoConflicts(_) => Err(CheckError::CompositionDirectiveNotTopLevel),
+            Statement::DecoratorDecl { .. } | Statement::Decorated { .. } => Err(
+                CheckError::InvalidOperation("decorators must be lowered before execution".to_owned())
+            ),
             Statement::VariableDecl(decl) => self.check_variable_decl(decl),
             Statement::InferredDecl { name, initial_value } => {
                 validate_variable_name(name)?;
@@ -4171,6 +4188,12 @@ fn validate_standard_call_prefixes(
             Statement::FunctionDecl(function) => {
                 validate_standard_call_prefixes(&function.body, std_open)?
             }
+            Statement::DecoratorDecl { body, .. } => {
+                validate_standard_call_prefixes(body, std_open)?
+            }
+            Statement::Decorated { target, .. } => {
+                validate_standard_call_prefixes(std::slice::from_ref(target.as_ref()), std_open)?
+            }
             Statement::StationDecl(station) => {
                 for field in &station.fields {
                     validate_standard_call_prefixes(std::slice::from_ref(field.declaration.as_ref()), std_open)?;
@@ -4430,6 +4453,8 @@ fn validate_named_call_statement(
         }
         Statement::VTimeDecl(decl) => validate(&decl.initial_value),
         Statement::FunctionDecl(function) => function.body.iter().try_for_each(|item| validate_named_call_statement(item, functions)),
+        Statement::DecoratorDecl { body, .. } => body.iter().try_for_each(|item| validate_named_call_statement(item, functions)),
+        Statement::Decorated { target, .. } => validate_named_call_statement(target, functions),
         Statement::StationDecl(station) => station.fields.iter().try_for_each(|field| {
             validate_named_call_statement(field.declaration.as_ref(), functions)
         }),

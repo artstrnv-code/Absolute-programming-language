@@ -169,6 +169,19 @@ impl Writer {
                 }
                 self.statements(&function.body)
             }
+            Statement::DecoratorDecl { name, body } => {
+                self.u8(36);
+                self.string(name)?;
+                self.statements(body)
+            }
+            Statement::Decorated { names, target } => {
+                self.u8(37);
+                self.len(names.len())?;
+                for name in names {
+                    self.string(name)?;
+                }
+                self.statement(target)
+            }
             Statement::StationDecl(station) => {
                 self.u8(29);
                 self.string(&station.name)?;
@@ -703,6 +716,21 @@ impl<'a> Reader<'a> {
                 initial_value: self.expression()?,
             })),
             3 => Ok(Statement::FunctionDecl(self.function_decl()?)),
+            36 => Ok(Statement::DecoratorDecl {
+                name: self.string()?,
+                body: self.statements()?,
+            }),
+            37 => {
+                let count = self.len()?;
+                let mut names = Vec::with_capacity(count);
+                for _ in 0..count {
+                    names.push(self.string()?);
+                }
+                Ok(Statement::Decorated {
+                    names,
+                    target: Box::new(self.statement()?),
+                })
+            }
             29 => {
                 let name = self.string()?;
                 let field_count = self.len()?;
@@ -1180,6 +1208,20 @@ mod tests {
                 return_contract: FunctionContract::exact(ValueType::Int, ProtectionLevel::Asv),
                 body: vec![Statement::Return(Expression::Variable("value".to_owned()))],
             }),
+            Statement::DecoratorDecl {
+                name: "trace".to_owned(),
+                body: vec![Statement::Out(Expression::Variable("decor".to_owned()))],
+            },
+            Statement::Decorated {
+                names: vec!["trace".to_owned()],
+                target: Box::new(Statement::FunctionDecl(FunctionDecl {
+                    name: "work".to_owned(),
+                    params: Vec::new(),
+                    param_contracts: Vec::new(),
+                    return_contract: FunctionContract::anys_vtime(),
+                    body: vec![Statement::Return(Expression::Literal(Value::Int(7)))],
+                })),
+            },
             Statement::Expression(Expression::Call {
                 name: "apl.id".to_owned(),
                 args: vec![Expression::Literal(Value::Int(7))],
