@@ -36,6 +36,39 @@ fn contains_secret_visible_block(statements: &[apl_core::Statement]) -> bool {
     })
 }
 
+fn contains_custom_decorator_target(statements: &[apl_core::Statement]) -> bool {
+    statements.iter().any(|statement| match statement {
+        apl_core::Statement::Decorated { names, target } => {
+            names.iter().any(|name| !matches!(name.as_str(), "marked" | "collector" | "flee"))
+                || contains_custom_decorator_target(std::slice::from_ref(target.as_ref()))
+        }
+        apl_core::Statement::DecoratorDecl { body, .. } => contains_custom_decorator_target(body),
+        apl_core::Statement::FunctionDecl(function) => contains_custom_decorator_target(&function.body),
+        apl_core::Statement::StationDecl(station) => station.fields.iter().any(|field|
+            contains_custom_decorator_target(std::slice::from_ref(field.declaration.as_ref()))),
+        apl_core::Statement::ThreadDecl(thread) => {
+            contains_custom_decorator_target(&thread.fields)
+                || contains_custom_decorator_target(&thread.body)
+        }
+        apl_core::Statement::If(if_statement) => {
+            contains_custom_decorator_target(&if_statement.body)
+                || if_statement.else_if_branches.iter().any(|branch| contains_custom_decorator_target(&branch.body))
+                || if_statement.else_body.as_deref().is_some_and(contains_custom_decorator_target)
+        }
+        apl_core::Statement::While(while_statement) => {
+            contains_custom_decorator_target(&while_statement.body)
+                || while_statement.limit_body.as_deref().is_some_and(contains_custom_decorator_target)
+                || while_statement.else_body.as_deref().is_some_and(contains_custom_decorator_target)
+        }
+        apl_core::Statement::Match(match_statement) => {
+            match_statement.cases.iter().any(|case| contains_custom_decorator_target(&case.body))
+                || match_statement.default_body.as_deref().is_some_and(contains_custom_decorator_target)
+        }
+        apl_core::Statement::Pick(pick_statement) => contains_custom_decorator_target(&pick_statement.body),
+        _ => false,
+    })
+}
+
 fn main() {
     let mut args = env::args().skip(1);
     let Some(mut command) = args.next() else {
@@ -81,7 +114,8 @@ fn main() {
                 }
             }
 
-            if let Ok(program) = apl_parser::parse_program(&source) {
+            let parsed_program = apl_parser::parse_program(&source).ok();
+            if let Some(program) = parsed_program.as_ref() {
                 if program.statements.iter().any(|statement| matches!(statement, apl_core::Statement::ThreadDecl(_))) {
                     let program = apl_compiler::prepare_thread_program_for_source(Path::new(&path), &source)
                         .unwrap_or_else(|error| {
@@ -132,7 +166,12 @@ fn main() {
                 }
             }
 
-            if command == "run" && io::stdin().is_terminal() {
+            if command == "run"
+                && io::stdin().is_terminal()
+                && !parsed_program.as_ref().is_some_and(|program| {
+                    contains_custom_decorator_target(&program.statements)
+                })
+            {
                 let status =
                     run_native_interactive(&path, &bound_input_arguments).unwrap_or_else(|error| {
                         eprintln!("interactive run error: {error}");
@@ -601,17 +640,61 @@ fn main() {
                 });
                 let program = apl_parser::parse_program(&source)
                     .unwrap_or_else(|error| exit_compile_error("compile-auto", error.into()));
-                if contains_secret_visible_block(&program.statements)
-                    || program.statements.iter().any(|statement| matches!(statement, apl_core::Statement::ThreadDecl(_))) {
-                    let output = apl_compiler::build_executable_package(
-                        Path::new(&path), &output_dir, apl_compiler::STANDARD_PRELUDE,
+                if contains_custom_decorator_target(&program.statements) {
+                    let output = apl_compiler::build_linked_executable_package(
+                        Path::new(&path), &output_dir,
                     ).unwrap_or_else(|error| exit_compile_error("compile-auto", error));
-                    println!("program requires host runtime backend");
+                    println!("program requires linked host runtime backend (custom decorators)");
                     compile_generated_package_with_profile(
                         &output.package_name, &output.package_dir, &output.manifest_path,
                         command == "compile-auto-release",
                     );
                     return;
+                }
+                if contains_secret_visible_block(&program.statements)
+                    || program.statements.iter().any(|statement| matches!(statement, apl_core::Statement::ThreadDecl(_))) {
+                    let output = apl_compiler::build_executable_package(
+                        Path::new(&path), &output_dir, apl_compiler::STANDARD_PRELUDE,
+                    ).unwrap_or_else(|error| exit_compile_error("compile-auto", error));
+                    println!("program requires host runtime backend (threads or secret projection)");
+                    compile_generated_package_with_profile(
+                        &output.package_name, &output.package_dir, &output.manifest_path,
+                        command == "compile-auto-release",
+                    );
+                    return;
+                }
+            }
+
+            if command != "compile-auto" && command != "compile-auto-release" {
+                let source = fs::read_to_string(&path).unwrap_or_else(|error| {
+                    eprintln!("failed to read `{path}`: {error}");
+                    process::exit(1);
+                });
+                if let Ok(program) = apl_parser::parse_program(&source) {
+                    if contains_custom_decorator_target(&program.statements) {
+                        let host_target = apl_compiler::host_native_target()
+                            .unwrap_or_else(|error| exit_compile_error(&command, error));
+                        if target != host_target {
+                            eprintln!("custom decorators require the linked host-runtime backend; target `{target}` does not match host `{host_target}`");
+                            process::exit(2);
+                        }
+                        let output = apl_compiler::build_linked_executable_package(
+                            Path::new(&path), &output_dir,
+                        ).unwrap_or_else(|error| exit_compile_error(&command, error));
+                        println!("generated linked host-runtime package for custom decorators: {}", output.package_dir.display());
+                        println!("manifest: {}", output.manifest_path.display());
+                        if command == "build-native" {
+                            println!("build with: cargo build --manifest-path {}", output.manifest_path.display());
+                        } else {
+                            compile_generated_package_with_profile(
+                                &output.package_name,
+                                &output.package_dir,
+                                &output.manifest_path,
+                                command == "compile-native-release",
+                            );
+                        }
+                        return;
+                    }
                 }
             }
 

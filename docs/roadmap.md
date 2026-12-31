@@ -328,12 +328,12 @@ permissions, duplicate historical registrations, and explicit call ABI.
 Sub-address descriptors and concurrent unloading remain future extensions;
 neither is implied permission to dereference an arbitrary numeric address.
 
-## Per-Key Dictionary Lock Depth (Proposed)
+## Per-Key Dictionary Lock Depth (Implemented)
 
-Add `std::lockIt(dict, key)` and `std::unlockIt(dict, key)` so one key can
-advance through its reserve values without moving every other key. Define how
-per-key depth combines with the existing dictionary-wide `lock` and `unlock`
-before implementation.
+`std::lockIt(dict, key)` and `std::unlockIt(dict, key)` adjust reserve depth for
+one key in portable and native execution. The active reserve index is the sum
+of dictionary-wide depth and that key's local depth. Unknown keys and
+unlocking a key at local depth zero are errors. See [dictionaries.md](dictionaries.md).
 
 ## Studio Self-Hosting
 

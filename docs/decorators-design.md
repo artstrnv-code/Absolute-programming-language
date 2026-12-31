@@ -1,23 +1,24 @@
-# Decorators: proposed execution contract
+# Decorators: execution contract
 
-Status: partial implementation. User-defined function and `while` decorators support
-`decorator name { ... }`, `@name`, `decor` as the decorated function name, and
-`run(decor)`. A standalone `stoprun()` or `stoprun(value)` exits a decorated
-function with `NONE` or the supplied value. In a loop decorator it exits that
-loop's decorator scope; a loop has no value to return. The portable linked VM
-and generated native executable pass the trace, loop, and stoprun examples.
-The parser and binary IR preserve decorator declarations and applications.
-`.aplmod` metadata preserves definitions for import; an included module can
-supply `@name`, and `exclude "name" << module` removes it from scope.
+User-defined function and `while` decorators support `decorator name { ... }`,
+`@name`, `decor` as the decorated function name, and `run(decor)`. A standalone
+`stoprun()` exits a decorated function with `NONE`; `stoprun(value)` exits it
+with the supplied value. In a loop decorator, `stoprun()` exits the loop's
+decorator scope; `stoprun(value)` is rejected because loops have no return
+value. The portable VM and generated linked host-runtime executable support
+`runstep(decor)` for function decorators. `compile-auto` and `abs build` choose
+that backend for custom decorators. `build-native` and `compile-native` also
+select the linked host-runtime backend for custom decorators when targeting the
+current host; cross-target stepper code generation is not implemented yet. The
+parser and binary IR preserve decorator declarations and applications.
+`.aplmod` metadata preserves definitions for import.
 
 `raw_memory` now declares `marked`, `collector`, and `flee` as decorators.
 The compiler recognizes their declared scope effect, coalesces it, and retains
 the no-escape check for marked allocations. The same effect works under a
 different decorator name when declared in source.
 
-Still to implement: resumable `runstep(decor)`, structured step events, and
-general runtime event subscriptions. Loop decorators run their continuation
-before a return escapes the surrounding function.
+General runtime event subscriptions remain a separate future feature.
 
 ## Surface
 
@@ -55,24 +56,25 @@ assignment, or declaration, or `NONE` when it never runs the target. Each
 
 ## Stepping
 
-`runstep(decor)` advances one semantic action and returns a public event record,
-not an English description string. The planned fields are `kind`, `name`, and
-`depth`. An `if` step evaluates its condition and selects one branch; statements
-in that branch are subsequent steps. A call step enters the callee and reports
-the call before executing its body, allowing the decorator to stop it before
-the next step. A function call inside an `if` remains separately observable.
+`runstep(decor)` advances one semantic action and returns a `Dict` with
+`kind`, `name`, and `depth`. Its fields inherit the secrecy of the target's
+arguments, so step traces from secret calls cannot be printed or used as public
+control flow. An `if` step evaluates its condition and selects
+one branch; statements in that branch are subsequent steps. A call event is
+reported before entering the callee, allowing the decorator to stop before its
+body begins. A function call inside an `if` remains separately observable.
+Events do not contain argument or local-variable values.
 
 Stepping is opt-in. The ordinary `run(decor)` path must not pay per-statement
 instrumentation cost. Event records must not expose secret values or make the
 chosen branch of an approved secret red zone visible to ordinary code.
 
-`stoprun()` terminates the decorated execution with `NONE`.
-`stoprun(value)` terminates it with the supplied value. The current function
-lowering returns that result directly from the wrapper. A loop has no return
-contract: `stoprun` exits the decorated loop scope and execution resumes after
-the loop. A richer stopped-result protocol for `runstep` remains to be built;
-its design must allow the decorator to inspect the result without accidentally
-executing the target again.
+`stoprun()` terminates the decorated function with `NONE`.
+`stoprun(value)` terminates it with the supplied value, which must satisfy the
+function's return contract. A loop has no return contract: `stoprun()` exits
+the decorated loop scope and execution resumes after it. `stoprun(value)` is
+rejected for a loop decorator. Both forms reject more than one argument.
+Decorator rewriting also descends through `match` and `pick` bodies.
 
 ## Runtime events and existing memory decorators
 
@@ -91,8 +93,9 @@ reject unknown, duplicate, or wrongly placed decorators.
 ## Implementation boundary
 
 The self-hosted parser represents applications as `NODE_ATTRIBUTED`, then
-`std/raw_memory.apl` lowers them. Both parsers now preserve user decorator
+`std/raw_memory.apl` lowers them. Both parsers preserve user decorator
 declarations and applications. Imported definitions travel in optional module
-metadata. A resumable runtime protocol for `runstep` and parity across all
-execution paths remain.
-No source program should silently lose a decorator during this transition.
+metadata. `compile-auto`, `compile-native`, and `abs build` select the linked
+host-runtime backend for custom decorators; `apl run` uses the portable VM.
+Cross-target builds with custom decorators still require resumable native
+function code generation.

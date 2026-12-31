@@ -1,6 +1,6 @@
 # Implementation Status
 
-Updated: 2026-12-27.
+Updated: 2026-12-30.
 
 ## Implemented
 
@@ -30,7 +30,9 @@ Updated: 2026-12-27.
   against the declared parameter positions. Labels are erased before IR/runtime
   lowering, so the existing calling ABI remains unchanged.
 - Typed dictionary entries with text and numeric keys, per-key protection,
-  reserve values, and `lock`/`unlock` in portable and native execution.
+  reserve values, dictionary-wide `lock`/`unlock`, and per-key `lockIt`/
+  `unlockIt` in portable and native execution. Global and local depths add to
+  select the active reserve value.
 - Qualified `std::add/get/set/pop` calls preserve dynamic list protection;
   zero-step slices fail consistently with an explicit runtime diagnostic.
 - Postfix `++`/`--`, expression-valued loop limits, finite Float-to-Int
@@ -267,8 +269,11 @@ diagnostics now retain source positions for unknown variables, including the
 minimized P1 case moved to
 `tests/regressions/fixed/p1_missing_semantic_position.apl`.
 
-Several corpus outcomes still require an explicit language decision:
-short-circuit evaluation, out-of-range `set`, and empty-string splitting.
+The language contract is now explicit for three edge cases: `and` and `or`
+evaluate both operands from left to right; `set` rejects indexes outside the
+list; and splitting an empty source string with a non-empty separator returns
+`[""]` (an empty separator still returns `NONE`). These cases should be added
+to the regression corpus when its next edge-case pass is scheduled.
 
 ## Planned
 

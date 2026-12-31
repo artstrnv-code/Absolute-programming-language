@@ -163,7 +163,8 @@ are not syntax.
 `and` and `or` deliberately have no source-level precedence contract. Logical
 operands containing comparisons or other operations must be grouped with
 parentheses, and nested logical combinations must use parentheses to state
-their evaluation order explicitly:
+their grouping explicitly. Both operands are always evaluated from left to
+right, even when the left operand already determines the Boolean result:
 
 ```apl
 (x < 4) and (y != 0)
@@ -784,7 +785,9 @@ The module also provides `con::split(value, separator)`, `con::join(values,
 separator)`, and `con::contains(value, needle)`. `contains` is the substring
 test: it returns whether `needle` occurs in `value`. `split` and `join` use
 the corresponding standard string/list operations; splitting with an empty
-separator returns `NONE`.
+separator returns `NONE`. Splitting an empty string with a non-empty separator
+returns a one-element list containing the empty string: `split("", ",")` is
+`[""]`.
 
 `con::replace(value, target, replacement)` replaces non-overlapping matches
 from left to right. An empty `target` leaves `value` unchanged.

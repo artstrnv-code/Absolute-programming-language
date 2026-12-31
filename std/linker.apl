@@ -205,6 +205,24 @@ func anys VTime linker.collect_expr_calls(anys VTime expression, anys VTime func
   if opcode == ir.EXPR_CALL {
     VTime name = get(expression, 1)
 
+    # Decorated function targets are passed to the stepper by static name.
+    # Keep that function alive even though the generated wrapper does not
+    # contain an ordinary call to it.
+    if name == "__decorator_begin" {
+      VTime args = get(expression, 2)
+      if len(args) == 3 {
+        VTime target = get(args, 0)
+        if ir.expr_opcode(target) == ir.EXPR_LITERAL {
+          VTime target_name = ir.expr_value(target)
+          if linker.name_index(function_names, target_name) != NONE {
+            if linker.name_index(reachable, target_name) == NONE {
+              add(reachable, target_name)
+            }
+          }
+        }
+      }
+    }
+
     if linker.name_index(function_names, name) != NONE {
       if linker.name_index(reachable, name) == NONE {
         add(reachable, name)

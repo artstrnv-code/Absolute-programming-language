@@ -12,6 +12,185 @@ AVStr vm.FLOW_GO = "GO"
 AVStr vm.FLOW_PARK = "PARK"
 AVStr vm.KIND_LIST = "LIST_KIND"
 AVStr vm.KIND_DICT = "DICT_KIND"
+VTime vm.decorator_states = []
+VTime vm.decorator_next_id = 1
+
+func anys VTime vm.decorator_reset() {
+  vm.decorator_states = []
+  vm.decorator_next_id = 1
+  return NONE
+}
+
+func anys VTime vm.decorator_state_index(anys VTime id) {
+  VTime index = 0
+  pick(vm.decorator_states): state {
+    if get(state, 0) == id {
+      return index
+    }
+    index += 1
+  }
+  return NONE
+}
+
+func anys VTime vm.decorator_event(anys VTime kind, anys VTime name, anys VTime depth, anys VTime protection) {
+  VTime entries = [
+    ["kind", "Str", protection, [kind]],
+    ["name", "Str", protection, [name]],
+    ["depth", "Int", protection, [depth]]
+  ]
+  VTime metadata = dict_new([])
+  pick(entries): entry {
+    keypl(metadata, get(entry, 0), [get(entry, 1), get(entry, 2)])
+  }
+  return [dict_new(entries), [vm.KIND_DICT, metadata, protection, protection]]
+}
+
+func anys VTime vm.decorator_state_event(anys VTime state, anys VTime kind, anys VTime name, anys VTime depth) {
+  return vm.decorator_event(kind, name, depth, get(state, 7))
+}
+
+func anys VTime vm.decorator_merge_outer(anys VTime destination, anys VTime source, anys VTime max_depth) {
+  pick(vm.env_bindings(source)): binding {
+    if get(binding, 5) <= max_depth {
+      destination = vm.env_bind(destination, get(binding, 0), get(binding, 1), get(binding, 2), get(binding, 3), get(binding, 4), get(binding, 5))
+    }
+  }
+  return destination
+}
+
+func anys VTime vm.decorator_expr_calls(anys VTime expression, anys VTime functions) {
+  VTime calls = []
+  if expression == NONE {
+    return calls
+  }
+  VTime opcode = ir.expr_opcode(expression)
+  if opcode == ir.EXPR_CALL {
+    pick(get(expression, 2)): argument {
+      pick(vm.decorator_expr_calls(argument, functions)): name {
+        add(calls, name)
+      }
+    }
+    add(calls, get(expression, 1))
+    return calls
+  }
+  if opcode == ir.EXPR_CALL_SLOT {
+    pick(get(expression, 2)): argument {
+      pick(vm.decorator_expr_calls(argument, functions)): name {
+        add(calls, name)
+      }
+    }
+    VTime slot = get(expression, 1)
+    if (slot >= 0) and (slot < len(vm.func_names(functions))) {
+      add(calls, get(vm.func_names(functions), slot))
+    } else {
+      add(calls, str(slot))
+    }
+    return calls
+  }
+  if opcode == ir.EXPR_UNARY {
+    return vm.decorator_expr_calls(get(expression, 2), functions)
+  }
+  if opcode == ir.EXPR_BINARY {
+    pick(vm.decorator_expr_calls(get(expression, 2), functions)): name {
+      add(calls, name)
+    }
+    pick(vm.decorator_expr_calls(get(expression, 3), functions)): name {
+      add(calls, name)
+    }
+    return calls
+  }
+  if opcode == ir.EXPR_LIST {
+    pick(get(expression, 1)): item {
+      pick(vm.decorator_expr_calls(item, functions)): name {
+        add(calls, name)
+      }
+    }
+    return calls
+  }
+  if opcode == ir.EXPR_INDEX {
+    pick(vm.decorator_expr_calls(get(expression, 1), functions)): name {
+      add(calls, name)
+    }
+    pick(vm.decorator_expr_calls(get(expression, 2), functions)): name {
+      add(calls, name)
+    }
+    return calls
+  }
+  if opcode == ir.EXPR_SLICE {
+    VTime index = 1
+    while (index <= 4) (-1) {
+      pick(vm.decorator_expr_calls(get(expression, index), functions)): name {
+        add(calls, name)
+      }
+      index += 1
+    }
+    return calls
+  }
+  if opcode == ir.EXPR_TAG {
+    return vm.decorator_expr_calls(get(expression, 1), functions)
+  }
+  return calls
+}
+
+func anys VTime vm.decorator_instruction_calls(anys VTime instruction, anys VTime functions) {
+  VTime opcode = ir.opcode(instruction)
+  VTime calls = []
+  if (opcode == ir.OP_DECL) or (opcode == ir.OP_ASSIGN) {
+    return vm.decorator_expr_calls(get(instruction, 3), functions)
+  }
+  if (opcode == ir.OP_LIST_DECL) or (opcode == ir.OP_VTIME_DECL) {
+    return vm.decorator_expr_calls(get(instruction, 2), functions)
+  }
+  if ((opcode == ir.OP_EXPR) or (opcode == ir.OP_OUT)) or (opcode == ir.OP_RETURN) {
+    return vm.decorator_expr_calls(get(instruction, 1), functions)
+  }
+  if (opcode == ir.OP_STOP) or (opcode == ir.OP_FAIL) {
+    return vm.decorator_expr_calls(get(instruction, 1), functions)
+  }
+  if opcode == ir.OP_ERR_RETURN {
+    pick(vm.decorator_expr_calls(get(instruction, 1), functions)): name {
+      add(calls, name)
+    }
+    pick(vm.decorator_expr_calls(get(instruction, 2), functions)): name {
+      add(calls, name)
+    }
+    return calls
+  }
+  if opcode == ir.OP_IF {
+    return vm.decorator_expr_calls(get(instruction, 1), functions)
+  }
+  if opcode == ir.OP_WHILE {
+    pick(vm.decorator_expr_calls(get(instruction, 1), functions)): name {
+      add(calls, name)
+    }
+    pick(vm.decorator_expr_calls(get(instruction, 2), functions)): name {
+      add(calls, name)
+    }
+    return calls
+  }
+  if opcode == ir.OP_MATCH {
+    pick(vm.decorator_expr_calls(get(instruction, 1), functions)): name {
+      add(calls, name)
+    }
+    pick(get(instruction, 2)): case_entry {
+      pick(get(case_entry, 0)): pattern {
+        pick(vm.decorator_expr_calls(get(pattern, 1), functions)): name {
+          add(calls, name)
+        }
+        if get(pattern, 0) == parser.MATCH_RANGE {
+          pick(vm.decorator_expr_calls(get(pattern, 2), functions)): name {
+            add(calls, name)
+          }
+        }
+      }
+    }
+    return calls
+  }
+  if opcode == ir.OP_PICK {
+    return vm.decorator_expr_calls(get(instruction, 1), functions)
+  }
+  return calls
+}
 
 # Expression state is [value, env, output, protection kind, flow].
 # A non-OK flow aborts the rest of the containing expression.
@@ -871,7 +1050,13 @@ func anys VTime vm.eval_slice_expr(anys VTime expression, anys VTime env, anys V
 }
 
 func anys VTime vm.is_builtin_call(anys VTime name) {
+  if (((name == "__decorator_begin") or (name == "__decorator_step")) or (name == "__decorator_done")) or (name == "__decorator_result") or (name == "__decorator_end") {
+    return true
+  }
   if (((name == "dict_new") or (name == "dict_index_named")) or ((name == "keypl") or (name == "reserve"))) or ((name == "lock") or (name == "unlock")) {
+    return true
+  }
+  if (name == "lockIt") or (name == "unlockIt") {
     return true
   }
   if name == "del" {
@@ -1092,6 +1277,479 @@ func anys VTime vm.is_builtin_call(anys VTime name) {
   return false
 }
 
+func anys VTime vm.decorator_begin(anys VTime target_name, anys VTime target_args, anys VTime display_name, anys VTime arg_list_kind, anys VTime env, anys VTime output, anys VTime functions) {
+  if verifier.is_str(target_name) != true {
+    add(output, "decorator target name must be Str")
+    return vm.expr_flow(vm.FLOW_FAIL, env, output)
+  }
+  if vm.is_list_kind(arg_list_kind) != true {
+    add(output, "decorator target arguments must be a List")
+    return vm.expr_flow(vm.FLOW_FAIL, env, output)
+  }
+  VTime function_index = vm.func_index(functions, target_name)
+  if function_index == NONE {
+    add(output, join(["unknown decorated function `", target_name, "`"], ""))
+    return vm.expr_flow(vm.FLOW_FAIL, env, output)
+  }
+  VTime params = get(vm.func_params(functions), function_index)
+  if len(params) != len(target_args) {
+    add(output, join(["decorated function `", target_name, "` expects ", str(len(params)), " arguments, got ", str(len(target_args))], ""))
+    return vm.expr_flow(vm.FLOW_FAIL, env, output)
+  }
+  VTime call_kind = "AV"
+  VTime call_env = vm.env_begin_scope(env)
+  VTime index = 0
+  while (index < len(params)) (-1) {
+    VTime arg_kind = vm.list_item_kind(arg_list_kind, index)
+    call_kind = vm.max_kind(call_kind, arg_kind)
+    call_env = vm.env_declare_meta(call_env, get(params, index), get(target_args, index), arg_kind, "VTime")
+    index += 1
+  }
+  VTime id = vm.decorator_next_id
+  vm.decorator_next_id += 1
+  VTime body = get(vm.func_bodies(functions), function_index)
+  VTime frame = [body, 0, false, "BLOCK"]
+  add(vm.decorator_states, [id, target_name, call_env, vm.env_scope_depth(env), [frame], false, NONE, call_kind, [], 0, NONE, len(vm.decorator_states), display_name])
+  return vm.expr_ok(id, env, output, "AV")
+}
+
+func anys VTime vm.decorator_advance(anys VTime state, anys VTime output, anys VTime functions) {
+  VTime event = NONE
+  VTime frames = get(state, 4)
+  VTime env = get(state, 2)
+  VTime target_name = get(state, 12)
+  VTime depth = get(state, 11)
+
+  if get(state, 5) {
+    event = vm.decorator_state_event(state, "done", target_name, depth)
+    return [vm.FLOW_OK, state, env, output, get(event, 0), get(event, 1)]
+  }
+
+  while (true) (-1) {
+    if len(frames) == 0 {
+      set(state, 5, true)
+      set(state, 6, NONE)
+      event = vm.decorator_state_event(state, "done", target_name, depth)
+      set(state, 4, frames)
+      set(state, 2, env)
+      return [vm.FLOW_OK, state, env, output, get(event, 0), get(event, 1)]
+    }
+
+    VTime frame_index = len(frames) - 1
+    VTime frame = get(frames, frame_index)
+    VTime frame_kind = "BLOCK"
+    if len(frame) > 6 {
+      if get(frame, 6) == "WHILE" {
+        frame_kind = "WHILE"
+      }
+    }
+    if len(frame) > 5 {
+      if get(frame, 5) == "PICK" {
+        frame_kind = "PICK"
+      }
+    }
+
+    if frame_kind == "WHILE" {
+      VTime phase = get(frame, 7)
+      if phase == "BODY" {
+        set(frame, 5, get(frame, 5) + 1)
+        set(frame, 7, "RUN")
+        set(frames, frame_index, frame)
+        continue
+      }
+      if phase == "HANDLER" {
+        pop(frames)
+        continue
+      }
+      VTime condition_state = vm.eval_expr(get(frame, 0), env, output, functions)
+      env = get(condition_state, 1)
+      output = get(condition_state, 2)
+      if vm.expr_is_ok(condition_state) != true {
+        set(state, 2, env)
+        set(state, 4, frames)
+        return [get(condition_state, 4), state, env, output, NONE, "AV"]
+      }
+      if vm.kind_is_public(get(condition_state, 3)) != true {
+        add(output, "secret-dependent control flow denied")
+        set(state, 2, env)
+        set(state, 4, frames)
+        return [vm.FLOW_FAIL, state, env, output, NONE, "AV"]
+      }
+      VTime selected = NONE
+      if get(condition_state, 0) != true {
+        if get(frame, 5) == 0 {
+          selected = get(frame, 4)
+        }
+        set(frame, 7, "HANDLER")
+      } else {
+        if (get(frame, 1) != -1) and (get(frame, 5) >= get(frame, 1)) {
+          selected = get(frame, 3)
+          set(frame, 7, "HANDLER")
+        } else {
+          selected = get(frame, 2)
+          set(frame, 7, "BODY")
+        }
+      }
+      set(frames, frame_index, frame)
+      if selected != NONE {
+        env = vm.env_begin_scope(env)
+        add(frames, [selected, 0, true, "BLOCK"])
+      }
+      event = vm.decorator_state_event(state, "while", target_name, depth)
+      set(state, 2, env)
+      set(state, 4, frames)
+      return [vm.FLOW_OK, state, env, output, get(event, 0), get(event, 1)]
+    }
+
+    if frame_kind == "PICK" {
+      if get(frame, 6) == "BODY" {
+        set(frame, 6, "RUN")
+        set(frames, frame_index, frame)
+        continue
+      }
+      VTime next_index = get(frame, 3)
+      VTime items = get(frame, 0)
+      if next_index >= len(items) {
+        pop(frames)
+        continue
+      }
+      VTime item = get(items, next_index)
+      set(frame, 3, next_index + 1)
+      set(frame, 6, "BODY")
+      set(frames, frame_index, frame)
+      env = vm.env_begin_scope(env)
+      env = vm.env_declare_meta(env, get(frame, 1), item, vm.list_item_kind(get(frame, 4), next_index), "VTime")
+      add(frames, [get(frame, 2), 0, true, "BLOCK"])
+      event = vm.decorator_state_event(state, "pick", get(frame, 1), depth)
+      set(state, 2, env)
+      set(state, 4, frames)
+      return [vm.FLOW_OK, state, env, output, get(event, 0), get(event, 1)]
+    }
+
+    VTime body = get(frame, 0)
+    VTime pc = get(frame, 1)
+    if pc >= len(body) {
+      if get(frame, 2) {
+        env = vm.env_end_scope(env)
+      }
+      pop(frames)
+      continue
+    }
+
+    VTime instruction = get(body, pc)
+    set(frame, 1, pc + 1)
+    set(frames, frame_index, frame)
+
+    if len(get(state, 8)) > 0 {
+      VTime pending_calls = get(state, 8)
+      VTime pending_index = get(state, 9)
+      if pending_index < len(pending_calls) {
+        VTime call_name = get(pending_calls, pending_index)
+        set(state, 9, pending_index + 1)
+        set(frame, 1, pc)
+        set(frames, frame_index, frame)
+        event = vm.decorator_state_event(state, "call", call_name, depth)
+        set(state, 2, env)
+        set(state, 4, frames)
+        return [vm.FLOW_OK, state, env, output, get(event, 0), get(event, 1)]
+      }
+      set(state, 8, [])
+      set(state, 9, 0)
+    } else {
+      VTime calls = vm.decorator_instruction_calls(instruction, functions)
+      if len(calls) > 0 {
+        set(state, 8, calls)
+        set(state, 9, 1)
+        set(frame, 1, pc)
+        set(frames, frame_index, frame)
+        event = vm.decorator_state_event(state, "call", get(calls, 0), depth)
+        set(state, 2, env)
+        set(state, 4, frames)
+        return [vm.FLOW_OK, state, env, output, get(event, 0), get(event, 1)]
+      }
+    }
+
+    VTime opcode = ir.opcode(instruction)
+    if opcode == ir.OP_IF {
+      VTime condition_state = vm.eval_expr(get(instruction, 1), env, output, functions)
+      env = get(condition_state, 1)
+      output = get(condition_state, 2)
+      if vm.expr_is_ok(condition_state) != true {
+        set(state, 2, env)
+        set(state, 4, frames)
+        return [get(condition_state, 4), state, env, output, NONE, "AV"]
+      }
+      if vm.kind_is_public(get(condition_state, 3)) != true {
+        add(output, "secret-dependent control flow denied")
+        set(state, 2, env)
+        set(state, 4, frames)
+        return [vm.FLOW_FAIL, state, env, output, NONE, "AV"]
+      }
+      VTime branch = get(instruction, 3)
+      if get(condition_state, 0) {
+        branch = get(instruction, 2)
+      }
+      env = vm.env_begin_scope(env)
+      add(frames, [branch, 0, true, "BLOCK"])
+      event = vm.decorator_state_event(state, "if", target_name, depth)
+      set(state, 2, env)
+      set(state, 4, frames)
+      return [vm.FLOW_OK, state, env, output, get(event, 0), get(event, 1)]
+    }
+
+    if opcode == ir.OP_WHILE {
+      VTime limit_state = vm.eval_expr(get(instruction, 2), env, output, functions)
+      env = get(limit_state, 1)
+      output = get(limit_state, 2)
+      if vm.expr_is_ok(limit_state) != true {
+        set(state, 2, env)
+        set(state, 4, frames)
+        return [get(limit_state, 4), state, env, output, NONE, "AV"]
+      }
+      if vm.kind_is_public(get(limit_state, 3)) != true {
+        add(output, "secret-dependent control flow denied")
+        set(state, 2, env)
+        set(state, 4, frames)
+        return [vm.FLOW_FAIL, state, env, output, NONE, "AV"]
+      }
+      if verifier.is_int(get(limit_state, 0)) != true {
+        add(output, "while limit must evaluate to Int")
+        set(state, 2, env)
+        set(state, 4, frames)
+        return [vm.FLOW_FAIL, state, env, output, NONE, "AV"]
+      }
+      if get(limit_state, 0) < -1 {
+        add(output, join(["invalid loop limit `", str(get(limit_state, 0)), "`"], ""))
+        set(state, 2, env)
+        set(state, 4, frames)
+        return [vm.FLOW_FAIL, state, env, output, NONE, "AV"]
+      }
+      add(frames, [get(instruction, 1), get(limit_state, 0), get(instruction, 3), get(instruction, 4), get(instruction, 5), 0, "WHILE", "RUN"])
+      continue
+    }
+
+    if opcode == ir.OP_PICK {
+      VTime items_state = vm.eval_expr(get(instruction, 1), env, output, functions)
+      env = get(items_state, 1)
+      output = get(items_state, 2)
+      if vm.expr_is_ok(items_state) != true {
+        set(state, 2, env)
+        set(state, 4, frames)
+        return [get(items_state, 4), state, env, output, NONE, "AV"]
+      }
+      if vm.kind_is_public(get(items_state, 3)) != true {
+        add(output, "secret-dependent control flow denied")
+        set(state, 2, env)
+        set(state, 4, frames)
+        return [vm.FLOW_FAIL, state, env, output, NONE, "AV"]
+      }
+      add(frames, [get(items_state, 0), get(instruction, 2), get(instruction, 3), 0, get(items_state, 3), "PICK", "RUN"])
+      continue
+    }
+
+    if opcode == ir.OP_MATCH {
+      VTime match_state = vm.thread_match_branch(instruction, env, output, functions)
+      env = get(match_state, 1)
+      output = get(match_state, 2)
+      if get(match_state, 0) != vm.FLOW_OK {
+        set(state, 2, env)
+        set(state, 4, frames)
+        return [get(match_state, 0), state, env, output, NONE, "AV"]
+      }
+      env = vm.env_begin_scope(env)
+      add(frames, [get(match_state, 3), 0, true, "BLOCK"])
+      event = vm.decorator_state_event(state, "match", target_name, depth)
+      set(state, 2, env)
+      set(state, 4, frames)
+      return [vm.FLOW_OK, state, env, output, get(event, 0), get(event, 1)]
+    }
+
+    VTime instruction_state = vm.exec_instruction(instruction, env, output, functions)
+    env = get(instruction_state, 1)
+    output = get(instruction_state, 2)
+    if get(instruction_state, 0) == vm.FLOW_RETURN {
+      set(state, 5, true)
+      set(state, 6, get(instruction_state, 3))
+      event = vm.decorator_state_event(state, "return", target_name, depth)
+      set(state, 2, env)
+      set(state, 4, frames)
+      return [vm.FLOW_OK, state, env, output, get(event, 0), get(event, 1)]
+    }
+    if get(instruction_state, 0) == vm.FLOW_STOP {
+      set(state, 5, true)
+      set(state, 6, NONE)
+      event = vm.decorator_state_event(state, "stop", target_name, depth)
+      set(state, 2, env)
+      set(state, 4, frames)
+      return [vm.FLOW_OK, state, env, output, get(event, 0), get(event, 1)]
+    }
+    if (get(instruction_state, 0) == vm.FLOW_BREAK) or (get(instruction_state, 0) == vm.FLOW_CONTINUE) {
+      VTime is_break = get(instruction_state, 0) == vm.FLOW_BREAK
+      VTime target_index = NONE
+      VTime search_index = len(frames) - 1
+      while (search_index >= 0) (-1) {
+        VTime candidate = get(frames, search_index)
+        VTime is_loop = false
+        if len(candidate) > 6 {
+          if get(candidate, 6) == "WHILE" {
+            is_loop = true
+          }
+        }
+        if len(candidate) > 5 {
+          if get(candidate, 5) == "PICK" {
+            is_loop = true
+          }
+        }
+        if is_loop {
+          target_index = search_index
+          search_index = -1
+        } else {
+          search_index -= 1
+        }
+      }
+      if target_index == NONE {
+        add(output, "break or continue outside loop")
+        set(state, 2, env)
+        set(state, 4, frames)
+        return [vm.FLOW_FAIL, state, env, output, NONE, "AV"]
+      }
+      while (len(frames) > target_index + 1) (-1) {
+        VTime unwind = get(frames, len(frames) - 1)
+        if (len(unwind) > 3) and (get(unwind, 3) == "BLOCK") {
+          if get(unwind, 2) {
+            env = vm.env_end_scope(env)
+          }
+        }
+        pop(frames)
+      }
+      VTime target = get(frames, target_index)
+      if is_break {
+        if (len(target) > 6) and (get(target, 6) == "WHILE") {
+          pop(frames)
+        } else {
+          pop(frames)
+        }
+      } else {
+        if (len(target) > 6) and (get(target, 6) == "WHILE") {
+          set(target, 5, get(target, 5) + 1)
+          set(target, 7, "RUN")
+        } else {
+          set(target, 6, "RUN")
+        }
+        set(frames, target_index, target)
+      }
+      event = vm.decorator_state_event(state, "control", target_name, depth)
+      set(state, 2, env)
+      set(state, 4, frames)
+      return [vm.FLOW_OK, state, env, output, get(event, 0), get(event, 1)]
+    }
+    if get(instruction_state, 0) != vm.FLOW_OK {
+      set(state, 2, env)
+      set(state, 4, frames)
+      return [get(instruction_state, 0), state, env, output, NONE, "AV"]
+    }
+    event = vm.decorator_state_event(state, "statement", target_name, depth)
+    set(state, 2, env)
+    set(state, 4, frames)
+    return [vm.FLOW_OK, state, env, output, get(event, 0), get(event, 1)]
+  }
+  return [vm.FLOW_FAIL, state, env, output, NONE, "AV"]
+}
+
+func anys VTime vm.decorator_step_state(anys VTime id, anys VTime caller_env, anys VTime output, anys VTime functions) {
+  VTime state_index = vm.decorator_state_index(id)
+  if state_index == NONE {
+    add(output, join(["unknown or closed decorator state `", str(id), "`"], ""))
+    return vm.expr_flow(vm.FLOW_FAIL, caller_env, output)
+  }
+  VTime state = get(vm.decorator_states, state_index)
+  VTime parent_depth = get(state, 3)
+  VTime run_env = vm.decorator_merge_outer(get(state, 2), caller_env, parent_depth)
+  set(state, 2, run_env)
+  VTime advanced = vm.decorator_advance(state, output, functions)
+  state = get(advanced, 1)
+  run_env = get(advanced, 2)
+  output = get(advanced, 3)
+  state_index = vm.decorator_state_index(id)
+  if state_index != NONE {
+    set(vm.decorator_states, state_index, state)
+  }
+  caller_env = vm.decorator_merge_outer(caller_env, run_env, parent_depth)
+  if get(advanced, 0) != vm.FLOW_OK {
+    return vm.expr_flow(get(advanced, 0), caller_env, output)
+  }
+  return vm.expr_ok(get(advanced, 4), caller_env, output, get(advanced, 5))
+}
+
+func anys VTime vm.call_decorator_builtin(anys VTime name, anys VTime arg_exprs, anys VTime env, anys VTime output, anys VTime functions) {
+  VTime args_state = vm.eval_arg_values(arg_exprs, env, output, functions)
+  env = get(args_state, 1)
+  output = get(args_state, 2)
+  if get(args_state, 4) != vm.FLOW_OK {
+    return vm.expr_flow(get(args_state, 4), env, output)
+  }
+  VTime args = get(args_state, 0)
+  if name == "__decorator_begin" {
+    if len(args) != 3 {
+      add(output, "decorator begin expects a target name, argument List, and display name")
+      return vm.expr_flow(vm.FLOW_FAIL, env, output)
+    }
+    VTime arg_list_kind = vm.list_item_kind(get(args_state, 3), 1)
+    return vm.decorator_begin(get(args, 0), get(args, 1), get(args, 2), arg_list_kind, env, output, functions)
+  }
+  if name == "__decorator_step" {
+    if len(args) != 1 {
+      add(output, "decorator step expects one state ID")
+      return vm.expr_flow(vm.FLOW_FAIL, env, output)
+    }
+    return vm.decorator_step_state(get(args, 0), env, output, functions)
+  }
+  if name == "__decorator_done" {
+    if len(args) != 1 {
+      add(output, "decorator done expects one state ID")
+      return vm.expr_flow(vm.FLOW_FAIL, env, output)
+    }
+    VTime index = vm.decorator_state_index(get(args, 0))
+    VTime done = false
+    if index != NONE {
+      done = get(get(vm.decorator_states, index), 5)
+    }
+    return vm.expr_ok(done, env, output, "AV")
+  }
+  if name == "__decorator_result" {
+    if len(args) != 3 {
+      add(output, "decorator result expects a state ID, return type, and argument List")
+      return vm.expr_flow(vm.FLOW_FAIL, env, output)
+    }
+    VTime index = vm.decorator_state_index(get(args, 0))
+    if index == NONE {
+      return vm.expr_ok(NONE, env, output, "AV")
+    }
+    VTime state = get(vm.decorator_states, index)
+    return vm.expr_ok(get(state, 6), env, output, get(state, 7))
+  }
+  if name == "__decorator_end" {
+    if len(args) != 1 {
+      add(output, "decorator end expects one state ID")
+      return vm.expr_flow(vm.FLOW_FAIL, env, output)
+    }
+    VTime index = vm.decorator_state_index(get(args, 0))
+    if index != NONE {
+      VTime remaining = []
+      VTime current = 0
+      pick(vm.decorator_states): state {
+        if current != index {
+          add(remaining, state)
+        }
+        current += 1
+      }
+      vm.decorator_states = remaining
+    }
+    return vm.expr_ok(NONE, env, output, "AV")
+  }
+  return vm.expr_flow(vm.FLOW_FAIL, env, output)
+}
+
 func anys VTime vm.eval_arg_values(anys VTime arg_exprs, anys VTime env, anys VTime output, anys VTime functions) {
   VTime args = []
   VTime kinds = []
@@ -1168,10 +1826,13 @@ func anys VTime vm.decode_utf8(anys VTime value) {
 }
 
 func anys VTime vm.call_builtin(anys VTime name, anys VTime arg_exprs, anys VTime env, anys VTime output, anys VTime functions) {
+  if (((name == "__decorator_begin") or (name == "__decorator_step")) or (name == "__decorator_done")) or (name == "__decorator_result") or (name == "__decorator_end") {
+    return vm.call_decorator_builtin(name, arg_exprs, env, output, functions)
+  }
   if (name == "dict_new") or (name == "dict_index_named") {
     return vm.call_dictionary(name, arg_exprs, env, output, functions)
   }
-  if ((name == "keypl") or (name == "reserve")) or ((name == "lock") or (name == "unlock")) {
+  if (((name == "keypl") or (name == "reserve")) or ((name == "lock") or (name == "unlock"))) or ((name == "lockIt") or (name == "unlockIt")) {
     return vm.call_dictionary(name, arg_exprs, env, output, functions)
   }
   if name == "raw_free" {
@@ -3373,6 +4034,7 @@ func anys VTime vm.run_loaded(anys VTime loaded) {
 }
 
 func anys VTime vm.run_loaded_report(anys VTime loaded) {
+  vm.decorator_reset()
   if vm.loaded_image_is_valid(loaded) != true {
     return [vm.FLOW_FAIL, ["invalid loaded image"]]
   }
@@ -3395,6 +4057,7 @@ func anys VTime vm.run_loaded_with_input(anys VTime loaded, anys VTime inputs) {
 }
 
 func anys VTime vm.run_loaded_with_input_report(anys VTime loaded, anys VTime inputs) {
+  vm.decorator_reset()
   if vm.loaded_image_is_valid(loaded) != true {
     return [vm.FLOW_FAIL, ["invalid loaded image"]]
   }
@@ -3413,6 +4076,7 @@ func anys VTime vm.run_loaded_with_input_report(anys VTime loaded, anys VTime in
 }
 
 func anys VTime vm.run_loaded_with_bound_input_report(anys VTime loaded, anys VTime inputs, anys VTime input_arguments) {
+  vm.decorator_reset()
   if vm.loaded_image_is_valid(loaded) != true {
     return [vm.FLOW_FAIL, ["invalid loaded image"]]
   }
@@ -3547,6 +4211,10 @@ func anys VTime vm.call_dictionary(anys VTime name, anys VTime arg_exprs, anys V
     lock(target)
   } else if name == "unlock" {
     unlock(target)
+  } else if name == "lockIt" {
+    lockIt(target, get(args, 1))
+  } else if name == "unlockIt" {
+    unlockIt(target, get(args, 1))
   } else {
     VTime key = get(args, 1)
     VTime value = get(args, 2)

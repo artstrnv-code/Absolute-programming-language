@@ -22,6 +22,13 @@ add(checker.STANDARD_EXPORTS, "fs_read")
 add(checker.STANDARD_EXPORTS, "fs_read_bytes")
 add(checker.STANDARD_EXPORTS, "data_getline")
 add(checker.STANDARD_EXPORTS, "data_count")
+add(checker.STANDARD_EXPORTS, "__decorator_begin")
+add(checker.STANDARD_EXPORTS, "__decorator_step")
+add(checker.STANDARD_EXPORTS, "__decorator_done")
+add(checker.STANDARD_EXPORTS, "__decorator_result")
+add(checker.STANDARD_EXPORTS, "__decorator_end")
+add(checker.STANDARD_EXPORTS, "lockIt")
+add(checker.STANDARD_EXPORTS, "unlockIt")
 add(checker.STANDARD_EXPORTS, "fs_write")
 add(checker.STANDARD_EXPORTS, "fs_append")
 add(checker.STANDARD_EXPORTS, "fs_write_bytes")
@@ -935,8 +942,20 @@ func anys VTime checker.type_is_public_numeric(anys VTime typ) {
 }
 
 func anys VTime checker.builtin_arity(anys VTime name) {
+  if name == "__decorator_begin" {
+    return 3
+  }
+  if ((name == "__decorator_step") or (name == "__decorator_done")) or (name == "__decorator_end") {
+    return 1
+  }
+  if name == "__decorator_result" {
+    return 3
+  }
   if ((name == "dict_new") or (name == "lock")) or (name == "unlock") {
     return 1
+  }
+  if (name == "lockIt") or (name == "unlockIt") {
+    return 2
   }
   if name == "dict_index_named" {
     return 2
@@ -1558,6 +1577,43 @@ func anys VTime checker.call_result_type(anys VTime name, anys VTime args, anys 
     return "Dict"
   }
   name = checker.canonical_qualified_call(name)
+  if name == "keypl" {
+    return "None"
+  }
+  if name == "reserve" {
+    return "None"
+  }
+  if name == "lock" {
+    return "None"
+  }
+  if name == "unlock" {
+    return "None"
+  }
+  if name == "lockIt" {
+    return "None"
+  }
+  if name == "unlockIt" {
+    return "None"
+  }
+  if name == "__decorator_begin" {
+    return "Int"
+  }
+  if name == "__decorator_step" {
+    return "Dict"
+  }
+  if name == "__decorator_done" {
+    return "Bool"
+  }
+  if name == "__decorator_result" {
+    VTime target_type = get(args, 1)
+    if parser.expr_kind(target_type) == parser.EXPR_STR {
+      return get(target_type, 1)
+    }
+    return "VTime"
+  }
+  if name == "__decorator_end" {
+    return "VTime"
+  }
   VTime runtime_name = checker.memory_runtime_name(name)
 
   if ((runtime_name == "raw_malloc") or (runtime_name == "raw_realloc")) or (runtime_name == "raw_load") {
@@ -2147,6 +2203,13 @@ func anys VTime checker.max_expr_protection(anys VTime expressions, anys VTime n
 
 func anys VTime checker.call_result_protection(anys VTime name, anys VTime args, anys VTime names) {
   name = checker.canonical_qualified_call(name)
+
+  if ((name == "__decorator_begin") or (name == "__decorator_step")) or (name == "__decorator_done") or (name == "__decorator_end") {
+    return "AV"
+  }
+  if name == "__decorator_result" {
+    return checker.expr_protection(get(args, 2), names)
+  }
 
   if name == "add" {
     return "AV"
@@ -2757,8 +2820,54 @@ func anys VTime checker.validate_builtin_argument_types(anys VTime expression, a
     }
   }
 
+  if (name == "lockIt") or (name == "unlockIt") {
+    VTime target_expr = get(args, 0)
+    VTime target_type = checker.expr_type(target_expr, names)
+    if parser.expr_kind(target_expr) != parser.EXPR_VAR {
+      return checker.fail(names, join([name, " requires a named Dict"], ""))
+    }
+    if (target_type != "Dict") and (target_type != "VTime") {
+      return checker.fail(names, join([name, " requires a Dict as its first argument"], ""))
+    }
+    VTime key_type = checker.expr_type(get(args, 1), names)
+    if parser.includes_value(["Str", "Int", "Float", "VTime"], key_type) != true {
+      return checker.fail(names, "dict keys must be Str, Int, or Float")
+    }
+    return checker.ok(names)
+  }
+
   if name == "raw_free" {
     return checker.ok(names)
+  }
+  if name == "__decorator_begin" {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Str") != true {
+      return checker.fail(names, "decorator target name must be Str")
+    }
+    if checker.type_allows(checker.expr_type(get(args, 1), names), "List") != true {
+      return checker.fail(names, "decorator target arguments must be List")
+    }
+    if checker.type_allows(checker.expr_type(get(args, 2), names), "Str") != true {
+      return checker.fail(names, "decorator display name must be Str")
+    }
+    return checker.validate_public_expressions([get(args, 0), get(args, 2)], names, "decorator target name")
+  }
+  if ((name == "__decorator_step") or (name == "__decorator_done")) or (name == "__decorator_end") {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Int") {
+      return checker.validate_public_expression(get(args, 0), names, "decorator state ID")
+    }
+    return checker.fail(names, "decorator state ID must be Int")
+  }
+  if name == "__decorator_result" {
+    if checker.type_allows(checker.expr_type(get(args, 0), names), "Int") != true {
+      return checker.fail(names, "decorator state ID must be Int")
+    }
+    if checker.type_allows(checker.expr_type(get(args, 1), names), "Str") != true {
+      return checker.fail(names, "decorator return type must be Str")
+    }
+    if checker.type_allows(checker.expr_type(get(args, 2), names), "List") != true {
+      return checker.fail(names, "decorator target arguments must be List")
+    }
+    return checker.validate_public_expressions([get(args, 0), get(args, 1)], names, "decorator result metadata")
   }
   if name == "raw_scope_exit" {
     return checker.ok(names)

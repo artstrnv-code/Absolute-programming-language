@@ -2401,6 +2401,70 @@ impl Checker {
         }
 
         match name {
+            "__decorator_begin" => {
+                if args.len() != 3 {
+                    return Err(CheckError::WrongArgumentCount { name: name.to_owned(), expected: 3, actual: args.len() });
+                }
+                let target = self.check_expression(&args[0])?;
+                let arguments = self.check_expression(&args[1])?;
+                let display_name = self.check_expression(&args[2])?;
+                if !matches!(target.value_type, DynamicType::Value(ValueType::Str) | DynamicType::VTime)
+                    || target.protection != ProtectionLevel::Av
+                    || !matches!(arguments.value_type, DynamicType::Value(ValueType::List) | DynamicType::VTime)
+                    || !matches!(display_name.value_type, DynamicType::Value(ValueType::Str) | DynamicType::VTime)
+                    || display_name.protection != ProtectionLevel::Av
+                {
+                    return Err(CheckError::InvalidOperation("decorator begin requires an internal name, a List of arguments, and a public display name".to_owned()));
+                }
+                return Ok(ExpressionInfo::value(ValueType::Int, ProtectionLevel::Av));
+            }
+            "__decorator_step" | "__decorator_done" | "__decorator_end" => {
+                if args.len() != 1 {
+                    return Err(CheckError::WrongArgumentCount { name: name.to_owned(), expected: 1, actual: args.len() });
+                }
+                let state = self.check_expression(&args[0])?;
+                if !matches!(state.value_type, DynamicType::Value(ValueType::Int) | DynamicType::VTime)
+                    || state.protection != ProtectionLevel::Av
+                {
+                    return Err(CheckError::InvalidOperation("decorator state ID must be public Int".to_owned()));
+                }
+                if name == "__decorator_end" {
+                    return Ok(ExpressionInfo { value_type: DynamicType::VTime, protection: ProtectionLevel::Av });
+                }
+                let value_type = if name == "__decorator_step" { ValueType::Dict } else { ValueType::Bool };
+                return Ok(ExpressionInfo::value(value_type, ProtectionLevel::Av));
+            }
+            "__decorator_result" => {
+                if args.len() != 3 {
+                    return Err(CheckError::WrongArgumentCount { name: name.to_owned(), expected: 3, actual: args.len() });
+                }
+                let state = self.check_expression(&args[0])?;
+                let type_name = self.check_expression(&args[1])?;
+                let values = self.check_expression(&args[2])?;
+                if !matches!(state.value_type, DynamicType::Value(ValueType::Int) | DynamicType::VTime)
+                    || state.protection != ProtectionLevel::Av
+                    || !matches!(type_name.value_type, DynamicType::Value(ValueType::Str) | DynamicType::VTime)
+                    || type_name.protection != ProtectionLevel::Av
+                    || !matches!(values.value_type, DynamicType::Value(ValueType::List) | DynamicType::VTime)
+                {
+                    return Err(CheckError::InvalidOperation("decorator result requires a public state ID, public return type, and argument List".to_owned()));
+                }
+                let value_type = match &args[1] {
+                    Expression::Literal(Value::Str(value)) => match value.as_str() {
+                        "Int" => ValueType::Int,
+                        "Float" => ValueType::Float,
+                        "Bool" => ValueType::Bool,
+                        "Str" => ValueType::Str,
+                        "Bytes" => ValueType::Bytes,
+                        "Json" => ValueType::Json,
+                        "List" => ValueType::List,
+                        "Dict" => ValueType::Dict,
+                        _ => return Ok(ExpressionInfo { value_type: DynamicType::VTime, protection: values.protection }),
+                    },
+                    _ => return Ok(ExpressionInfo { value_type: DynamicType::VTime, protection: values.protection }),
+                };
+                return Ok(ExpressionInfo::value(value_type, values.protection));
+            }
             "raw_scope_leave" => {
                 if args.len() != 1 {
                     return Err(CheckError::WrongArgumentCount {
@@ -2951,8 +3015,12 @@ impl Checker {
                     ExpressionInfo::value(ValueType::Dict, ProtectionLevel::Av)
                 } else { ExpressionInfo { value_type: DynamicType::VTime, protection: ProtectionLevel::Av } });
             }
-            "keypl" | "reserve" | "lock" | "unlock" => {
-                let expected = if matches!(name, "lock" | "unlock") { 1 } else { 3 };
+            "keypl" | "reserve" | "lock" | "unlock" | "lockIt" | "unlockIt" => {
+                let expected = match name {
+                    "lock" | "unlock" => 1,
+                    "lockIt" | "unlockIt" => 2,
+                    _ => 3,
+                };
                 if args.len() != expected {
                     return Err(CheckError::WrongArgumentCount { name: name.to_owned(), expected, actual: args.len() });
                 }
@@ -2961,11 +3029,13 @@ impl Checker {
                     DynamicType::Value(ValueType::Dict) | DynamicType::VTime) {
                     return Err(CheckError::InvalidOperation(format!("{name} requires a named Dict")));
                 }
-                if expected == 3 {
+                if expected >= 2 {
                     let key = self.check_expression(&args[1])?;
                     if !matches!(key.value_type, DynamicType::Value(ValueType::Str | ValueType::Int | ValueType::Float) | DynamicType::VTime) {
                         return Err(CheckError::InvalidOperation("dict keys must be Str, Int, or Float".to_owned()));
                     }
+                }
+                if expected == 3 {
                     self.check_expression(&args[2])?;
                 }
                 return Ok(ExpressionInfo { value_type: DynamicType::None, protection: ProtectionLevel::Av });
@@ -3854,7 +3924,8 @@ fn validate_composition_name(name: &str) -> Result<(), CheckError> {
 }
 
 const STANDARD_EXPORTS: &[&str] = &[
-    "keypl", "reserve", "lock", "unlock", "dict_new", "dict_index_named",
+    "__decorator_begin", "__decorator_step", "__decorator_done", "__decorator_result", "__decorator_end",
+    "keypl", "reserve", "lock", "unlock", "lockIt", "unlockIt", "dict_new", "dict_index_named",
     "del",
     "pick",
     "add",

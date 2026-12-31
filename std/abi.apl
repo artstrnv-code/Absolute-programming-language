@@ -82,6 +82,13 @@ add(abi.BUILTINS, "raw_realloc")
 add(abi.BUILTINS, "fs_canonicalize")
 add(abi.BUILTINS, "data_getline")
 add(abi.BUILTINS, "data_count")
+add(abi.BUILTINS, "__decorator_begin")
+add(abi.BUILTINS, "__decorator_step")
+add(abi.BUILTINS, "__decorator_done")
+add(abi.BUILTINS, "__decorator_result")
+add(abi.BUILTINS, "__decorator_end")
+add(abi.BUILTINS, "lockIt")
+add(abi.BUILTINS, "unlockIt")
 
 List abi.UNARY_OPERATORS = ["-", "not", "^"]
 List abi.BINARY_OPERATORS = ["==", "!=", ">", "<", ">=", "<=", "and", "or", "+", "-", "*", "/", "**", "%"]

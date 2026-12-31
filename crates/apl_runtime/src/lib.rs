@@ -3350,6 +3350,8 @@ struct Runtime<'a, 'debug> {
     stopped: bool,
     debug_hook: Option<&'debug mut (dyn FnMut(&DebugSnapshot) -> DebugAction + Send)>,
     call_stack: Vec<String>,
+    decorator_runs: HashMap<i64, DecoratorStepRun>,
+    next_decorator_run: i64,
     timer: TimerState,
     net: NetHost,
     raw_memory: RawMemoryTable,
@@ -3629,6 +3631,7 @@ struct RuntimeDictionaryEntry {
     value_type: ValueType,
     protection: ProtectionLevel,
     values: Vec<RuntimeValue>,
+    depth: usize,
 }
 
 fn apd_records(path: &str) -> Result<Vec<Statement>, RuntimeError> {
@@ -3730,7 +3733,7 @@ fn apd_statement_value(statement: &Statement) -> Result<RuntimeValue, RuntimeErr
                 protection = protection.max(entry_protection);
                 if entries.insert(
                     DictionaryKey::Text(entry.key.clone()),
-                    RuntimeDictionaryEntry { value_type: entry.value_type, protection: entry_protection, values },
+                    RuntimeDictionaryEntry { value_type: entry.value_type, protection: entry_protection, values, depth: 0 },
                 ).is_some() {
                     return Err(RuntimeError::Message(format!("duplicate APD dict key `{}`", entry.key)));
                 }
@@ -4048,6 +4051,141 @@ struct BlockFrame {
     loop_limits: HashMap<usize, i64>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct DecoratorStepFrame {
+    block: BlockFrame,
+    kind: DecoratorStepFrameKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum DecoratorStepFrameKind {
+    Root,
+    Scoped,
+    Loop { continue_pc: usize, break_pc: usize },
+    Pick { items: Vec<RuntimeValue>, next: usize, item_name: String, body: BlockId },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct DecoratorStepRun {
+    function_name: String,
+    display_name: String,
+    function: CompiledFunction,
+    call_protection: ProtectionLevel,
+    frames: Vec<DecoratorStepFrame>,
+    scopes: Vec<HashMap<String, RuntimeValue>>,
+    outer_scope_count: usize,
+    absolute: HashMap<String, AbsoluteSlot>,
+    lists: HashMap<String, RuntimeValue>,
+    local_absolute_names: HashSet<String>,
+    result: Option<RuntimeValue>,
+    finished: bool,
+    pending_call_pc: Option<usize>,
+    pending_call_names: Vec<String>,
+    pending_call_index: usize,
+    depth: usize,
+}
+
+fn decorator_expression_calls(expression: &CompiledExpression, calls: &mut Vec<String>) {
+    calls.extend(expression.ops.iter().filter_map(|op| match op {
+        ExpressionOp::Call { name, .. } => Some(name.clone()),
+        _ => None,
+    }));
+}
+
+fn decorator_statement_calls(op: &StatementOp) -> Vec<String> {
+    let mut calls = Vec::new();
+    match op {
+        StatementOp::VariableDecl(decl) => decorator_expression_calls(&decl.initial_value, &mut calls),
+        StatementOp::InferredDecl { initial_value, .. }
+        | StatementOp::VTimeDecl(CompiledVTimeDecl { initial_value, .. })
+        | StatementOp::Out(initial_value)
+        | StatementOp::Fail(initial_value)
+        | StatementOp::Return(initial_value)
+        | StatementOp::SetVisibleValue(initial_value) => decorator_expression_calls(initial_value, &mut calls),
+        StatementOp::ListDecl(decl) => {
+            for element in &decl.elements { decorator_expression_calls(&element.value, &mut calls); }
+        }
+        StatementOp::DictDecl(decl) => {
+            for entry in &decl.entries {
+                decorator_expression_calls(&entry.value, &mut calls);
+                for reserve in &entry.reserves { decorator_expression_calls(reserve, &mut calls); }
+            }
+        }
+        StatementOp::SetDictElement { key, value, .. } => {
+            decorator_expression_calls(key, &mut calls);
+            decorator_expression_calls(value, &mut calls);
+        }
+        StatementOp::Assignment(assignment) => decorator_expression_calls(&assignment.value, &mut calls),
+        StatementOp::AddToList { element, .. } => decorator_expression_calls(&element.value, &mut calls),
+        StatementOp::SetListElement { index, element, .. } => {
+            decorator_expression_calls(index, &mut calls);
+            decorator_expression_calls(&element.value, &mut calls);
+        }
+        StatementOp::Expression(expression)
+        | StatementOp::JumpIfFalse { condition: expression, .. } => decorator_expression_calls(expression, &mut calls),
+        StatementOp::LoopCheck { condition, limit, .. } => {
+            decorator_expression_calls(condition, &mut calls);
+            decorator_expression_calls(limit, &mut calls);
+        }
+        StatementOp::Stop(reason) => {
+            if let Some(reason) = reason { decorator_expression_calls(reason, &mut calls); }
+        }
+        StatementOp::ErrorReturn { message, code } => {
+            decorator_expression_calls(message, &mut calls);
+            decorator_expression_calls(code, &mut calls);
+        }
+        StatementOp::Pick { value, .. } | StatementOp::Match { value, .. } => {
+            decorator_expression_calls(value, &mut calls);
+        }
+        StatementOp::SecretVisibleProjection { source, bounds, .. } => {
+            decorator_expression_calls(source, &mut calls);
+            if let Some((min, max)) = bounds {
+                decorator_expression_calls(min, &mut calls);
+                decorator_expression_calls(max, &mut calls);
+            }
+        }
+        StatementOp::TimedIf { branches, .. } => {
+            for (condition, _) in branches { decorator_expression_calls(condition, &mut calls); }
+        }
+        StatementOp::TrainGo { guard, .. } => {
+            if let Some(guard) = guard { decorator_expression_calls(guard, &mut calls); }
+        }
+        StatementOp::InfoAssignment(_) | StatementOp::SecretUp(_) | StatementOp::Jump { .. }
+        | StatementOp::ExecScopedBlock(_) | StatementOp::ExecLoopBody { .. } | StatementOp::Break
+        | StatementOp::Continue => {}
+    }
+    calls
+}
+
+fn decorator_local_absolute_names(program: &CompiledProgram, root: BlockId) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let mut pending = vec![root];
+    let mut visited = HashSet::new();
+    while let Some(block_id) = pending.pop() {
+        if !visited.insert(block_id) { continue; }
+        let Some(block) = program.blocks.get(block_id) else { continue; };
+        for op in &program.code[block.start..block.end] {
+            match op {
+                StatementOp::VariableDecl(decl) => { names.insert(decl.name.clone()); }
+                StatementOp::InferredDecl { name, .. } => { names.insert(name.clone()); }
+                StatementOp::ExecScopedBlock(body) | StatementOp::ExecLoopBody { body, .. }
+                | StatementOp::Pick { body, .. } => pending.push(*body),
+                StatementOp::Match { cases, default_body, .. } => {
+                    pending.extend(cases.iter().map(|(_, body)| *body));
+                    pending.extend(default_body.iter().copied());
+                }
+                StatementOp::SecretVisibleProjection { body, .. } => pending.push(*body),
+                StatementOp::TimedIf { branches, else_body } => {
+                    pending.extend(branches.iter().map(|(_, body)| *body));
+                    pending.push(*else_body);
+                }
+                _ => {}
+            }
+        }
+    }
+    names
+}
+
 impl<'a, 'debug> Runtime<'a, 'debug> {
     fn new(input: Vec<String>) -> Self {
         Self::new_with_arguments(input, NumberedInputArguments::default())
@@ -4064,6 +4202,8 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             stopped: false,
             debug_hook: None,
             call_stack: Vec::new(),
+            decorator_runs: HashMap::new(),
+            next_decorator_run: 1,
             timer: TimerState::default(),
             net: NetHost::new(),
             raw_memory: RawMemoryTable::new(),
@@ -4352,7 +4492,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                             .with_protection(entry_protection));
                     }
                     dictionary.entries.insert(DictionaryKey::Text(entry.key.clone()), RuntimeDictionaryEntry {
-                        value_type: entry.value_type, protection: entry_protection, values,
+                        value_type: entry.value_type, protection: entry_protection, values, depth: 0,
                     });
                 }
                 self.declare_vtime(decl.name.clone(), RuntimeValue::new(RuntimeData::Dict(Arc::new(dictionary)), ProtectionLevel::Av));
@@ -5018,6 +5158,364 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
         result.map_err(|error| error.in_function(&error_context))
     }
 
+    fn decorator_begin(&mut self, args: &[RuntimeValue]) -> Result<RuntimeValue, RuntimeError> {
+        let [name, values, display_name] = args else {
+            return Err(RuntimeError::Message("decorator begin expects a target name, argument List, and display name".to_owned()));
+        };
+        let function_name = runtime_str(name, "decorator target name")?;
+        let display_name = runtime_str(display_name, "decorator display name")?.to_owned();
+        let RuntimeData::List(values) = &values.data else {
+            return Err(RuntimeError::Message("decorator target arguments must be a List".to_owned()));
+        };
+        let values = values.as_ref().clone();
+        let function = self.program.as_ref()
+            .and_then(|program| program.functions.get(&function_name))
+            .cloned()
+            .ok_or_else(|| RuntimeError::Message(format!("unknown decorated function `{function_name}`")))?;
+        if values.len() != function.params.len() {
+            return Err(RuntimeError::Message(format!(
+                "decorated function `{function_name}` expects {} arguments, got {}",
+                function.params.len(), values.len()
+            )));
+        }
+        let mut call_protection = ProtectionLevel::Av;
+        for (index, (value, contract)) in values.iter().zip(&function.param_contracts).enumerate() {
+            if let Some(value_type) = contract.value_type {
+                if !matches!(value.data, RuntimeData::None) && !value.matches_type(value_type) {
+                    return Err(RuntimeError::Message(format!(
+                        "contract mismatch `{function_name}` argument {}: expected {}, got {}",
+                        index + 1, format!("{value_type:?}"), value.data.type_name()
+                    )));
+                }
+            }
+            if let Some(protection) = contract.protection {
+                if value.effective_protection() != protection {
+                    return Err(RuntimeError::Message(format!(
+                        "contract protection mismatch `{function_name}` argument {}: expected {protection}, got {}",
+                        index + 1, value.effective_protection()
+                    )));
+                }
+            }
+            call_protection = call_protection.max(value.effective_protection());
+        }
+        let program = self.program.as_ref().expect("decorator begin has a program");
+        let root = program.blocks.get(function.body)
+            .ok_or_else(|| RuntimeError::Message(format!("unknown decorated function body `{}`", function.body)))?;
+        let local_absolute_names = decorator_local_absolute_names(program, function.body);
+        let outer_scope_count = self.scopes.len();
+        let mut scopes = self.scopes.clone();
+        let mut parameters = HashMap::new();
+        for (param, value) in function.params.iter().zip(values) {
+            parameters.insert(param.clone(), value);
+        }
+        scopes.push(parameters);
+        let id = self.next_decorator_run;
+        self.next_decorator_run = self.next_decorator_run.checked_add(1)
+            .ok_or_else(|| RuntimeError::Message("decorator state ID overflow".to_owned()))?;
+        let run = DecoratorStepRun {
+            function_name,
+            display_name,
+            function: function.clone(),
+            call_protection,
+            frames: vec![DecoratorStepFrame {
+                block: BlockFrame {
+                    block_id: function.body,
+                    pc: root.start,
+                    loop_iterations: HashMap::new(),
+                    loop_limits: HashMap::new(),
+                },
+                kind: DecoratorStepFrameKind::Root,
+            }],
+            scopes,
+            outer_scope_count,
+            absolute: self.absolute.clone(),
+            lists: self.lists.clone(),
+            local_absolute_names,
+            result: None,
+            finished: false,
+            pending_call_pc: None,
+            pending_call_names: Vec::new(),
+            pending_call_index: 0,
+            depth: self.decorator_runs.len(),
+        };
+        self.decorator_runs.insert(id, run);
+        Ok(RuntimeValue::new(RuntimeData::Int(id), ProtectionLevel::Av))
+    }
+
+    fn decorator_step(&mut self, id: i64) -> Result<RuntimeValue, RuntimeError> {
+        let mut run = self.decorator_runs.remove(&id)
+            .ok_or_else(|| RuntimeError::Message(format!("unknown or closed decorator state `{id}`")))?;
+        if run.finished {
+            let event = self.decorator_event(&run, "done", &run.function_name, run.result.clone());
+            self.decorator_runs.insert(id, run);
+            return Ok(event);
+        }
+
+        let mut caller_scopes = std::mem::replace(&mut self.scopes, run.scopes.clone());
+        let mut caller_absolute = std::mem::replace(&mut self.absolute, run.absolute.clone());
+        let mut caller_lists = std::mem::replace(&mut self.lists, run.lists.clone());
+        for (name, value) in &caller_absolute {
+            if !run.local_absolute_names.contains(name) {
+                run.absolute.insert(name.clone(), value.clone());
+            }
+        }
+        for (name, value) in &caller_lists {
+            self.lists.insert(name.clone(), value.clone());
+        }
+
+        let event_result = self.decorator_advance(&mut run);
+        run.scopes = std::mem::replace(&mut self.scopes, Vec::new());
+        run.absolute = std::mem::replace(&mut self.absolute, HashMap::new());
+        run.lists = std::mem::replace(&mut self.lists, HashMap::new());
+
+        for (name, value) in &run.absolute {
+            if !run.local_absolute_names.contains(name) {
+                caller_absolute.insert(name.clone(), value.clone());
+            }
+        }
+        for (name, value) in &run.lists {
+            caller_lists.insert(name.clone(), value.clone());
+        }
+        for index in 0..run.outer_scope_count.min(run.scopes.len()).min(caller_scopes.len()) {
+            let target_scope = &run.scopes[index];
+            let outer_scope = &mut caller_scopes[index];
+            for (name, value) in target_scope {
+                if outer_scope.contains_key(name) {
+                    outer_scope.insert(name.clone(), value.clone());
+                }
+            }
+        }
+        self.scopes = caller_scopes;
+        self.absolute = caller_absolute;
+        self.lists = caller_lists;
+        self.decorator_runs.insert(id, run);
+        event_result
+    }
+
+    fn decorator_advance(&mut self, run: &mut DecoratorStepRun) -> Result<RuntimeValue, RuntimeError> {
+        loop {
+            let frame_index = run.frames.len().checked_sub(1)
+                .ok_or_else(|| RuntimeError::Message("decorator lost its continuation".to_owned()))?;
+            let next = self.next_statement_op(&mut run.frames[frame_index].block)?;
+            let Some((pc, op)) = next else {
+                let frame = run.frames.pop().expect("active decorator has a frame");
+                match frame.kind {
+                    DecoratorStepFrameKind::Root => {
+                        run.result = Some(RuntimeValue::none(run.call_protection));
+                        run.finished = true;
+                        return Ok(self.decorator_event(run, "done", &run.function_name, run.result.clone()));
+                    }
+                    DecoratorStepFrameKind::Scoped => { self.scopes.pop(); }
+                    DecoratorStepFrameKind::Loop { continue_pc, .. } => {
+                        self.scopes.pop();
+                        run.frames.last_mut().expect("loop has parent").block.pc = continue_pc;
+                    }
+                    DecoratorStepFrameKind::Pick { items, next, item_name, body } => {
+                        self.scopes.pop();
+                        if next < items.len() {
+                            let block_start = self.program.as_ref().expect("decorator has program").blocks.get(body)
+                                .ok_or_else(|| RuntimeError::Message(format!("unknown decorator block `{body}`")))?.start;
+                            let item = items[next].clone();
+                            let parent = run.frames.last().expect("pick has parent").block.clone();
+                            run.frames.push(DecoratorStepFrame {
+                                block: BlockFrame { block_id: body, pc: block_start, loop_iterations: parent.loop_iterations, loop_limits: parent.loop_limits },
+                                kind: DecoratorStepFrameKind::Pick { items, next: next + 1, item_name: item_name.clone(), body },
+                            });
+                            self.scopes.push(HashMap::new());
+                            self.declare_vtime(item_name.clone(), item);
+                            return Ok(self.decorator_event(run, "pick", &item_name, None));
+                        }
+                    }
+                }
+                continue;
+            };
+
+            if let StatementOp::Jump { target_pc } = &op {
+                run.frames[frame_index].block.pc = *target_pc;
+                continue;
+            }
+
+            let calls = decorator_statement_calls(&op);
+            if !calls.is_empty() {
+                if run.pending_call_pc != Some(pc) {
+                    run.pending_call_pc = Some(pc);
+                    run.pending_call_names = calls;
+                    run.pending_call_index = 0;
+                }
+                if run.pending_call_index < run.pending_call_names.len() {
+                    let name = run.pending_call_names[run.pending_call_index].clone();
+                    run.pending_call_index += 1;
+                    run.frames[frame_index].block.pc = pc;
+                    return Ok(self.decorator_event(run, "call", &name, None));
+                }
+            }
+            run.pending_call_pc = None;
+            run.pending_call_names.clear();
+            run.pending_call_index = 0;
+
+            match op {
+                StatementOp::ExecScopedBlock(body) => {
+                    let block = self.program.as_ref().expect("decorator has program").blocks.get(body)
+                        .ok_or_else(|| RuntimeError::Message(format!("unknown decorator block `{body}`")))?;
+                    self.scopes.push(HashMap::new());
+                    run.frames.push(DecoratorStepFrame {
+                        block: BlockFrame { block_id: body, pc: block.start, loop_iterations: HashMap::new(), loop_limits: HashMap::new() },
+                        kind: DecoratorStepFrameKind::Scoped,
+                    });
+                    continue;
+                }
+                StatementOp::ExecLoopBody { body, continue_pc, break_pc } => {
+                    let block = self.program.as_ref().expect("decorator has program").blocks.get(body)
+                        .ok_or_else(|| RuntimeError::Message(format!("unknown decorator loop block `{body}`")))?;
+                    self.scopes.push(HashMap::new());
+                    run.frames.push(DecoratorStepFrame {
+                        block: BlockFrame { block_id: body, pc: block.start, loop_iterations: HashMap::new(), loop_limits: HashMap::new() },
+                        kind: DecoratorStepFrameKind::Loop { continue_pc, break_pc },
+                    });
+                    continue;
+                }
+                StatementOp::Pick { value, item_name, body } => {
+                    let value = self.eval_expression(&value)?;
+                    let items = self.pick_items(value)?;
+                    if let Some(item) = items.first().cloned() {
+                        let block_start = self.program.as_ref().expect("decorator has program").blocks.get(body)
+                            .ok_or_else(|| RuntimeError::Message(format!("unknown decorator pick block `{body}`")))?.start;
+                        self.scopes.push(HashMap::new());
+                        self.declare_vtime(item_name.clone(), item);
+                        run.frames.push(DecoratorStepFrame {
+                            block: BlockFrame { block_id: body, pc: block_start, loop_iterations: HashMap::new(), loop_limits: HashMap::new() },
+                            kind: DecoratorStepFrameKind::Pick { items, next: 1, item_name: item_name.clone(), body },
+                        });
+                    }
+                    return Ok(self.decorator_event(run, "pick", &item_name, None));
+                }
+                StatementOp::Match { value, cases, default_body } => {
+                    let selected = self.select_match_body(&value, &cases, default_body)?;
+                    if let Some(body) = selected {
+                        let block = self.program.as_ref().expect("decorator has program").blocks.get(body)
+                            .ok_or_else(|| RuntimeError::Message(format!("unknown decorator match block `{body}`")))?;
+                        self.scopes.push(HashMap::new());
+                        run.frames.push(DecoratorStepFrame {
+                            block: BlockFrame { block_id: body, pc: block.start, loop_iterations: HashMap::new(), loop_limits: HashMap::new() },
+                            kind: DecoratorStepFrameKind::Scoped,
+                        });
+                    }
+                    return Ok(self.decorator_event(run, "match", &run.function_name, None));
+                }
+                StatementOp::JumpIfFalse { .. } => {
+                    self.exec_statement_op(&mut run.frames[frame_index].block, &op)?;
+                    return Ok(self.decorator_event(run, "if", &run.function_name, None));
+                }
+                StatementOp::LoopCheck { .. } => {
+                    self.exec_statement_op(&mut run.frames[frame_index].block, &op)?;
+                    return Ok(self.decorator_event(run, "while", &run.function_name, None));
+                }
+                StatementOp::Break | StatementOp::Continue => {
+                    let flow = self.exec_statement_op(&mut run.frames[frame_index].block, &op)?;
+                    self.decorator_unwind_loop(run, flow)?;
+                    return Ok(self.decorator_event(run, "control", &run.function_name, None));
+                }
+                _ => {
+                    let kind = if matches!(op, StatementOp::Return(_)) { "return" } else { "statement" };
+                    match self.exec_statement_op(&mut run.frames[frame_index].block, &op)? {
+                        Flow::None => {
+                            if self.stopped {
+                                run.finished = true;
+                                run.result = Some(RuntimeValue::none(run.call_protection));
+                                return Ok(self.decorator_event(run, "stop", &run.function_name, run.result.clone()));
+                            }
+                            return Ok(self.decorator_event(run, kind, &run.function_name, None));
+                        }
+                        Flow::Return(value) => {
+                            if let Some(value_type) = run.function.return_contract.value_type {
+                                if !matches!(value.data, RuntimeData::None) && !value.matches_type(value_type) {
+                                    return Err(RuntimeError::Message(format!(
+                                        "contract mismatch `{}` return: expected {}, got {}",
+                                        run.function_name, format!("{value_type:?}"), value.data.type_name()
+                                    )));
+                                }
+                            }
+                            run.result = Some(value.with_protection(run.call_protection));
+                            run.finished = true;
+                            return Ok(self.decorator_event(run, "return", &run.function_name, run.result.clone()));
+                        }
+                        Flow::Stop => {
+                            run.result = Some(RuntimeValue::none(run.call_protection));
+                            run.finished = true;
+                            return Ok(self.decorator_event(run, "stop", &run.function_name, run.result.clone()));
+                        }
+                        Flow::Break | Flow::Continue => unreachable!("loop control is handled above"),
+                    }
+                }
+            }
+        }
+    }
+
+    fn decorator_unwind_loop(&mut self, run: &mut DecoratorStepRun, flow: Flow) -> Result<(), RuntimeError> {
+        let is_break = matches!(flow, Flow::Break);
+        if !is_break && !matches!(flow, Flow::Continue) {
+            return Err(RuntimeError::Message("invalid decorator loop control".to_owned()));
+        }
+        loop {
+            let frame = run.frames.pop().ok_or_else(|| RuntimeError::Message("break/continue outside loop".to_owned()))?;
+            match frame.kind {
+                DecoratorStepFrameKind::Root => return Err(RuntimeError::Message("break/continue outside loop".to_owned())),
+                DecoratorStepFrameKind::Scoped => { self.scopes.pop(); }
+                DecoratorStepFrameKind::Loop { continue_pc, break_pc } => {
+                    self.scopes.pop();
+                    let parent = run.frames.last_mut().expect("loop has parent");
+                    parent.block.pc = if is_break { break_pc } else { continue_pc };
+                    return Ok(());
+                }
+                DecoratorStepFrameKind::Pick { items, next, item_name, body } => {
+                    self.scopes.pop();
+                    if is_break { return Ok(()); }
+                    if next >= items.len() { return Ok(()); }
+                    let block = self.program.as_ref().expect("decorator has program").blocks.get(body)
+                        .ok_or_else(|| RuntimeError::Message(format!("unknown decorator pick block `{body}`")))?;
+                    let item = items[next].clone();
+                    let parent = run.frames.last().expect("pick has parent").block.clone();
+                    run.frames.push(DecoratorStepFrame {
+                        block: BlockFrame { block_id: body, pc: block.start, loop_iterations: parent.loop_iterations, loop_limits: parent.loop_limits },
+                        kind: DecoratorStepFrameKind::Pick { items, next: next + 1, item_name: item_name.clone(), body },
+                    });
+                    self.scopes.push(HashMap::new());
+                    self.declare_vtime(item_name, item);
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    fn decorator_event(
+        &self,
+        run: &DecoratorStepRun,
+        kind: &str,
+        name: &str,
+        _value: Option<RuntimeValue>,
+    ) -> RuntimeValue {
+        let mut entries = HashMap::new();
+        let mut insert = |key: &str, value: RuntimeValue, value_type: ValueType| {
+            let protection = value.effective_protection();
+            entries.insert(DictionaryKey::Text(key.to_owned()), RuntimeDictionaryEntry {
+                value_type,
+                protection,
+                values: vec![value],
+                depth: 0,
+            });
+        };
+        let protection = _value
+            .as_ref()
+            .map(RuntimeValue::effective_protection)
+            .unwrap_or(ProtectionLevel::Av)
+            .max(run.call_protection);
+        insert("kind", RuntimeValue::str(kind.to_owned()).with_protection(protection), ValueType::Str);
+        let visible_name = if name == run.function_name { &run.display_name } else { name };
+        insert("name", RuntimeValue::str(visible_name.to_owned()).with_protection(protection), ValueType::Str);
+        insert("depth", RuntimeValue::new(RuntimeData::Int(run.depth as i64), protection), ValueType::Int);
+        RuntimeValue::new(RuntimeData::Dict(Arc::new(RuntimeDictionary { entries, depth: 0 })), protection)
+    }
+
     #[inline(never)]
     fn eval_builtin_call(
         &mut self,
@@ -5026,6 +5524,38 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
         arg_forms: &[ExpressionForm],
     ) -> Result<RuntimeValue, RuntimeError> {
         match name {
+            "__decorator_begin" => return self.decorator_begin(&args),
+            "__decorator_step" => {
+                let [id] = args.as_slice() else {
+                    return Err(RuntimeError::Message("decorator step expects one state ID".to_owned()));
+                };
+                return self.decorator_step(runtime_int(id, "decorator state ID")?);
+            }
+            "__decorator_done" => {
+                let [id] = args.as_slice() else {
+                    return Err(RuntimeError::Message("decorator done expects one state ID".to_owned()));
+                };
+                let id = runtime_int(id, "decorator state ID")?;
+                let done = self.decorator_runs.get(&id).is_some_and(|run| run.finished);
+                return Ok(RuntimeValue::new(RuntimeData::Bool(done), ProtectionLevel::Av));
+            }
+            "__decorator_result" => {
+                let [id, _, _] = args.as_slice() else {
+                    return Err(RuntimeError::Message("decorator result expects a state ID, return type, and argument List".to_owned()));
+                };
+                let id = runtime_int(id, "decorator state ID")?;
+                return Ok(self.decorator_runs.get(&id)
+                    .and_then(|run| run.result.clone())
+                    .unwrap_or_else(|| RuntimeValue::none(ProtectionLevel::Av)));
+            }
+            "__decorator_end" => {
+                let [id] = args.as_slice() else {
+                    return Err(RuntimeError::Message("decorator end expects one state ID".to_owned()));
+                };
+                let id = runtime_int(id, "decorator state ID")?;
+                self.decorator_runs.remove(&id);
+                return Ok(RuntimeValue::none(ProtectionLevel::Av));
+            }
             "secret.READ_VISIBLE_FLAG" | "secret.READ_VISIBLE_INT" => {
                 let [ExpressionForm::Variable(source)] = arg_forms else {
                     return Err(RuntimeError::Message(
@@ -6946,7 +7476,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                         }
                         stored.push(value.clone().with_protection(protection));
                     }
-                    if dictionary.entries.insert(key, RuntimeDictionaryEntry { value_type, protection, values: stored }).is_some() {
+                    if dictionary.entries.insert(key, RuntimeDictionaryEntry { value_type, protection, values: stored, depth: 0 }).is_some() {
                         return Err(RuntimeError::Message("duplicate dict key".into()));
                     }
                 }
@@ -6957,7 +7487,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     else { self.lookup(&args[1].render())? };
                 self.eval_index(args[0].clone(), key)
             }
-            "keypl" | "reserve" | "lock" | "unlock" => {
+            "keypl" | "reserve" | "lock" | "unlock" | "lockIt" | "unlockIt" => {
                 let Some(ExpressionForm::Variable(target)) = arg_forms.first() else {
                     return Err(RuntimeError::Message(format!("{name} requires a named Dict")));
                 };
@@ -6974,6 +7504,17 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     dictionary.depth = dictionary.depth.checked_add(1).ok_or_else(|| RuntimeError::Message("dict lock depth overflow".to_owned()))?;
                 } else if name == "unlock" {
                     dictionary.depth = dictionary.depth.checked_sub(1).ok_or_else(|| RuntimeError::Message("dict is not locked".to_owned()))?;
+                } else if name == "lockIt" || name == "unlockIt" {
+                    let key_value = args[1].clone();
+                    let key_protection = key_value.effective_protection();
+                    let key = dictionary_key(&key_value)?;
+                    let entry = dictionary.entries.get_mut(&key).ok_or_else(|| RuntimeError::Message(format!("unknown dict key {key:?}")))?;
+                    if name == "lockIt" {
+                        entry.depth = entry.depth.checked_add(1).ok_or_else(|| RuntimeError::Message("dict key lock depth overflow".to_owned()))?;
+                    } else {
+                        entry.depth = entry.depth.checked_sub(1).ok_or_else(|| RuntimeError::Message(format!("dict key {key:?} is not locked")))?;
+                    }
+                    dictionary_value.protection = dictionary_value.protection.max(key_protection);
                 } else {
                     let key = dictionary_key(&args[1])?;
                     let entry = dictionary.entries.get_mut(&key).ok_or_else(|| RuntimeError::Message(format!("unknown dict key {key:?}")))?;
@@ -6996,7 +7537,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                     let protection = target.protection.max(index.protection).max(args[2].effective_protection());
                     let present = match &target.data {
                         RuntimeData::List(values) => resolve_value_index(values.len(), &index).is_some(),
-                        RuntimeData::Dict(dictionary) => dictionary_key(&index).ok().and_then(|key| dictionary.entries.get(&key)).and_then(|entry| entry.values.get(dictionary.depth)).is_some(),
+                        RuntimeData::Dict(dictionary) => dictionary_key(&index).ok().and_then(|key| dictionary.entries.get(&key)).and_then(|entry| dictionary.depth.checked_add(entry.depth).and_then(|depth| entry.values.get(depth))).is_some(),
                         _ => false,
                     };
                     return if present {
@@ -7196,7 +7737,8 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 let key = dictionary_key(&index)?;
                 let protection = target.protection.max(index.protection);
                 Ok(match dictionary.entries.get(&key) {
-                    Some(entry) => entry.values.get(dictionary.depth).cloned()
+                    Some(entry) => dictionary.depth.checked_add(entry.depth)
+                        .and_then(|depth| entry.values.get(depth)).cloned()
                         .unwrap_or_else(|| RuntimeValue::none(entry.protection))
                         .with_protection(protection.max(entry.protection)),
                     None => RuntimeValue::none(protection),
@@ -7578,7 +8120,10 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
             if value.effective_protection() > entry.protection {
                 return Err(RuntimeError::Message(format!("refusing to downgrade protection of dict key {key:?}")));
             }
-            let Some(slot) = entry.values.get_mut(dictionary.depth) else {
+            let Some(depth) = dictionary.depth.checked_add(entry.depth) else {
+                return Err(RuntimeError::Message("dict lock depth overflow".to_owned()));
+            };
+            let Some(slot) = entry.values.get_mut(depth) else {
                 return Err(RuntimeError::Message("dict reserve is missing; append it with reserve".to_owned()));
             };
             *slot = value.with_protection(entry.protection);
@@ -7598,7 +8143,7 @@ impl<'a, 'debug> Runtime<'a, 'debug> {
                 _ => return Err(RuntimeError::Message("new dict key needs a typed value".to_owned())),
             };
             dictionary.entries.insert(key, RuntimeDictionaryEntry {
-                value_type, protection: value.effective_protection(), values: vec![value],
+                value_type, protection: value.effective_protection(), values: vec![value], depth: 0,
             });
         }
         dict.protection = dict.protection.max(key_protection);

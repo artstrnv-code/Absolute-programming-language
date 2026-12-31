@@ -331,7 +331,7 @@ fn resource_uri_name(path: &str) -> Result<String, String> {
 enum DictionaryKey { Text(String), Int(i64), Float(u64) }
 
 #[derive(Debug, Clone, PartialEq)]
-struct DictionaryEntry { value_type: String, protection: Protection, values: Vec<Value> }
+struct DictionaryEntry { value_type: String, protection: Protection, values: Vec<Value>, depth: usize }
 
 #[derive(Debug, Clone, PartialEq, Default)]
 struct Dictionary { entries: HashMap<DictionaryKey, DictionaryEntry>, depth: usize }
@@ -606,6 +606,7 @@ fn native_apd_statement_value(statement: &Statement) -> Result<Value, String> {
                     value_type: entry.value_type.to_string(),
                     protection: entry_protection,
                     values: Vec::new(),
+                    depth: 0,
                 };
                 let mut values = Vec::with_capacity(entry.reserves.len() + 1);
                 for expression in std::iter::once(&entry.value).chain(entry.reserves.iter()) {
@@ -1828,7 +1829,7 @@ fn eval_index(target: Value, index: Value) -> Value {
         Data::Dict(dictionary) => {
             let index_protection = index.effective_protection();
             return dictionary_key(&index).ok().and_then(|key| dictionary.entries.get(&key))
-                .map(|entry| entry.values.get(dictionary.depth).cloned()
+                .map(|entry| dictionary.depth.checked_add(entry.depth).and_then(|depth| entry.values.get(depth)).cloned()
                     .unwrap_or_else(|| Value::none(entry.protection))
                     .with_protection(index_protection.max(entry.protection)))
                 .unwrap_or_else(|| Value::none(protection));
@@ -4527,7 +4528,7 @@ pub unsafe extern "C" fn apl_rt_builtin_get_default(context: *mut NativeContext,
         let protection = args[0].protection.max(args[1].effective_protection()).max(args[2].effective_protection());
         let present = match &args[0].data {
             Data::List(values) => resolve_value_index(values.len(), &args[1]).is_some(),
-            Data::Dict(dictionary) => dictionary_key(&args[1]).ok().and_then(|key| dictionary.entries.get(&key)).and_then(|entry| entry.values.get(dictionary.depth)).is_some(),
+            Data::Dict(dictionary) => dictionary_key(&args[1]).ok().and_then(|key| dictionary.entries.get(&key)).and_then(|entry| dictionary.depth.checked_add(entry.depth).and_then(|depth| entry.values.get(depth))).is_some(),
             _ => false,
         };
         let value = if present { eval_index(args[0].clone(), args[1].clone()) } else { args[2].clone() };
@@ -4689,7 +4690,7 @@ pub unsafe extern "C" fn apl_rt_builtin_dict_new(context: *mut NativeContext, _t
             };
             let Data::List(values) = &parts[3].data else { return Err("dict entry requires values".into()); };
             if values.is_empty() { return Err("dict entry requires a base value".into()); }
-            let mut entry = DictionaryEntry { value_type, protection: entry_protection, values: Vec::new() };
+            let mut entry = DictionaryEntry { value_type, protection: entry_protection, values: Vec::new(), depth: 0 };
             for value in values.iter() { entry.values.push(dictionary_store(&entry, value.clone())?); }
             if dictionary.entries.insert(key, entry).is_some() { return Err("duplicate dict key".into()); }
         }
@@ -4711,9 +4712,12 @@ unsafe fn dictionary_mutation(context: *mut NativeContext, targets: *const *cons
         Ok(Some(name)) => name,
         _ => return self::context(context).map_or(-1, |ctx| ctx.fail("dict mutation requires a named Dict")),
     };
-    builtin(context, if matches!(operation, "lock" | "unlock") { 1 } else { 3 }, |context, mut args| {
-        let pair = if args.len() == 3 { Some((args.remove(1), args.remove(1).stored())) } else { None };
-        drop(args);
+    let expected = match operation {
+        "lock" | "unlock" => 1,
+        "lockIt" | "unlockIt" => 2,
+        _ => 3,
+    };
+    builtin(context, expected, |context, args| {
         let target = context.mutate_list(&name)?;
         let Data::Dict(dictionary) = &mut target.data else { return Err("dict mutation requires Dict".into()); };
         let dictionary = Rc::make_mut(dictionary);
@@ -4721,20 +4725,36 @@ unsafe fn dictionary_mutation(context: *mut NativeContext, targets: *const *cons
             dictionary.depth = dictionary.depth.checked_add(1).ok_or("dict lock depth overflow")?;
         } else if operation == "unlock" {
             dictionary.depth = dictionary.depth.checked_sub(1).ok_or("dict is not locked")?;
+        } else if operation == "lockIt" || operation == "unlockIt" {
+            let key_value = &args[1];
+            let key_protection = key_value.effective_protection();
+            let key = dictionary_key(key_value)?;
+            let entry = dictionary.entries.get_mut(&key).ok_or_else(|| format!("unknown dict key {key:?}"))?;
+            if operation == "lockIt" {
+                entry.depth = entry.depth.checked_add(1).ok_or("dict key lock depth overflow")?;
+            } else {
+                entry.depth = entry.depth.checked_sub(1).ok_or_else(|| format!("dict key {key:?} is not locked"))?;
+            }
+            target.protection = target.protection.max(key_protection);
         } else {
-            let (key, value) = pair.unwrap();
+            let key = &args[1];
+            let value = args[2].clone().stored();
             let key_protection = key.effective_protection();
-            let key = dictionary_key(&key)?;
+            let key = dictionary_key(key)?;
+            let global_depth = dictionary.depth;
             if let Some(entry) = dictionary.entries.get_mut(&key) {
                 let value = dictionary_store(entry, value)?;
                 if operation == "reserve" { entry.values.push(value); }
-                else { *entry.values.get_mut(dictionary.depth).ok_or("dict reserve is missing; append it with reserve")? = value; }
+                else {
+                    let active_depth = global_depth.checked_add(entry.depth).ok_or("dict lock depth overflow")?;
+                    *entry.values.get_mut(active_depth).ok_or("dict reserve is missing; append it with reserve")? = value;
+                }
             } else {
                 if operation == "reserve" { return Err("unknown dict key".into()); }
-                if dictionary.depth != 0 { return Err("cannot add a dict key while locked".into()); }
+                if global_depth != 0 { return Err("cannot add a dict key while locked".into()); }
                 let value_type = dictionary_value_type(&value).to_owned();
                 if value_type == "None" { return Err("new dict key needs a typed value".into()); }
-                dictionary.entries.insert(key, DictionaryEntry { value_type, protection: value.effective_protection(), values: vec![value] });
+                dictionary.entries.insert(key, DictionaryEntry { value_type, protection: value.effective_protection(), values: vec![value], depth: 0 });
             }
             target.protection = target.protection.max(key_protection);
         }
@@ -4750,6 +4770,12 @@ pub unsafe extern "C" fn apl_rt_builtin_reserve(context: *mut NativeContext, tar
 pub unsafe extern "C" fn apl_rt_builtin_lock(context: *mut NativeContext, targets: *const *const AbiRecord) -> i32 { dictionary_mutation(context, targets, "lock") }
 #[no_mangle]
 pub unsafe extern "C" fn apl_rt_builtin_unlock(context: *mut NativeContext, targets: *const *const AbiRecord) -> i32 { dictionary_mutation(context, targets, "unlock") }
+#[no_mangle]
+#[allow(non_snake_case)]
+pub unsafe extern "C" fn apl_rt_builtin_lockIt(context: *mut NativeContext, targets: *const *const AbiRecord) -> i32 { dictionary_mutation(context, targets, "lockIt") }
+#[no_mangle]
+#[allow(non_snake_case)]
+pub unsafe extern "C" fn apl_rt_builtin_unlockIt(context: *mut NativeContext, targets: *const *const AbiRecord) -> i32 { dictionary_mutation(context, targets, "unlockIt") }
 
 #[no_mangle]
 pub unsafe extern "C" fn apl_rt_builtin_set(

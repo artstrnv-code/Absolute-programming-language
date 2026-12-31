@@ -33,6 +33,31 @@ fallback to an existing key. `std::lock(dict)` advances one depth and
 keys and keys without a value at the current depth read as `NONE`. A write at
 a depth without a reserved slot is an error, as is adding a key while locked.
 
+`std::lockIt(dict, key)` and `std::unlockIt(dict, key)` change the reserve depth
+for only the selected key. The active reserve index is the dictionary-wide
+depth plus that key's local depth. The two depths are independent: a global
+lock advances every key, while a local lock advances only its key. Unlocking a
+key whose local depth is zero is an error; an unknown key is also an error.
+Local and global locks may be nested in either order.
+
+```apl
+AVInt std::main() {
+  dict settings {
+    AVInt theme = 1 => 2 => 3
+    AVInt retries = 10 => 20 => 30
+  }
+
+  std::lockIt(settings, "theme")
+  out settings["theme"]   # 2
+  std::lock(settings)
+  out settings["theme"]   # 3: local depth 1 + global depth 1
+  out settings["retries"] # 20: global depth 1
+  std::unlock(settings)
+  std::unlockIt(settings, "theme")
+  return 0
+}
+```
+
 The type and protection of a declared key apply to every reserve and remain
 in force after writing `NONE`. Reading a secret key carries its protection;
 `out` rejects it. Other public keys in the same dictionary remain readable.
